@@ -15,6 +15,7 @@ use tauri::path::BaseDirectory;
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::audio_feedback;
+use crate::managers::chunk_timing::{format_chunk_playback, format_chunk_timing, ChunkTiming};
 use crate::managers::engine_slot::{CheckedOut, Checkout, EngineSlot};
 use crate::managers::history::HistoryManager;
 use crate::managers::model::{EngineType, ModelManager};
@@ -840,6 +841,18 @@ impl TTSManager {
                 // Feed the overlay text updater thread so it can schedule
                 // when to show each chunk's text during playback.
                 let _ = chunk_dur_tx.send((chunk_index, appended_audio_seconds));
+                info!(
+                    "{}",
+                    format_chunk_timing(&ChunkTiming {
+                        index: chunk_index,
+                        total: total_chunks,
+                        preprocess_ms: prepared.preprocess_ms,
+                        outcome: &prepared.outcome,
+                        synth_ms: (synth_elapsed_secs * 1000.0) as u64,
+                        audio_secs: chunk_audio_seconds,
+                        queued_at_ms: started_at.elapsed().as_millis() as u64,
+                    })
+                );
 
                 if !started_playback {
                     if !request_is_active(&generation, &active_request, request_id) {
@@ -854,10 +867,20 @@ impl TTSManager {
                     crate::shortcut::register_play_pause_shortcut(&app_handle);
                     audio_feedback::play_sound(&app_handle, audio_feedback::SoundType::Start);
                     shared_sink.play();
+                    info!(
+                        "{}",
+                        format_chunk_playback(
+                            chunk_index,
+                            total_chunks,
+                            started_at.elapsed().as_millis() as u64,
+                            0,
+                        )
+                    );
 
                     // Spawn overlay text updater: sleeps through each chunk's
                     // audio duration and emits the next chunk's text at the
                     // right moment, pausing the timer when TTS is paused.
+                    // It also logs when each later chunk starts playing.
                     if let Some(rx) = chunk_dur_rx.take() {
                         let overlay_chunks = Arc::clone(&chunks);
                         let overlay_lifecycle = Arc::clone(&lifecycle_state);
@@ -871,6 +894,7 @@ impl TTSManager {
                                 &overlay_generation,
                                 request_id,
                                 &overlay_app,
+                                started_at,
                             );
                         });
                     }
@@ -887,12 +911,9 @@ impl TTSManager {
                 }
 
                 debug!(
-                    "TTS chunk {}/{} preprocessed in {}ms, synthesized in {}ms ({:.2}s audio, rtf={:.2})",
+                    "TTS chunk {}/{} rtf={:.2}",
                     chunk_index + 1,
                     total_chunks,
-                    prepared.preprocess_ms,
-                    (synth_elapsed_secs * 1000.0) as u64,
-                    chunk_audio_seconds,
                     synth_elapsed_secs / chunk_audio_seconds.max(0.001),
                 );
             }
@@ -1024,6 +1045,7 @@ fn overlay_text_updater(
     generation: &AtomicU64,
     request_id: u64,
     app_handle: &AppHandle,
+    read_started_at: Instant,
 ) {
     // Collect chunk durations as they arrive from the synthesis loop.
     // We emit each chunk's text *before* sleeping through its duration,
@@ -1031,6 +1053,9 @@ fn overlay_text_updater(
     // and the "gap" case (synthesis lagging behind playback).
     let mut pending: Vec<(usize, f32)> = Vec::new();
     let mut current: usize = 0; // index of the chunk we're about to sleep through
+                                // Set when the previous chunk finished playing before this one was ready:
+                                // the player is silent until it arrives.
+    let mut starved_since: Option<Instant> = None;
 
     // Chunk 0's text is already shown by show_speaking_overlay.
 
@@ -1046,6 +1071,9 @@ fn overlay_text_updater(
 
         // Wait until we have timing info for the current chunk
         if current >= pending.len() {
+            if current > 0 && starved_since.is_none() {
+                starved_since = Some(Instant::now());
+            }
             match rx.recv_timeout(Duration::from_millis(50)) {
                 Ok(entry) => pending.push(entry),
                 Err(mpsc::RecvTimeoutError::Timeout) => continue,
@@ -1065,6 +1093,19 @@ fn overlay_text_updater(
             if let Some(text) = chunks.get(chunk_idx) {
                 let _ = app_handle.emit("overlay-text", text.as_str());
             }
+            let gap_ms = starved_since
+                .take()
+                .map(|since| since.elapsed().as_millis() as u64)
+                .unwrap_or(0);
+            info!(
+                "{}",
+                format_chunk_playback(
+                    chunk_idx,
+                    chunks.len(),
+                    read_started_at.elapsed().as_millis() as u64,
+                    gap_ms,
+                )
+            );
         }
 
         // Sleep through the current chunk's audio duration

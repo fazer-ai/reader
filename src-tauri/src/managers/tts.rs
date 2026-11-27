@@ -19,10 +19,8 @@ use crate::managers::chunk_timing::{format_chunk_playback, format_chunk_timing, 
 use crate::managers::engine_slot::{CheckedOut, Checkout, EngineSlot, LoadWait};
 use crate::managers::history::HistoryManager;
 use crate::managers::model::{EngineType, ModelManager};
-use crate::preprocess::pipeline::{PreprocessOutcome, PREPROCESS_LOOKAHEAD};
-use crate::preprocess::{
-    spawn_preprocess_pipeline, LlmPreprocessor, PreparedChunk, TextPreprocessor,
-};
+use crate::preprocess::pipeline::PreprocessOutcome;
+use crate::preprocess::{CancelToken, ChunkSource, LlmPreprocessor, TextPreprocessor};
 use crate::settings::{
     get_settings, update_settings, LlmPreprocessSettings, ModelUnloadTimeout,
     LLM_PREPROCESS_API_KEY_ACCOUNT,
@@ -74,6 +72,9 @@ pub struct TTSManager {
     /// Held while a read starts and while an unload decides the app is idle,
     /// so an unload never lands on a read that just began.
     request_lock: Arc<Mutex<()>>,
+    /// Cancellation token of the active read: stop and model switches cancel
+    /// it, which aborts an LLM preprocessing request in flight.
+    read_cancel: Arc<Mutex<Option<(u64, CancelToken)>>>,
     lifecycle_state: Arc<AtomicU8>,
     current_sink: Arc<Mutex<Option<ActiveSink>>>,
     last_activity: Arc<AtomicU64>,
@@ -167,6 +168,7 @@ impl TTSManager {
             generation,
             active_request,
             request_lock,
+            read_cancel: Arc::new(Mutex::new(None)),
             lifecycle_state,
             current_sink,
             last_activity,
@@ -186,9 +188,44 @@ impl TTSManager {
         }
 
         let request_id = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
+        let previous = self
+            .read_cancel
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .replace((request_id, CancelToken::new()));
+        if let Some((_, token)) = previous {
+            token.cancel();
+        }
         self.active_request.store(request_id, Ordering::SeqCst);
         self.set_lifecycle_state(TtsLifecycleState::Processing);
         Some(request_id)
+    }
+
+    /// Cancels the read token (of `request_id`, or whichever is set).
+    fn cancel_read_token(&self, request_id: Option<u64>) {
+        let mut slot = self.read_cancel.lock().unwrap_or_else(|p| p.into_inner());
+        let owned = slot
+            .as_ref()
+            .is_some_and(|(id, _)| request_id.is_none_or(|r| r == *id));
+        if owned {
+            if let Some((_, token)) = slot.take() {
+                token.cancel();
+            }
+        }
+    }
+
+    /// The cancel token of `request_id`; an already-cancelled one if that
+    /// read is no longer the active one.
+    fn read_cancel_token(&self, request_id: u64) -> CancelToken {
+        let slot = self.read_cancel.lock().unwrap_or_else(|p| p.into_inner());
+        match slot.as_ref() {
+            Some((id, token)) if *id == request_id => token.clone(),
+            _ => {
+                let token = CancelToken::new();
+                token.cancel();
+                token
+            }
+        }
     }
 
     pub fn is_request_active(&self, request_id: u64) -> bool {
@@ -216,6 +253,7 @@ impl TTSManager {
         }
 
         clear_active_request_if_owned(&self.active_request, request_id);
+        self.cancel_read_token(Some(request_id));
         self.transition_to_idle_and_stop_sink();
         debug!("TTS playback stopped for request {}", request_id);
         true
@@ -428,6 +466,8 @@ impl TTSManager {
         if request_id != 0 {
             self.generation.fetch_add(1, Ordering::SeqCst);
         }
+        // Aborts an LLM preprocessing request in flight right away.
+        self.cancel_read_token(None);
         self.transition_to_idle_and_stop_sink();
         debug!("TTS playback stopped");
     }
@@ -551,6 +591,7 @@ impl TTSManager {
         self.last_activity.store(now_ms(), Ordering::Relaxed);
 
         let slot = Arc::clone(&self.slot);
+        let read_cancel = self.read_cancel_token(request_id);
         let generation = Arc::clone(&self.generation);
         let active_request = Arc::clone(&self.active_request);
         let lifecycle_state = Arc::clone(&self.lifecycle_state);
@@ -685,20 +726,15 @@ impl TTSManager {
             }
 
             // Start preprocessing right away, so the first (short) chunk is
-            // rewritten while the audio output opens. The pipeline stays one
-            // chunk ahead of synthesis and stops with the request.
+            // rewritten while the audio output opens. The pipeline stays at
+            // most one chunk ahead of synthesis, and the read's cancel token
+            // (cancelled by stop and switch, and when this thread ends)
+            // aborts a request in flight. Without a preprocessor, chunks are
+            // prepared inline.
             let chunks = Arc::new(chunks);
             let preprocessor = build_preprocessor(&tts_settings.llm_preprocess);
-            let prepared_rx = spawn_preprocess_pipeline(
-                Arc::clone(&chunks),
-                preprocessor,
-                {
-                    let generation = Arc::clone(&generation);
-                    let active_request = Arc::clone(&active_request);
-                    move || request_is_active(&generation, &active_request, request_id)
-                },
-                PREPROCESS_LOOKAHEAD,
-            );
+            let mut chunk_source =
+                ChunkSource::new(Arc::clone(&chunks), preprocessor, read_cancel.clone());
 
             let _stream = match open_output_stream(&app_handle) {
                 Ok(s) => s,
@@ -791,9 +827,9 @@ impl TTSManager {
                     return;
                 }
 
-                let Some(prepared) =
-                    receive_prepared_chunk(&prepared_rx, &generation, &active_request, request_id)
-                else {
+                let Some(prepared) = chunk_source.next_chunk(PREPARED_CHUNK_POLL_INTERVAL, || {
+                    request_is_active(&generation, &active_request, request_id)
+                }) else {
                     if !request_is_active(&generation, &active_request, request_id) {
                         shared_sink.stop();
                         clear_active_request_if_owned(&active_request, request_id);
@@ -1341,27 +1377,6 @@ fn build_preprocessor(settings: &LlmPreprocessSettings) -> Option<Arc<dyn TextPr
         Err(e) => {
             warn!("LLM preprocessing skipped for this read: {}", e);
             None
-        }
-    }
-}
-
-/// Waits for the next preprocessed chunk, giving up as soon as the request
-/// is cancelled (a slow LLM call must not hold the read thread).
-fn receive_prepared_chunk(
-    rx: &mpsc::Receiver<PreparedChunk>,
-    generation: &Arc<AtomicU64>,
-    active_request: &Arc<AtomicU64>,
-    request_id: u64,
-) -> Option<PreparedChunk> {
-    loop {
-        match rx.recv_timeout(PREPARED_CHUNK_POLL_INTERVAL) {
-            Ok(prepared) => return Some(prepared),
-            Err(mpsc::RecvTimeoutError::Timeout) => {
-                if !request_is_active(generation, active_request, request_id) {
-                    return None;
-                }
-            }
-            Err(mpsc::RecvTimeoutError::Disconnected) => return None,
         }
     }
 }

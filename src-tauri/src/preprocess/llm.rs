@@ -6,12 +6,12 @@
 //! loopback, the key only over https outside loopback, and an HTTP error is
 //! reported by status without reading the body.
 
-use std::io::Read;
 use std::time::Duration;
 
+use super::cancel::CancelToken;
 use super::pipeline::TextPreprocessor;
 use crate::model_families::openai_compatible::{
-    endpoint_url, safe_blocking_client, validate_endpoint,
+    endpoint_url, safe_async_client, validate_endpoint,
 };
 use crate::settings::LlmPreprocessSettings;
 
@@ -37,7 +37,7 @@ pub const MAX_TIMEOUT_MS: u64 = 60_000;
 const MAX_RESPONSE_BYTES: u64 = 1024 * 1024;
 
 pub struct LlmPreprocessor {
-    client: reqwest::blocking::Client,
+    client: reqwest::Client,
     endpoint: String,
     model: String,
     api_key: Option<String>,
@@ -79,7 +79,7 @@ impl LlmPreprocessor {
             return Err("model is required".into());
         }
         let timeout = settings.timeout_ms.clamp(MIN_TIMEOUT_MS, MAX_TIMEOUT_MS);
-        let client = safe_blocking_client(&url, Duration::from_millis(timeout))?;
+        let client = safe_async_client(&url, Duration::from_millis(timeout))?;
         let system_prompt = settings
             .system_prompt
             .as_deref()
@@ -104,12 +104,20 @@ impl LlmPreprocessor {
             ],
             "temperature": 0,
             "stream": false,
+            "max_tokens": max_tokens_for(text),
         })
     }
 }
 
-impl TextPreprocessor for LlmPreprocessor {
-    fn preprocess(&self, text: &str) -> Result<String, String> {
+/// Completion token budget for one chunk: room for spelling everything out
+/// (a PT-BR token is about 3 characters, expansion can triple the text),
+/// without letting a runaway answer run long.
+fn max_tokens_for(text: &str) -> usize {
+    (text.chars().count() * 2 + 64).min(4096)
+}
+
+impl LlmPreprocessor {
+    async fn complete(&self, text: &str) -> Result<String, String> {
         let mut request = self
             .client
             .post(&self.endpoint)
@@ -117,8 +125,9 @@ impl TextPreprocessor for LlmPreprocessor {
         if let Some(key) = &self.api_key {
             request = request.bearer_auth(key);
         }
-        let response = request
+        let mut response = request
             .send()
+            .await
             .map_err(|e| format!("LLM endpoint unreachable: {}", e.without_url()))?;
         let status = response.status();
         if !status.is_success() {
@@ -132,19 +141,46 @@ impl TextPreprocessor for LlmPreprocessor {
             return Err("LLM response too large".into());
         }
         let mut bytes = Vec::new();
-        response
-            .take(MAX_RESPONSE_BYTES + 1)
-            .read_to_end(&mut bytes)
-            .map_err(|e| format!("failed reading LLM response: {}", e))?;
-        if bytes.len() as u64 > MAX_RESPONSE_BYTES {
-            return Err("LLM response too large".into());
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(|e| format!("failed reading LLM response: {}", e.without_url()))?
+        {
+            if (bytes.len() + chunk.len()) as u64 > MAX_RESPONSE_BYTES {
+                return Err("LLM response too large".into());
+            }
+            bytes.extend_from_slice(&chunk);
         }
         let body: serde_json::Value =
             serde_json::from_slice(&bytes).map_err(|_| "LLM response is not JSON".to_string())?;
-        body["choices"][0]["message"]["content"]
+        let choice = &body["choices"][0];
+        // Cut off by the token budget: the rewrite would silently drop text.
+        if choice["finish_reason"].as_str() == Some("length") {
+            return Err("LLM output truncated".into());
+        }
+        choice["message"]["content"]
             .as_str()
             .map(str::to_string)
             .ok_or_else(|| "LLM response has no choices[0].message.content".to_string())
+    }
+}
+
+impl TextPreprocessor for LlmPreprocessor {
+    /// Runs the request on the async runtime, racing it against the read's
+    /// cancel token: a stop aborts the request instead of waiting for its
+    /// timeout.
+    fn preprocess(&self, text: &str, cancel: &CancelToken) -> Result<String, String> {
+        if cancel.is_cancelled() {
+            return Err("cancelled".into());
+        }
+        tauri::async_runtime::block_on(async {
+            let request = std::pin::pin!(self.complete(text));
+            let cancelled = std::pin::pin!(cancel.cancelled());
+            match futures_util::future::select(request, cancelled).await {
+                futures_util::future::Either::Left((result, _)) => result,
+                futures_util::future::Either::Right(_) => Err("cancelled".into()),
+            }
+        })
     }
 }
 
@@ -234,7 +270,8 @@ mod tests {
         s.system_prompt = Some("Reescreva.".into());
         let pre = LlmPreprocessor::from_settings(&s, Some("sk-local".into())).unwrap();
         assert_eq!(
-            pre.preprocess("Custa R$ 0,00.").unwrap(),
+            pre.preprocess("Custa R$ 0,00.", &CancelToken::new())
+                .unwrap(),
             "Custa zero reais."
         );
 
@@ -260,7 +297,7 @@ mod tests {
     fn uses_the_default_prompt_when_none_is_set() {
         let (base, rx) = fake_server(http("200 OK", "", &completion("ok")), Duration::ZERO);
         let pre = LlmPreprocessor::from_settings(&settings(&base), None).unwrap();
-        pre.preprocess("ok").unwrap();
+        pre.preprocess("ok", &CancelToken::new()).unwrap();
         let req = rx.recv_timeout(Duration::from_secs(2)).unwrap();
         assert_eq!(req.body["messages"][0]["content"], DEFAULT_SYSTEM_PROMPT);
         assert!(req
@@ -295,7 +332,7 @@ mod tests {
             Duration::ZERO,
         );
         let pre = LlmPreprocessor::from_settings(&settings(&base), None).unwrap();
-        let err = pre.preprocess("SEGREDO").unwrap_err();
+        let err = pre.preprocess("SEGREDO", &CancelToken::new()).unwrap_err();
         assert!(err.contains("500"), "{err}");
         assert!(!err.contains("SEGREDO"), "{err}");
     }
@@ -313,7 +350,7 @@ mod tests {
             Duration::ZERO,
         );
         let pre = LlmPreprocessor::from_settings(&settings(&base), None).unwrap();
-        assert!(pre.preprocess("texto").is_err());
+        assert!(pre.preprocess("texto", &CancelToken::new()).is_err());
         assert!(target_rx.recv_timeout(Duration::from_millis(200)).is_err());
     }
 
@@ -327,7 +364,7 @@ mod tests {
         s.timeout_ms = 600;
         let pre = LlmPreprocessor::from_settings(&s, None).unwrap();
         let started = Instant::now();
-        assert!(pre.preprocess("texto").is_err());
+        assert!(pre.preprocess("texto", &CancelToken::new()).is_err());
         assert!(started.elapsed() < Duration::from_millis(1400));
     }
 
@@ -335,7 +372,62 @@ mod tests {
     fn malformed_completion_is_an_error() {
         let (base, _rx) = fake_server(http("200 OK", "", "{\"choices\":[]}"), Duration::ZERO);
         let pre = LlmPreprocessor::from_settings(&settings(&base), None).unwrap();
-        assert!(pre.preprocess("texto").is_err());
+        assert!(pre.preprocess("texto", &CancelToken::new()).is_err());
+    }
+
+    #[test]
+    fn request_carries_a_completion_token_budget_per_chunk() {
+        let (base, rx) = fake_server(http("200 OK", "", &completion("ok")), Duration::ZERO);
+        let pre = LlmPreprocessor::from_settings(&settings(&base), None).unwrap();
+        let chunk = "Uma frase de teste com algumas palavras.";
+        pre.preprocess(chunk, &CancelToken::new()).unwrap();
+        let req = rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        let budget = req.body["max_tokens"].as_u64().expect("max_tokens set");
+        assert!(budget >= 64 && budget <= 4096, "{budget}");
+        assert!(budget as usize >= chunk.chars().count());
+    }
+
+    #[test]
+    fn truncated_completion_is_rejected() {
+        let body = serde_json::json!({
+            "choices": [{"index": 0, "finish_reason": "length",
+                         "message": {"role": "assistant", "content": "Custa zero"}}]
+        })
+        .to_string();
+        let (base, _rx) = fake_server(http("200 OK", "", &body), Duration::ZERO);
+        let pre = LlmPreprocessor::from_settings(&settings(&base), None).unwrap();
+        let err = pre
+            .preprocess("Custa R$ 0,00.", &CancelToken::new())
+            .unwrap_err();
+        assert!(err.contains("truncated"), "{err}");
+    }
+
+    #[test]
+    fn cancel_aborts_a_request_in_flight() {
+        let (base, _rx) = fake_server(
+            http("200 OK", "", &completion("tarde")),
+            Duration::from_secs(5),
+        );
+        let mut s = settings(&base);
+        s.timeout_ms = 30_000;
+        let pre = LlmPreprocessor::from_settings(&s, None).unwrap();
+        let cancel = CancelToken::new();
+        let canceller = {
+            let cancel = cancel.clone();
+            thread::spawn(move || {
+                thread::sleep(Duration::from_millis(100));
+                cancel.cancel();
+            })
+        };
+        let started = Instant::now();
+        let err = pre.preprocess("texto", &cancel).unwrap_err();
+        canceller.join().unwrap();
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "{:?}",
+            started.elapsed()
+        );
+        assert!(err.contains("cancel"), "{err}");
     }
 
     #[test]

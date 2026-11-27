@@ -63,8 +63,8 @@ pub fn validate_config(config: &RemoteConfig) -> Result<reqwest::Url, String> {
 /// http to anything but loopback. Shared by every client that talks to a
 /// user-configured endpoint.
 pub fn validate_endpoint(base_url: &str, api_key: Option<&str>) -> Result<reqwest::Url, String> {
-    let url = reqwest::Url::parse(base_url.trim())
-        .map_err(|e| format!("invalid base_url {:?}: {}", base_url, e))?;
+    // The URL is not echoed: it may carry credentials or a token.
+    let url = reqwest::Url::parse(base_url.trim()).map_err(|e| format!("invalid base_url: {e}"))?;
     match url.scheme() {
         "https" => {}
         "http" => {
@@ -89,6 +89,18 @@ pub fn safe_blocking_client(
     timeout: Duration,
 ) -> Result<reqwest::blocking::Client, String> {
     let mut builder = reqwest::blocking::Client::builder()
+        .timeout(timeout)
+        .redirect(reqwest::redirect::Policy::none());
+    if is_loopback(url) {
+        builder = builder.no_proxy();
+    }
+    builder.build().map_err(|e| e.to_string())
+}
+
+/// Async counterpart of [`safe_blocking_client`], for requests that must be
+/// abortable (dropping the future cancels the request).
+pub fn safe_async_client(url: &reqwest::Url, timeout: Duration) -> Result<reqwest::Client, String> {
+    let mut builder = reqwest::Client::builder()
         .timeout(timeout)
         .redirect(reqwest::redirect::Policy::none());
     if is_loopback(url) {
@@ -378,6 +390,18 @@ mod tests {
             api_key: key.map(String::from),
             extra: None,
             timeout_secs: 5,
+        }
+    }
+
+    #[test]
+    fn invalid_url_error_does_not_echo_the_url() {
+        for bad in [
+            "http://user:s3cret@[bad-host/v1?token=s3cret",
+            "not a url s3cret",
+            "http://exa mple.com/?key=s3cret",
+        ] {
+            let err = validate_endpoint(bad, None).unwrap_err();
+            assert!(!err.contains("s3cret"), "{err}");
         }
     }
 

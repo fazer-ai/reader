@@ -58,6 +58,9 @@ tokio = "1.43.0"
 enigo = "0.6.1"
 rodio = "0.22.1"
 reqwest = { version = "0.12", features = ["json", "stream", "blocking"] }
+# System credential store for the remote engine API key (Keychain, Credential
+# Manager, Secret Service).
+keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust", "vendored"] }
 futures-util = "0.3"
 chrono = "0.4"
 rusqlite = { version = "0.37", features = ["bundled"] }

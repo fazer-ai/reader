@@ -419,8 +419,8 @@ async addHuggingfaceModel(repo: string) : Promise<Result<ModelInfo[], string>> {
 }
 },
 /**
- * The saved config, without the API key (only whether one is stored).
- * `None` when the remote engine is not configured.
+ * The saved config, without the API key (only whether one is stored and for
+ * which origin). `None` when the remote engine is not configured.
  */
 async getRemoteEngineConfig() : Promise<Result<RemoteConfigView | null, string>> {
     try {
@@ -448,7 +448,7 @@ async removeRemoteEngineConfig() : Promise<Result<null, string>> {
 },
 /**
  * Synthesize `text` with the config on screen (not yet saved). A key left
- * blank on screen means the stored one.
+ * blank on screen means the stored one, and only for the same origin.
  */
 async testRemoteEngineConfig(input: RemoteConfigInput, text: string) : Promise<Result<RemoteEngineTestResult, string>> {
     try {
@@ -647,6 +647,10 @@ extra_json: string; timeout_secs: number }
  * never the key itself.
  */
 export type RemoteConfigView = { base_url: string; model: string; voice: string; instructions: string; has_api_key: boolean; 
+/**
+ * Origin the stored key belongs to: it is only sent there.
+ */
+api_key_origin: string | null; 
 /**
  * `extra` as pretty-printed JSON, or empty.
  */

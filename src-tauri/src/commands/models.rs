@@ -1,4 +1,4 @@
-use crate::managers::model::{EngineType, ModelInfo, ModelManager};
+use crate::managers::model::{EngineType, ModelInfo, ModelManager, REMOTE_CONFIG_LOCK};
 use crate::managers::tts::TTSManager;
 use crate::settings::{get_settings, write_settings};
 use std::sync::Arc;
@@ -86,6 +86,9 @@ pub async fn set_active_model(
     tts_manager: State<'_, Arc<TTSManager>>,
     model_id: String,
 ) -> Result<(), String> {
+    // Not interleaved with a save or removal of the remote config.
+    let _guard = REMOTE_CONFIG_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+
     // Check if model exists and is available
     let model_info = model_manager
         .get_model_info(&model_id)

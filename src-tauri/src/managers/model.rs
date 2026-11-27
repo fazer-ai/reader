@@ -232,11 +232,9 @@ impl ModelManager {
         for model in models.values_mut() {
             if model.engine_type == EngineType::OpenAiCompatible {
                 // Ready exactly while its config exists; never downloaded.
-                model.is_downloaded = self
-                    .models_dir
-                    .join(&model.filename)
-                    .join(model_families::openai_compatible::CONFIG_FILE)
-                    .is_file();
+                model.is_downloaded = model_families::openai_compatible::config_is_usable(
+                    &self.models_dir.join(&model.filename),
+                );
                 model.is_downloading = false;
                 model.partial_size = 0;
             } else if !model.components.is_empty() {
@@ -1123,12 +1121,15 @@ fn model_files_present(models_dir: &Path, model: &ModelInfo) -> bool {
 /// Directory (under the models dir) of the OpenAI-compatible remote engine.
 pub(crate) const OPENAI_COMPATIBLE_DIR: &str = "openai-compatible";
 
+/// Serializes saving and removing the remote config with model selection, so
+/// a selection checked against the old list is never written after a removal.
+pub(crate) static REMOTE_CONFIG_LOCK: Mutex<()> = Mutex::new(());
+
 /// The remote engine shows up as a model once its `config.json` exists.
 fn openai_compatible_model(models_dir: &Path) -> Option<ModelInfo> {
-    let config = models_dir
-        .join(OPENAI_COMPATIBLE_DIR)
-        .join(model_families::openai_compatible::CONFIG_FILE);
-    if !config.is_file() {
+    // A config that does not parse or validate cannot load: not a ready model.
+    if !model_families::openai_compatible::config_is_usable(&models_dir.join(OPENAI_COMPATIBLE_DIR))
+    {
         return None;
     }
     Some(openai_compatible_entry())
@@ -1254,6 +1255,8 @@ fn models_from_hf_repo(repo: &str, siblings: &[HfSibling]) -> Result<Vec<ModelIn
 mod openai_compatible_tests {
     use super::*;
 
+    const VALID_REMOTE: &str = r#"{"base_url":"http://127.0.0.1:8765/v1","model":"m","voice":"v"}"#;
+
     #[test]
     fn remote_model_appears_only_with_config() {
         let dir = std::env::temp_dir().join(format!("parrot-oai-{}", std::process::id()));
@@ -1261,8 +1264,15 @@ mod openai_compatible_tests {
         fs::create_dir_all(dir.join(OPENAI_COMPATIBLE_DIR)).unwrap();
         assert!(openai_compatible_model(&dir).is_none());
 
+        // A config that does not parse or validate is not a ready model.
         fs::write(dir.join(OPENAI_COMPATIBLE_DIR).join("config.json"), "{}").unwrap();
-        let model = openai_compatible_model(&dir).expect("model once config.json exists");
+        assert!(openai_compatible_model(&dir).is_none());
+        fs::write(
+            dir.join(OPENAI_COMPATIBLE_DIR).join("config.json"),
+            VALID_REMOTE,
+        )
+        .unwrap();
+        let model = openai_compatible_model(&dir).expect("model once config.json is valid");
         assert_eq!(model.engine_type, EngineType::OpenAiCompatible);
         assert!(model.is_downloaded);
         assert!(model.components.is_empty());
@@ -1278,7 +1288,7 @@ mod openai_compatible_tests {
 
         let dir = root.path().join(OPENAI_COMPATIBLE_DIR);
         fs::create_dir_all(&dir).unwrap();
-        fs::write(dir.join("config.json"), "{}").unwrap();
+        fs::write(dir.join("config.json"), VALID_REMOTE).unwrap();
         assert!(sync_openai_compatible(&mut models, root.path()));
         let entry = models.get(OPENAI_COMPATIBLE_DIR).expect("entry added");
         assert!(entry.is_downloaded);

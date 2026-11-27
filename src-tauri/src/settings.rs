@@ -1,3 +1,4 @@
+use crate::pronunciation::PronunciationRule;
 use log::{debug, warn};
 use serde::de::{self, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -249,6 +250,8 @@ pub struct AppSettings {
     pub tts_speed: f32,
     #[serde(default = "default_tts_shorten_first_chunk")]
     pub tts_shorten_first_chunk: bool,
+    #[serde(default)]
+    pub pronunciation_rules: Vec<PronunciationRule>,
 }
 
 fn default_model() -> String {
@@ -386,6 +389,7 @@ pub fn get_default_settings() -> AppSettings {
         show_tray_icon: default_show_tray_icon(),
         tts_speed: default_tts_speed(),
         tts_shorten_first_chunk: default_tts_shorten_first_chunk(),
+        pronunciation_rules: Vec::new(),
         show_close_button: default_show_close_button(),
     }
 }
@@ -577,6 +581,31 @@ mod tests {
             defaults.tts_shorten_first_chunk
         );
         assert_eq!(parsed.history_limit, defaults.history_limit);
+    }
+
+    #[test]
+    fn pronunciation_rules_default_to_empty_and_round_trip() {
+        let defaults = get_default_settings();
+        assert!(defaults.pronunciation_rules.is_empty());
+
+        let minimal = serde_json::json!({
+            "bindings": serde_json::to_value(&defaults.bindings).unwrap(),
+            "audio_feedback": false,
+        });
+        let parsed: AppSettings = serde_json::from_value(minimal).unwrap();
+        assert!(parsed.pronunciation_rules.is_empty());
+
+        let mut settings = get_default_settings();
+        settings.pronunciation_rules = vec![crate::pronunciation::PronunciationRule {
+            id: "1".to_string(),
+            term: "fazer.ai".to_string(),
+            replacement: "fazer ponto ai".to_string(),
+            case_sensitive: false,
+            enabled: true,
+        }];
+        let json = serde_json::to_value(&settings).unwrap();
+        let parsed: AppSettings = serde_json::from_value(json).unwrap();
+        assert_eq!(parsed.pronunciation_rules, settings.pronunciation_rules);
     }
 
     #[test]

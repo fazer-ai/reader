@@ -536,6 +536,8 @@ impl TTSManager {
             let tts_speed = tts_settings.tts_speed;
             let shorten_first_chunk = tts_settings.tts_shorten_first_chunk;
             let normalized_text = normalize_text_for_tts(&text);
+            let normalized_text =
+                crate::pronunciation::apply_for_request(&app_handle, request_id, &normalized_text);
 
             debug!(
                 "Prepared {} input chars into {} chars for TTS",

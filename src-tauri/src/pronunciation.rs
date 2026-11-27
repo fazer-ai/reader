@@ -49,7 +49,7 @@ pub fn apply(text: &str, rules: &[PronunciationRule]) -> String {
         return text.to_string();
     }
     // Stable sort: equal lengths keep the user's order.
-    prepared.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
+    prepared.sort_by_key(|(term, _)| std::cmp::Reverse(term.len()));
 
     let chars: Vec<char> = text.chars().collect();
     let mut claimed = vec![false; chars.len()];
@@ -67,8 +67,7 @@ pub fn apply(text: &str, rules: &[PronunciationRule]) -> String {
                 start += 1;
                 continue;
             };
-            if claimed[start..end].iter().any(|c| *c) || !has_boundaries(&chars, start, end, term)
-            {
+            if claimed[start..end].iter().any(|c| *c) || !has_boundaries(&chars, start, end, term) {
                 start += 1;
                 continue;
             }
@@ -199,6 +198,26 @@ impl PreviewOverride {
     }
 }
 
+/// Preview rules registered by the settings screen.
+pub static PREVIEW: PreviewOverride = PreviewOverride::new();
+
+/// Apply the dictionary to the text of read `request_id`: the preview rules
+/// registered for it, or else the saved rules.
+pub fn apply_for_request(app: &tauri::AppHandle, request_id: u64, text: &str) -> String {
+    let rules = PREVIEW
+        .take(request_id)
+        .unwrap_or_else(|| crate::settings::get_settings(app).pronunciation_rules);
+    let output = apply(text, &rules);
+    if output != text {
+        log::debug!(
+            "Pronunciation dictionary rewrote {} chars into {} chars",
+            text.chars().count(),
+            output.chars().count()
+        );
+    }
+    output
+}
+
 /// Try to match `term` at `start`. Returns the exclusive end index on success.
 fn match_at(text: &[char], start: usize, term: &[char], case_sensitive: bool) -> Option<usize> {
     let mut t = start;
@@ -279,7 +298,10 @@ mod tests {
     #[test]
     fn replaces_a_whole_word() {
         let rules = [rule("GitHub", "Guít-râb")];
-        assert_eq!(apply("Abra o GitHub agora", &rules), "Abra o Guít-râb agora");
+        assert_eq!(
+            apply("Abra o GitHub agora", &rules),
+            "Abra o Guít-râb agora"
+        );
     }
 
     #[test]
@@ -328,20 +350,29 @@ mod tests {
     #[test]
     fn matches_terms_with_accents() {
         let rules = [rule("ação", "a-ção")];
-        assert_eq!(apply("Uma ação, duas ações.", &rules), "Uma a-ção, duas ações.");
+        assert_eq!(
+            apply("Uma ação, duas ações.", &rules),
+            "Uma a-ção, duas ações."
+        );
     }
 
     #[test]
     fn digits_and_underscore_are_word_characters() {
         let rules = [rule("v2", "versão dois")];
-        assert_eq!(apply("v2 v20 xv2 v2_beta", &rules), "versão dois v20 xv2 v2_beta");
+        assert_eq!(
+            apply("v2 v20 xv2 v2_beta", &rules),
+            "versão dois v20 xv2 v2_beta"
+        );
     }
 
     #[test]
     fn punctuation_attached_outside_the_term() {
         let rules = [rule("GitHub", "Guít-râb")];
         assert_eq!(
-            apply("GitHub, GitHub. (GitHub) \"GitHub\" GitHub! GitHub? GitHub:", &rules),
+            apply(
+                "GitHub, GitHub. (GitHub) \"GitHub\" GitHub! GitHub? GitHub:",
+                &rules
+            ),
             "Guít-râb, Guít-râb. (Guít-râb) \"Guít-râb\" Guít-râb! Guít-râb? Guít-râb:"
         );
         assert_eq!(apply("GitHub’s", &rules), "Guít-râb’s");
@@ -388,7 +419,10 @@ mod tests {
     #[test]
     fn case_insensitive_by_default() {
         let rules = [rule("github", "Guít-râb")];
-        assert_eq!(apply("GITHUB github GitHub", &rules), "Guít-râb Guít-râb Guít-râb");
+        assert_eq!(
+            apply("GITHUB github GitHub", &rules),
+            "Guít-râb Guít-râb Guít-râb"
+        );
     }
 
     #[test]

@@ -57,7 +57,7 @@ pub async fn delete_model(
         .get_model_info(&model_id)
         .is_some_and(|m| m.engine_type == EngineType::OpenAiCompatible)
     {
-        return Err("The OpenAI-compatible engine is removed by deleting its config.json".into());
+        return Err("The remote engine is removed from its settings in Models".into());
     }
 
     // If deleting the active model, clear the setting

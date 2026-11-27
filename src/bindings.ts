@@ -346,14 +346,6 @@ async downloadModel(modelId: string) : Promise<Result<null, string>> {
     else return { status: "error", error: e  as any };
 }
 },
-async addHuggingfaceModel(repo: string) : Promise<Result<ModelInfo[], string>> {
-    try {
-    return { status: "ok", data: await TAURI_INVOKE("add_huggingface_model", { repo }) };
-} catch (e) {
-    if(e instanceof Error) throw e;
-    else return { status: "error", error: e  as any };
-}
-},
 async deleteModel(modelId: string) : Promise<Result<null, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("delete_model", { modelId }) };
@@ -413,6 +405,54 @@ async hasAnyModelsAvailable() : Promise<Result<boolean, string>> {
 async hasAnyModelsOrDownloads() : Promise<Result<boolean, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("has_any_models_or_downloads") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async addHuggingfaceModel(repo: string) : Promise<Result<ModelInfo[], string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("add_huggingface_model", { repo }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * The saved config, without the API key (only whether one is stored).
+ * `None` when the remote engine is not configured.
+ */
+async getRemoteEngineConfig() : Promise<Result<RemoteConfigView | null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_remote_engine_config") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async saveRemoteEngineConfig(input: RemoteConfigInput) : Promise<Result<RemoteConfigView, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("save_remote_engine_config", { input }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async removeRemoteEngineConfig() : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("remove_remote_engine_config") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Synthesize `text` with the config on screen (not yet saved). A key left
+ * blank on screen means the stored one.
+ */
+async testRemoteEngineConfig(input: RemoteConfigInput, text: string) : Promise<Result<RemoteEngineTestResult, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("test_remote_engine_config", { input, text }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -590,6 +630,39 @@ components?: ModelComponent[] }
 export type ModelStatus = { model_id: string; model_name: string; model_description: string; accuracy_score: number; speed_score: number; is_recommended: boolean; model_dir: string; model_files_present: boolean; model_loaded: boolean }
 export type ModelUnloadTimeout = "never" | "immediately" | "min_2" | "min_5" | "min_10" | "min_15" | "hour_1" | "sec_5"
 export type OverlayPosition = "none" | "top" | "bottom"
+/**
+ * What the settings screen sends to save or test a config.
+ */
+export type RemoteConfigInput = { base_url: string; model: string; voice: string; instructions: string; 
+/**
+ * `None` keeps the stored key, `Some("")` removes it, anything else replaces it.
+ */
+api_key: string | null; 
+/**
+ * JSON object merged into the request body, or empty.
+ */
+extra_json: string; timeout_secs: number }
+/**
+ * What the settings screen reads back. Carries only whether a key is stored,
+ * never the key itself.
+ */
+export type RemoteConfigView = { base_url: string; model: string; voice: string; instructions: string; has_api_key: boolean; 
+/**
+ * `extra` as pretty-printed JSON, or empty.
+ */
+extra_json: string; timeout_secs: number }
+/**
+ * Outcome of a successful test synthesis.
+ */
+export type RemoteEngineTestResult = { 
+/**
+ * Length of the audio the server returned, in seconds.
+ */
+audio_secs: number; 
+/**
+ * Time the request took, in milliseconds.
+ */
+elapsed_ms: number }
 export type ShortcutBinding = { id: string; name: string; description: string; default_binding: string; current_binding: string }
 export type SoundTheme = "marimba" | "pop" | "custom"
 

@@ -1,6 +1,7 @@
 pub mod audio;
 pub mod history;
 pub mod models;
+pub mod remote_engine;
 
 use crate::managers::history::HistoryManager;
 use crate::managers::model::ModelManager;

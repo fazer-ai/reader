@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useId, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ask } from "@tauri-apps/plugin-dialog";
 import { ChevronDown, Loader2, Server } from "lucide-react";
-import { commands, type RemoteConfigView } from "@/bindings";
+import { commands, type RemoteConfigView, type UiError } from "@/bindings";
 import { useModelStore } from "@/stores/modelStore";
 import Badge from "../../ui/Badge";
 import { Button } from "../../ui/Button";
@@ -20,11 +20,13 @@ import {
 
 // Messages are kept as translation keys and translated at render time, so
 // switching the app language neither loses them nor reloads the form.
+// An error carries the backend's error as its own message (`detail`), shown
+// in place of `{{error}}`.
 type Status =
   | { kind: "idle" }
   | { kind: "busy"; action: "test" | "save" | "remove" }
   | ({ kind: "success" } & Message)
-  | ({ kind: "error" } & Message);
+  | ({ kind: "error"; detail?: Message } & Message);
 
 interface RemoteEngineSettingsProps {
   /** Start with the form open. */
@@ -49,6 +51,24 @@ const Field: React.FC<{
 );
 
 const RE = "settings.models.remoteEngine";
+
+const isUiError = (value: unknown): value is UiError =>
+  typeof value === "object" &&
+  value !== null &&
+  typeof (value as UiError).code === "string";
+
+/** A backend error code as a translatable message. */
+const describe = (error: unknown): Message =>
+  isUiError(error)
+    ? {
+        key: `${RE}.backend.${error.code}`,
+        params: Object.fromEntries(
+          Object.entries(error.params).filter(
+            (entry): entry is [string, string] => entry[1] !== undefined,
+          ),
+        ),
+      }
+    : { key: `${RE}.backend.internal`, params: { detail: String(error) } };
 
 export const RemoteEngineSettings: React.FC<RemoteEngineSettingsProps> = ({
   defaultOpen = false,
@@ -92,7 +112,7 @@ export const RemoteEngineSettings: React.FC<RemoteEngineSettingsProps> = ({
           setStatus({
             kind: "error",
             key: `${RE}.loadFailed`,
-            params: { error: result.error },
+            detail: describe(result.error),
           });
         }
       })
@@ -102,7 +122,7 @@ export const RemoteEngineSettings: React.FC<RemoteEngineSettingsProps> = ({
         setStatus({
           kind: "error",
           key: `${RE}.loadFailed`,
-          params: { error: String(err) },
+          detail: describe(err),
         });
       })
       .finally(() => {
@@ -137,7 +157,7 @@ export const RemoteEngineSettings: React.FC<RemoteEngineSettingsProps> = ({
   };
 
   const failed = (key: string, error: unknown) =>
-    setStatus({ kind: "error", key, params: { error: String(error) } });
+    setStatus({ kind: "error", key, detail: describe(error) });
 
   const handleTest = async () => {
     if (!checkForm()) return;
@@ -409,6 +429,11 @@ export const RemoteEngineSettings: React.FC<RemoteEngineSettingsProps> = ({
             />
           </Field>
 
+          {saved?.key_cleanup_pending && (
+            <p className="text-sm text-yellow-500" role="status">
+              {t(`${RE}.keyCleanupPending`)}
+            </p>
+          )}
           {status.kind === "success" && (
             <p className="text-sm text-green-500" role="status">
               {t(status.key, status.params)}
@@ -416,7 +441,12 @@ export const RemoteEngineSettings: React.FC<RemoteEngineSettingsProps> = ({
           )}
           {status.kind === "error" && (
             <p className="text-sm text-red-400 break-words" role="alert">
-              {t(status.key, status.params)}
+              {t(status.key, {
+                ...status.params,
+                error: status.detail
+                  ? t(status.detail.key, status.detail.params)
+                  : "",
+              })}
             </p>
           )}
 

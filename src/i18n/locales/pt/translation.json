@@ -206,6 +206,32 @@
           "invalidTimeout": "O tempo limite precisa ser um número inteiro de 1 a 600.",
           "newKeyRequired": "Cole a nova chave ou cancele a troca.",
           "keyOriginChanged": "A chave salva só é enviada para {{origin}}. Troque ou remova a chave para usar outro servidor."
+        },
+        "keyCleanupPending": "Uma chave antiga ainda está no cofre de senhas do sistema. O Parrot tenta apagá-la de novo sempre que esta tela abre.",
+        "backend": {
+          "requiredBaseUrl": "Preencha a URL base.",
+          "requiredModel": "Preencha o modelo.",
+          "requiredVoice": "Preencha a voz.",
+          "invalidUrl": "URL base inválida ({{detail}}).",
+          "unsupportedScheme": "A URL base precisa usar http ou https, não {{scheme}}.",
+          "insecureKey": "Por http, a chave só pode ir para este computador. Use https.",
+          "keyOrigin": "A chave salva só é enviada para {{stored}}. Troque ou remova a chave para usar {{origin}}.",
+          "extraNotObject": "Os campos extras precisam ser um objeto JSON.",
+          "extraInvalidJson": "Os campos extras não são um JSON válido ({{detail}}).",
+          "timeoutRange": "O tempo limite precisa ficar entre 1 e {{max}} segundos.",
+          "storeUnavailable": "O cofre de senhas do sistema não aceitou a chave, então nada foi salvo ({{detail}}).",
+          "keyDeleteFailed": "Não foi possível apagar a chave do cofre de senhas do sistema, então nada mudou. Tente de novo ({{detail}}).",
+          "keyMissing": "A chave salva não está mais no cofre de senhas do sistema. Digite a chave de novo.",
+          "readFailed": "Não foi possível ler as configurações salvas ({{detail}}).",
+          "writeFailed": "Não foi possível gravar as configurações ({{detail}}).",
+          "removeFailed": "Não foi possível apagar o arquivo de configurações ({{detail}}).",
+          "unreachable": "Não foi possível falar com o servidor ({{detail}}).",
+          "httpStatus": "O servidor respondeu com o status {{status}}.",
+          "testTimeout": "O servidor não terminou em {{secs}} s.",
+          "responseTooLarge": "A resposta do servidor é grande demais.",
+          "badAudio": "O servidor não devolveu um áudio WAV válido ({{detail}}).",
+          "noAudio": "O servidor não devolveu áudio.",
+          "internal": "Erro inesperado ({{detail}})."
         }
       }
     },

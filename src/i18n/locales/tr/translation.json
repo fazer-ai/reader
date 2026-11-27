@@ -206,6 +206,32 @@
           "invalidTimeout": "Timeout must be a whole number from 1 to 600.",
           "newKeyRequired": "Paste the new key or cancel the change.",
           "keyOriginChanged": "The saved key is only sent to {{origin}}. Change or remove the key to use another server."
+        },
+        "keyCleanupPending": "An old key is still in the system credential store. Parrot tries to delete it again every time this screen opens.",
+        "backend": {
+          "requiredBaseUrl": "Fill in the base URL.",
+          "requiredModel": "Fill in the model.",
+          "requiredVoice": "Fill in the voice.",
+          "invalidUrl": "Invalid base URL ({{detail}}).",
+          "unsupportedScheme": "The base URL must use http or https, not {{scheme}}.",
+          "insecureKey": "Over http, the key can only go to this computer. Use https.",
+          "keyOrigin": "The saved key is only sent to {{stored}}. Change or remove the key to use {{origin}}.",
+          "extraNotObject": "Extra fields must be a JSON object.",
+          "extraInvalidJson": "Extra fields are not valid JSON ({{detail}}).",
+          "timeoutRange": "Timeout must be from 1 to {{max}} seconds.",
+          "storeUnavailable": "The system credential store did not accept the key, so nothing was saved ({{detail}}).",
+          "keyDeleteFailed": "Couldn't delete the key from the system credential store, so nothing changed. Try again ({{detail}}).",
+          "keyMissing": "The saved key is no longer in the system credential store. Enter it again.",
+          "readFailed": "The saved settings could not be read ({{detail}}).",
+          "writeFailed": "The settings could not be written ({{detail}}).",
+          "removeFailed": "The settings file could not be deleted ({{detail}}).",
+          "unreachable": "Couldn't reach the server ({{detail}}).",
+          "httpStatus": "The server answered with status {{status}}.",
+          "testTimeout": "The server did not finish within {{secs}} s.",
+          "responseTooLarge": "The server's answer is too large.",
+          "badAudio": "The server did not return valid WAV audio ({{detail}}).",
+          "noAudio": "The server returned no audio.",
+          "internal": "Unexpected error ({{detail}})."
         }
       }
     },

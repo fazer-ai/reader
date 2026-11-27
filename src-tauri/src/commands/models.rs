@@ -100,10 +100,13 @@ pub async fn set_active_model(
     settings.selected_model = model_id.clone();
     write_settings(&app_handle, settings);
 
-    // Swap engines if another model is loaded, then preload in the background.
-    if tts_manager.is_model_loaded()
-        && tts_manager.get_current_model().as_deref() != Some(model_id.as_str())
-    {
+    // Swap engines if another model is (or was being) used, then preload in
+    // the background. The active read is cancelled so its remaining chunks
+    // never continue on the newly selected engine, and the unload happens even
+    // when the engine is checked out by a synthesis (is_model_loaded is false
+    // then), so the in-flight engine is dropped instead of put back.
+    if needs_engine_swap(tts_manager.loaded_model_id().as_deref(), &model_id) {
+        tts_manager.stop();
         tts_manager.unload_model().map_err(|e| e.to_string())?;
     }
     tts_manager.initiate_model_load();
@@ -193,4 +196,24 @@ pub async fn add_huggingface_model(
         .add_huggingface_model(&repo)
         .await
         .map_err(|e| e.to_string())
+}
+
+/// Whether selecting `selected` requires dropping the engine that is loaded
+/// (or checked out). Nothing loaded still swaps: a read may be waiting on a
+/// load of the previous model.
+fn needs_engine_swap(loaded: Option<&str>, selected: &str) -> bool {
+    loaded != Some(selected)
+}
+
+#[cfg(test)]
+mod engine_swap_tests {
+    use super::needs_engine_swap;
+
+    #[test]
+    fn swaps_unless_the_selected_model_is_loaded() {
+        assert!(!needs_engine_swap(Some("kokoro"), "kokoro"));
+        assert!(needs_engine_swap(Some("openai-compatible"), "kokoro"));
+        assert!(needs_engine_swap(Some("kokoro"), "openai-compatible"));
+        assert!(needs_engine_swap(None, "kokoro"));
+    }
 }

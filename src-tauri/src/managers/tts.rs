@@ -385,6 +385,15 @@ impl TTSManager {
         Ok(voices)
     }
 
+    /// Id of the model whose engine was last installed, even while that engine
+    /// is checked out by a synthesis (unlike `get_current_model`).
+    pub fn loaded_model_id(&self) -> Option<String> {
+        self.loaded_model_id
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+    }
+
     /// Returns the loaded model's id, `None` when nothing is loaded.
     pub fn get_current_model(&self) -> Option<String> {
         if self.is_model_loaded() {

@@ -132,10 +132,20 @@ pub struct RemoteEngine {
 
 impl RemoteEngine {
     fn endpoint(&self) -> String {
-        format!(
-            "{}/audio/speech",
-            self.config.base_url.trim_end_matches('/')
-        )
+        // Append path segments to the parsed URL so a query string
+        // (e.g. `?tenant=x`) stays a query instead of swallowing the path.
+        match reqwest::Url::parse(self.config.base_url.trim()) {
+            Ok(mut url) => {
+                if let Ok(mut segments) = url.path_segments_mut() {
+                    segments.pop_if_empty().extend(["audio", "speech"]);
+                }
+                url.to_string()
+            }
+            Err(_) => format!(
+                "{}/audio/speech",
+                self.config.base_url.trim_end_matches('/')
+            ),
+        }
     }
 
     fn request_body(&self, text: &str, speed: f32) -> serde_json::Value {
@@ -437,6 +447,17 @@ mod tests {
             client: reqwest::blocking::Client::new(),
         };
         assert_eq!(engine.endpoint(), "http://x/v1/audio/speech");
+        let mut with_query = engine.config.clone();
+        with_query.base_url = "https://gw.example/v1?tenant=acme".into();
+        let engine_q = RemoteEngine {
+            config: with_query,
+            config_path: std::path::PathBuf::from("config.json"),
+            client: reqwest::blocking::Client::new(),
+        };
+        assert_eq!(
+            engine_q.endpoint(),
+            "https://gw.example/v1/audio/speech?tenant=acme"
+        );
         let body = engine.request_body("oi", 1.0);
         assert_eq!(body["voice"], "ryan");
         assert_eq!(body["instructions"], "fale pt-br");

@@ -232,7 +232,8 @@
           "badAudio": "O servidor não devolveu um áudio WAV válido ({{detail}}).",
           "noAudio": "O servidor não devolveu áudio.",
           "internal": "Erro inesperado ({{detail}})."
-        }
+        },
+        "pendingRemoval": "O servidor foi removido, mas uma chave ainda não pôde ser apagada do cofre de senhas do sistema. Clique em Remover servidor para tentar de novo."
       }
     },
     "sound": {

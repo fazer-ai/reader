@@ -232,7 +232,8 @@
           "badAudio": "The server did not return valid WAV audio ({{detail}}).",
           "noAudio": "The server returned no audio.",
           "internal": "Unexpected error ({{detail}})."
-        }
+        },
+        "pendingRemoval": "The server was removed, but a key could not be deleted from the system credential store yet. Click Remove server to try again."
       }
     },
     "sound": {

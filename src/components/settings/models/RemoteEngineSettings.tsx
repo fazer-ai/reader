@@ -429,10 +429,16 @@ export const RemoteEngineSettings: React.FC<RemoteEngineSettingsProps> = ({
             />
           </Field>
 
-          {saved?.key_cleanup_pending && (
+          {saved?.pending_removal ? (
             <p className="text-sm text-yellow-500" role="status">
-              {t(`${RE}.keyCleanupPending`)}
+              {t(`${RE}.pendingRemoval`)}
             </p>
+          ) : (
+            saved?.key_cleanup_pending && (
+              <p className="text-sm text-yellow-500" role="status">
+                {t(`${RE}.keyCleanupPending`)}
+              </p>
+            )
           )}
           {status.kind === "success" && (
             <p className="text-sm text-green-500" role="status">

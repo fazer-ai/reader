@@ -14,7 +14,7 @@
 //! The type is generic over the engine so the rules are unit-tested without
 //! loading a model.
 
-use std::sync::{Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 struct Resident<E> {
@@ -42,6 +42,18 @@ pub struct CheckedOut<E> {
     pub generation: u64,
     pub model_id: String,
     pub engine: E,
+}
+
+/// A load in progress for one generation; ends the load when dropped.
+pub struct LoadTicket<E> {
+    slot: Arc<EngineSlot<E>>,
+    pub generation: u64,
+}
+
+impl<E> Drop for LoadTicket<E> {
+    fn drop(&mut self) {
+        self.slot.end_load(self.generation);
+    }
 }
 
 pub enum Checkout<E> {
@@ -107,6 +119,15 @@ impl<E> EngineSlot<E> {
         }
         state.loading = Some(generation);
         Some(generation)
+    }
+
+    /// `begin_load` for a load thread: the returned ticket ends the load when
+    /// dropped, so a panicking load cannot leave readers waiting forever.
+    pub fn begin_load_ticket(slot: &Arc<Self>) -> Option<LoadTicket<E>> {
+        slot.begin_load().map(|generation| LoadTicket {
+            slot: Arc::clone(slot),
+            generation,
+        })
     }
 
     /// Installs a freshly loaded engine. Rejected (engine handed back to be
@@ -394,6 +415,22 @@ mod tests {
         assert!(slot.give_back(c));
         assert!(slot.unload_idle());
         assert!(slot.loaded().is_none());
+    }
+
+    #[test]
+    fn a_panicking_load_still_ends_and_wakes_readers() {
+        let slot: Arc<EngineSlot<Engine>> = Arc::new(EngineSlot::new());
+        let ticket = EngineSlot::begin_load_ticket(&slot).unwrap();
+        assert!(EngineSlot::begin_load_ticket(&slot).is_none());
+        let loader = thread::spawn(move || {
+            let _ticket = ticket;
+            panic!("model failed to load");
+        });
+        assert!(loader.join().is_err());
+        assert!(!slot.is_loading());
+        assert!(slot.wait_while_loading(Some(Duration::from_millis(100))));
+        // The next load can start.
+        assert!(EngineSlot::begin_load_ticket(&slot).is_some());
     }
 
     #[test]

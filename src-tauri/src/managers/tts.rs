@@ -208,9 +208,12 @@ impl TTSManager {
     /// selection is already loading or loaded. A load still running for a
     /// previous selection does not block this one: its result is discarded.
     pub fn initiate_model_load(&self) {
-        let Some(load_generation) = self.slot.begin_load() else {
+        // The ticket ends the load when the thread exits, even by panic, so a
+        // read waiting on it is never stuck.
+        let Some(load_ticket) = EngineSlot::begin_load_ticket(&self.slot) else {
             return;
         };
+        let load_generation = load_ticket.generation;
 
         let slot = Arc::clone(&self.slot);
         let app_handle = self.app_handle.clone();
@@ -222,6 +225,7 @@ impl TTSManager {
         let espeak_ng_data_path = self.espeak_ng_data_path.clone();
 
         thread::spawn(move || {
+            let _load_ticket = load_ticket;
             // Resolve human-readable name from ModelManager; fall back to ID if missing.
             let model_info = model_manager.get_model_info(&model_id);
             let model_name = model_info
@@ -245,7 +249,6 @@ impl TTSManager {
                     if slot.generation() == load_generation {
                         let _ = app_handle.emit("tts-error", e.clone());
                     }
-                    slot.end_load(load_generation);
                     return;
                 }
             };
@@ -347,7 +350,7 @@ impl TTSManager {
                     },
                 );
             }
-            slot.end_load(load_generation);
+            // `_load_ticket` drops here and ends the load.
         });
     }
 

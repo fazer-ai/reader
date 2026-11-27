@@ -16,14 +16,14 @@ use tauri::{AppHandle, Emitter, Manager};
 
 use crate::audio_feedback;
 use crate::managers::chunk_timing::{format_chunk_playback, format_chunk_timing, ChunkTiming};
-use crate::managers::engine_slot::{CheckedOut, Checkout, EngineSlot};
+use crate::managers::engine_slot::{CheckedOut, Checkout, EngineSlot, LoadWait};
 use crate::managers::history::HistoryManager;
 use crate::managers::model::{EngineType, ModelManager};
 use crate::preprocess::pipeline::{PreprocessOutcome, PREPROCESS_LOOKAHEAD};
 use crate::preprocess::{
     spawn_preprocess_pipeline, LlmPreprocessor, PreparedChunk, TextPreprocessor,
 };
-use crate::settings::{get_settings, LlmPreprocessSettings, ModelUnloadTimeout};
+use crate::settings::{get_settings, update_settings, LlmPreprocessSettings, ModelUnloadTimeout};
 use crate::text_normalization::normalize_text_for_tts;
 use crate::utils::{hide_speaking_overlay, show_processing_overlay, show_speaking_overlay};
 
@@ -31,6 +31,9 @@ use crate::utils::{hide_speaking_overlay, show_processing_overlay, show_speaking
 pub const MODEL_ID: &str = "kokoro";
 const ENGINE_LOCK_POLL_INTERVAL: Duration = Duration::from_millis(2);
 const PREPARED_CHUNK_POLL_INTERVAL: Duration = Duration::from_millis(20);
+/// Longest a read waits for its model to load (first Kokoro load included).
+const MODEL_LOAD_WAIT_TIMEOUT: Duration = Duration::from_secs(120);
+const MODEL_LOAD_WAIT_POLL: Duration = Duration::from_millis(50);
 /// Number of samples to crossfade between text-level chunks (10ms @ 24kHz).
 /// Matches the crossfade length used by tts-rs for sub-chunk blending.
 const CROSSFADE_SAMPLES: usize = 240;
@@ -65,6 +68,9 @@ pub struct TTSManager {
     /// Request counter: bumped by every new read and every stop.
     generation: Arc<AtomicU64>,
     active_request: Arc<AtomicU64>,
+    /// Held while a read starts and while an unload decides the app is idle,
+    /// so an unload never lands on a read that just began.
+    request_lock: Arc<Mutex<()>>,
     lifecycle_state: Arc<AtomicU8>,
     current_sink: Arc<Mutex<Option<ActiveSink>>>,
     last_activity: Arc<AtomicU64>,
@@ -88,6 +94,7 @@ impl TTSManager {
         let slot: Arc<EngineSlot<TtsEngine>> = Arc::new(EngineSlot::new());
         let generation = Arc::new(AtomicU64::new(0));
         let active_request = Arc::new(AtomicU64::new(0));
+        let request_lock = Arc::new(Mutex::new(()));
         let lifecycle_state = Arc::new(AtomicU8::new(TtsLifecycleState::Idle as u8));
         let current_sink = Arc::new(Mutex::new(None));
         let last_activity = Arc::new(AtomicU64::new(now_ms()));
@@ -99,6 +106,7 @@ impl TTSManager {
             let app_handle_clone = app_handle.clone();
             let last_activity_clone = Arc::clone(&last_activity);
             let active_request_clone = Arc::clone(&active_request);
+            let request_lock_clone = Arc::clone(&request_lock);
             let shutdown_signal_clone = Arc::clone(&shutdown_signal);
 
             thread::spawn(move || {
@@ -121,11 +129,15 @@ impl TTSManager {
                         let last = last_activity_clone.load(Ordering::Relaxed);
                         let now = now_ms();
 
-                        if now.saturating_sub(last) > limit_seconds * 1000
-                            && active_request_clone.load(Ordering::SeqCst) == 0
-                        {
+                        if now.saturating_sub(last) > limit_seconds * 1000 {
+                            // Under the request lock: a read cannot start
+                            // between the idle check and the unload.
+                            let _request_guard =
+                                request_lock_clone.lock().unwrap_or_else(|p| p.into_inner());
                             // Never mid-synthesis: unload_idle skips a checked-out engine.
-                            if slot_clone.unload_idle() {
+                            if active_request_clone.load(Ordering::SeqCst) == 0
+                                && slot_clone.unload_idle()
+                            {
                                 debug!("Unloaded TTS model due to inactivity");
                                 let _ = app_handle_clone.emit(
                                     "model-state-changed",
@@ -151,6 +163,7 @@ impl TTSManager {
             model_manager,
             generation,
             active_request,
+            request_lock,
             lifecycle_state,
             current_sink,
             last_activity,
@@ -163,6 +176,7 @@ impl TTSManager {
     /// Begins a new TTS request when idle.
     /// If a request is already active, this toggles it off and returns `None`.
     pub fn begin_request_or_toggle_stop(&self) -> Option<u64> {
+        let _request_guard = self.request_lock.lock().unwrap_or_else(|p| p.into_inner());
         if self.active_request.load(Ordering::SeqCst) != 0 {
             self.stop();
             return None;
@@ -354,14 +368,55 @@ impl TTSManager {
         });
     }
 
-    /// Model switch: cancels the active read, drops the loaded engine (even
-    /// mid-synthesis) and any load in flight, then loads the new selection.
-    /// Once this returns, no chunk starts on the previous engine.
-    pub fn switch_model(&self) -> Result<()> {
+    /// Model switch: cancels the active read, then, under the dispatch gate,
+    /// persists the new selection and drops the loaded engine and any load in
+    /// flight; finally loads the new selection. Blocks until the chunk in
+    /// flight (if any) finishes its synthesis, so call it off the async
+    /// runtime. Once this returns, no synthesis starts on the previous engine.
+    pub fn switch_model(&self, model_id: &str) {
         self.stop();
-        self.unload_model()?;
+        self.slot.switch(|| {
+            update_settings(&self.app_handle, |s| {
+                s.selected_model = model_id.to_string()
+            });
+            true
+        });
+        self.emit_unloaded();
         self.initiate_model_load();
-        Ok(())
+    }
+
+    /// Clears the selection if it is `model_id` (the model is being deleted),
+    /// with the same guarantees as `switch_model`. Returns whether it was.
+    pub fn clear_selection_if(&self, model_id: &str) -> bool {
+        if selected_model_id(&self.app_handle) != model_id {
+            return false;
+        }
+        self.stop();
+        let cleared = self.slot.switch(|| {
+            update_settings(&self.app_handle, |s| {
+                let selected = s.selected_model == model_id;
+                if selected {
+                    s.selected_model.clear();
+                }
+                selected
+            })
+        });
+        if cleared {
+            self.emit_unloaded();
+        }
+        cleared
+    }
+
+    fn emit_unloaded(&self) {
+        let _ = self.app_handle.emit(
+            "model-state-changed",
+            ModelStateEvent {
+                event_type: "unloaded".to_string(),
+                model_id: None,
+                model_name: None,
+                error: None,
+            },
+        );
     }
 
     /// Stop any in-progress TTS playback or processing.
@@ -447,6 +502,22 @@ impl TTSManager {
         }
     }
 
+    /// Immediate unload after read `request_id` finished, only if that read
+    /// still owns the transition to idle: a read that started meanwhile keeps
+    /// its engine. Checked under the lock reads start with.
+    fn unload_immediately_after(&self, request_id: u64) {
+        let _request_guard = self.request_lock.lock().unwrap_or_else(|p| p.into_inner());
+        if !owns_idle_transition(
+            self.generation.load(Ordering::SeqCst),
+            self.active_request.load(Ordering::SeqCst),
+            request_id,
+        ) {
+            debug!("Skipping immediate unload: another read started");
+            return;
+        }
+        self.maybe_unload_immediately("playback");
+    }
+
     /// Pause/resume active speech.
     /// Returns `true` when playback is paused, `false` when resumed.
     pub fn toggle_pause(&self) -> Result<bool> {
@@ -486,9 +557,51 @@ impl TTSManager {
         thread::spawn(move || {
             let started_at = Instant::now();
 
-            // A switch while waiting invalidates the load we waited on and
-            // starts the new one; keep waiting for that one.
-            slot.wait_while_loading(None);
+            // A panic anywhere in this read (e.g. inside an engine) must not
+            // leave the request active and the overlay up.
+            let _panic_cleanup = OnPanic({
+                let generation = Arc::clone(&generation);
+                let active_request = Arc::clone(&active_request);
+                let lifecycle_state = Arc::clone(&lifecycle_state);
+                let current_sink = Arc::clone(&current_sink);
+                let app_handle = app_handle.clone();
+                move || {
+                    error!("TTS read {} panicked; cleaning up", request_id);
+                    set_idle_and_cleanup_for_request(
+                        &generation,
+                        &active_request,
+                        request_id,
+                        &lifecycle_state,
+                        &current_sink,
+                        &app_handle,
+                    );
+                }
+            });
+
+            // Bounded and cancellable: a stalled load or warmup must not park
+            // this read (and its overlay) forever, and stop ends the wait. A
+            // switch while waiting starts the new load; the wait follows it.
+            match slot.wait_for_load(MODEL_LOAD_WAIT_TIMEOUT, MODEL_LOAD_WAIT_POLL, || {
+                !request_is_active(&generation, &active_request, request_id)
+            }) {
+                LoadWait::Ready => {}
+                LoadWait::Cancelled => return,
+                LoadWait::TimedOut => {
+                    let message = "The speech model is taking too long to load. Try again.";
+                    error!("{}", message);
+                    if set_idle_and_cleanup_for_request(
+                        &generation,
+                        &active_request,
+                        request_id,
+                        &lifecycle_state,
+                        &current_sink,
+                        &app_handle,
+                    ) {
+                        let _ = app_handle.emit("tts-error", message);
+                    }
+                    return;
+                }
+            }
 
             if generation.load(Ordering::SeqCst) != request_id
                 || active_request.load(Ordering::SeqCst) != request_id
@@ -741,10 +854,11 @@ impl TTSManager {
                     clear_sink_if_owned_by_request(&current_sink, request_id);
                     return;
                 }
-                // Last check before the engine sees the text, under the lock
-                // a model switch takes: after `switch_model` returns, no chunk
-                // starts on the previous engine.
-                if !slot.is_current(checked_out.generation) {
+                // Final check, holding the dispatch gate until the synthesis
+                // returns: a model switch (which takes the gate's write side)
+                // waits for this chunk, and once it returns no chunk can start
+                // on the previous engine.
+                let Some(dispatch_permit) = slot.dispatch(checked_out.generation) else {
                     slot.give_back(checked_out);
                     fail_read_on_stale_engine(
                         &shared_sink,
@@ -756,11 +870,21 @@ impl TTSManager {
                         &app_handle,
                     );
                     return;
+                };
+                // A stop that landed while waiting for the gate (a switch
+                // stops first): do not send this chunk.
+                if !request_is_active(&generation, &active_request, request_id) {
+                    drop(dispatch_permit);
+                    slot.give_back(checked_out);
+                    shared_sink.stop();
+                    clear_active_request_if_owned(&active_request, request_id);
+                    clear_sink_if_owned_by_request(&current_sink, request_id);
+                    return;
                 }
 
                 // Synthesize WITHOUT holding the slot lock.
                 let synth_result = checked_out
-                    .engine
+                    .engine_mut()
                     .synthesize(
                         &prepared.text,
                         &selected_voice,
@@ -768,6 +892,7 @@ impl TTSManager {
                         tts_speed,
                     )
                     .map_err(|e| format!("TTS synthesis failed: {}", e));
+                drop(dispatch_permit);
 
                 // Put the engine back, unless the model was switched or
                 // unloaded while this chunk was being synthesized.
@@ -989,7 +1114,7 @@ impl TTSManager {
                 }
 
                 if let Some(manager) = app_handle.try_state::<Arc<TTSManager>>() {
-                    manager.maybe_unload_immediately("playback");
+                    manager.unload_immediately_after(request_id);
                 }
             } else {
                 clear_active_request_if_owned(&active_request, request_id);
@@ -1230,8 +1355,27 @@ fn receive_prepared_chunk(
     }
 }
 
-enum EngineTake<E> {
-    Ready(CheckedOut<E>),
+/// Runs `cleanup` if the thread unwinds while this guard is alive, so a
+/// panic in a read never leaves the request active and the overlay shown.
+struct OnPanic<F: FnMut()>(F);
+
+impl<F: FnMut()> Drop for OnPanic<F> {
+    fn drop(&mut self) {
+        if thread::panicking() {
+            (self.0)();
+        }
+    }
+}
+
+/// Whether the read `finished_request` still owns the transition to idle:
+/// no other read started (that bumps `generation`) and none is active.
+/// Immediate unload is allowed only then.
+fn owns_idle_transition(generation: u64, active_request: u64, finished_request: u64) -> bool {
+    generation == finished_request && active_request == 0
+}
+
+enum EngineTake<'a, E> {
+    Ready(CheckedOut<'a, E>),
     /// The request was cancelled while waiting.
     Cancelled,
     /// The read's generation is gone: the model was switched or unloaded.
@@ -1241,13 +1385,13 @@ enum EngineTake<E> {
 /// Check the engine out of its slot for the read's generation, waiting while
 /// another synthesis (e.g. a just-cancelled read) still holds it. The caller
 /// gives it back with `EngineSlot::give_back` after synthesis.
-fn take_engine_for_active_request<E>(
-    slot: &EngineSlot<E>,
+fn take_engine_for_active_request<'a, E>(
+    slot: &'a EngineSlot<E>,
     read_generation: u64,
     generation: &Arc<AtomicU64>,
     active_request: &Arc<AtomicU64>,
     request_id: u64,
-) -> EngineTake<E> {
+) -> EngineTake<'a, E> {
     loop {
         if !request_is_active(generation, active_request, request_id) {
             return EngineTake::Cancelled;
@@ -2243,6 +2387,41 @@ Finally, the third paragraph closes the test. If you can hear this sentence, pla
             .unwrap();
         slot.end_load(slot_generation);
         (slot, slot_generation)
+    }
+
+    #[test]
+    fn panic_guard_cleans_up_only_on_unwind() {
+        use std::sync::atomic::AtomicUsize;
+        let cleaned = Arc::new(AtomicUsize::new(0));
+        let run = |panics: bool| {
+            let cleaned = Arc::clone(&cleaned);
+            thread::spawn(move || {
+                let _guard = super::OnPanic(|| {
+                    cleaned.fetch_add(1, Ordering::SeqCst);
+                });
+                if panics {
+                    panic!("read panicked");
+                }
+            })
+            .join()
+        };
+        assert!(run(false).is_ok());
+        assert_eq!(cleaned.load(Ordering::SeqCst), 0);
+        assert!(run(true).is_err());
+        assert_eq!(cleaned.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn immediate_unload_only_when_the_finished_read_still_owns_idle() {
+        use super::owns_idle_transition;
+        // Read 7 finished and nothing else started.
+        assert!(owns_idle_transition(7, 0, 7));
+        // Read 8 started after 7 cleared its request: 7 must not unload.
+        assert!(!owns_idle_transition(8, 8, 7));
+        // Read 8 started and was already stopped: still not 7's to unload.
+        assert!(!owns_idle_transition(9, 0, 7));
+        // A read is active.
+        assert!(!owns_idle_transition(7, 7, 7));
     }
 
     #[test]

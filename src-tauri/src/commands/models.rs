@@ -1,6 +1,6 @@
 use crate::managers::model::{EngineType, ModelInfo, ModelManager};
 use crate::managers::tts::TTSManager;
-use crate::settings::{get_settings, update_settings};
+use crate::settings::get_settings;
 use std::sync::Arc;
 use tauri::{AppHandle, State};
 
@@ -46,7 +46,6 @@ pub async fn download_model(
 #[tauri::command]
 #[specta::specta]
 pub async fn delete_model(
-    app_handle: AppHandle,
     model_manager: State<'_, Arc<ModelManager>>,
     tts_manager: State<'_, Arc<TTSManager>>,
     model_id: String,
@@ -60,21 +59,15 @@ pub async fn delete_model(
         return Err("The OpenAI-compatible engine is removed by deleting its config.json".into());
     }
 
-    // If deleting the active model, clear the setting
-    let was_selected = update_settings(&app_handle, |s| {
-        let selected = s.selected_model == model_id;
-        if selected {
-            s.selected_model.clear();
-        }
-        selected
-    });
-
-    // Unload the deleted model. When it was the selection, also cancel the
-    // active read and discard a load of it still in flight.
-    if was_selected {
-        tts_manager.stop();
-        tts_manager.unload_model().map_err(|e| e.to_string())?;
-    } else if tts_manager.get_current_model().as_deref() == Some(model_id.as_str()) {
+    // If deleting the active model, clear the selection the way a switch
+    // does (read stopped, selection and engine changed under the dispatch
+    // gate, loads of it discarded). Otherwise just unload it if loaded.
+    let tts = Arc::clone(&tts_manager);
+    let id = model_id.clone();
+    let was_selected = tauri::async_runtime::spawn_blocking(move || tts.clear_selection_if(&id))
+        .await
+        .map_err(|e| e.to_string())?;
+    if !was_selected && tts_manager.get_current_model().as_deref() == Some(model_id.as_str()) {
         tts_manager.unload_model().map_err(|e| e.to_string())?;
     }
 
@@ -100,16 +93,18 @@ pub async fn set_active_model(
         return Err(format!("Model not downloaded: {}", model_id));
     }
 
-    // Persist the selection
-    update_settings(&app_handle, |s| s.selected_model = model_id.clone());
-
     // Swap engines if another model is (or was being) used, then preload in
-    // the background. `switch_model` cancels the active read and bumps the
-    // engine slot generation, so a checked-out engine is dropped instead of
-    // put back, a load of the old model cannot publish, and no chunk starts
-    // on the old engine after this returns.
-    if needs_engine_swap(tts_manager.loaded_model_id().as_deref(), &model_id) {
-        tts_manager.switch_model().map_err(|e| e.to_string())?;
+    // the background. `switch_model` stops the active read, then persists the
+    // selection and drops the engine under the dispatch gate, so a load of
+    // the old model cannot publish and no chunk starts on the old engine
+    // after it returns. It waits for the chunk in flight (bounded by the
+    // engine timeout), so it runs on a blocking thread, not the runtime.
+    let stored = get_settings(&app_handle).selected_model;
+    if needs_engine_swap(tts_manager.loaded_model_id().as_deref(), &stored, &model_id) {
+        let tts = Arc::clone(&tts_manager);
+        tauri::async_runtime::spawn_blocking(move || tts.switch_model(&model_id))
+            .await
+            .map_err(|e| e.to_string())?;
     } else {
         tts_manager.initiate_model_load();
     }
@@ -201,11 +196,12 @@ pub async fn add_huggingface_model(
         .map_err(|e| e.to_string())
 }
 
-/// Whether selecting `selected` requires dropping the engine that is loaded
-/// (or checked out). Nothing loaded still swaps: a read may be waiting on a
-/// load of the previous model.
-fn needs_engine_swap(loaded: Option<&str>, selected: &str) -> bool {
-    loaded != Some(selected)
+/// Whether selecting `selected` needs a switch (selection write plus engine
+/// drop under the dispatch gate). Nothing loaded still switches: a read may
+/// be waiting on a load of the previous model. A stored selection that
+/// differs from `selected` also switches, so the write happens under the gate.
+fn needs_engine_swap(loaded: Option<&str>, stored_selection: &str, selected: &str) -> bool {
+    loaded != Some(selected) || stored_selection != selected
 }
 
 #[cfg(test)]
@@ -213,10 +209,23 @@ mod engine_swap_tests {
     use super::needs_engine_swap;
 
     #[test]
-    fn swaps_unless_the_selected_model_is_loaded() {
-        assert!(!needs_engine_swap(Some("kokoro"), "kokoro"));
-        assert!(needs_engine_swap(Some("openai-compatible"), "kokoro"));
-        assert!(needs_engine_swap(Some("kokoro"), "openai-compatible"));
-        assert!(needs_engine_swap(None, "kokoro"));
+    fn swaps_unless_the_selected_model_is_loaded_and_stored() {
+        assert!(!needs_engine_swap(Some("kokoro"), "kokoro", "kokoro"));
+        assert!(needs_engine_swap(
+            Some("openai-compatible"),
+            "openai-compatible",
+            "kokoro"
+        ));
+        assert!(needs_engine_swap(
+            Some("kokoro"),
+            "kokoro",
+            "openai-compatible"
+        ));
+        assert!(needs_engine_swap(None, "kokoro", "kokoro"));
+        assert!(needs_engine_swap(
+            Some("kokoro"),
+            "openai-compatible",
+            "kokoro"
+        ));
     }
 }

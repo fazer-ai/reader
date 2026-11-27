@@ -10,6 +10,7 @@ mod managers;
 mod model_families;
 mod overlay;
 mod preprocess;
+mod secrets;
 mod settings;
 mod shortcut;
 mod signal_handle;

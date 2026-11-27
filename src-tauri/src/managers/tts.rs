@@ -23,7 +23,10 @@ use crate::preprocess::pipeline::{PreprocessOutcome, PREPROCESS_LOOKAHEAD};
 use crate::preprocess::{
     spawn_preprocess_pipeline, LlmPreprocessor, PreparedChunk, TextPreprocessor,
 };
-use crate::settings::{get_settings, update_settings, LlmPreprocessSettings, ModelUnloadTimeout};
+use crate::settings::{
+    get_settings, update_settings, LlmPreprocessSettings, ModelUnloadTimeout,
+    LLM_PREPROCESS_API_KEY_ACCOUNT,
+};
 use crate::text_normalization::normalize_text_for_tts;
 use crate::utils::{hide_speaking_overlay, show_processing_overlay, show_speaking_overlay};
 
@@ -1325,7 +1328,15 @@ fn build_preprocessor(settings: &LlmPreprocessSettings) -> Option<Arc<dyn TextPr
     if !settings.enabled {
         return None;
     }
-    match LlmPreprocessor::from_settings(settings) {
+    // A keychain we cannot read would send the request without the key.
+    let api_key = match crate::secrets::get_secret(LLM_PREPROCESS_API_KEY_ACCOUNT) {
+        Ok(key) => key,
+        Err(e) => {
+            warn!("LLM preprocessing skipped for this read: {}", e);
+            return None;
+        }
+    };
+    match LlmPreprocessor::from_settings(settings, api_key) {
         Ok(preprocessor) => Some(Arc::new(preprocessor)),
         Err(e) => {
             warn!("LLM preprocessing skipped for this read: {}", e);

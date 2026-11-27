@@ -46,11 +46,16 @@ pub struct LlmPreprocessor {
 
 /// Checks settings the user is about to save. Only enforced when enabled, so
 /// an incomplete config can be stored while preprocessing is off.
-pub fn validate_settings(settings: &LlmPreprocessSettings) -> Result<(), String> {
+/// `has_api_key`: whether a key will be sent (it is refused over plain http
+/// outside loopback).
+pub fn validate_settings(
+    settings: &LlmPreprocessSettings,
+    has_api_key: bool,
+) -> Result<(), String> {
     if !settings.enabled {
         return Ok(());
     }
-    validate_endpoint(&settings.base_url, settings.api_key.as_deref())?;
+    validate_endpoint(&settings.base_url, has_api_key.then_some("key"))?;
     if settings.model.trim().is_empty() {
         return Err("model is required".into());
     }
@@ -63,8 +68,13 @@ pub fn validate_settings(settings: &LlmPreprocessSettings) -> Result<(), String>
 }
 
 impl LlmPreprocessor {
-    pub fn from_settings(settings: &LlmPreprocessSettings) -> Result<Self, String> {
-        let url = validate_endpoint(&settings.base_url, settings.api_key.as_deref())?;
+    /// `api_key` comes from the keychain, never from the settings file.
+    pub fn from_settings(
+        settings: &LlmPreprocessSettings,
+        api_key: Option<String>,
+    ) -> Result<Self, String> {
+        let api_key = api_key.filter(|k| !k.is_empty());
+        let url = validate_endpoint(&settings.base_url, api_key.as_deref())?;
         if settings.model.trim().is_empty() {
             return Err("model is required".into());
         }
@@ -80,7 +90,7 @@ impl LlmPreprocessor {
             client,
             endpoint: endpoint_url(&settings.base_url, &["chat", "completions"]),
             model: settings.model.trim().to_string(),
-            api_key: settings.api_key.clone().filter(|k| !k.is_empty()),
+            api_key,
             system_prompt,
         })
     }
@@ -209,7 +219,6 @@ mod tests {
             enabled: true,
             base_url: base_url.to_string(),
             model: "qwen3".into(),
-            api_key: None,
             system_prompt: None,
             timeout_ms: 2000,
         }
@@ -222,9 +231,8 @@ mod tests {
             Duration::ZERO,
         );
         let mut s = settings(&base);
-        s.api_key = Some("sk-local".into());
         s.system_prompt = Some("Reescreva.".into());
-        let pre = LlmPreprocessor::from_settings(&s).unwrap();
+        let pre = LlmPreprocessor::from_settings(&s, Some("sk-local".into())).unwrap();
         assert_eq!(
             pre.preprocess("Custa R$ 0,00.").unwrap(),
             "Custa zero reais."
@@ -251,7 +259,7 @@ mod tests {
     #[test]
     fn uses_the_default_prompt_when_none_is_set() {
         let (base, rx) = fake_server(http("200 OK", "", &completion("ok")), Duration::ZERO);
-        let pre = LlmPreprocessor::from_settings(&settings(&base)).unwrap();
+        let pre = LlmPreprocessor::from_settings(&settings(&base), None).unwrap();
         pre.preprocess("ok").unwrap();
         let req = rx.recv_timeout(Duration::from_secs(2)).unwrap();
         assert_eq!(req.body["messages"][0]["content"], DEFAULT_SYSTEM_PROMPT);
@@ -286,7 +294,7 @@ mod tests {
             ),
             Duration::ZERO,
         );
-        let pre = LlmPreprocessor::from_settings(&settings(&base)).unwrap();
+        let pre = LlmPreprocessor::from_settings(&settings(&base), None).unwrap();
         let err = pre.preprocess("SEGREDO").unwrap_err();
         assert!(err.contains("500"), "{err}");
         assert!(!err.contains("SEGREDO"), "{err}");
@@ -304,7 +312,7 @@ mod tests {
             ),
             Duration::ZERO,
         );
-        let pre = LlmPreprocessor::from_settings(&settings(&base)).unwrap();
+        let pre = LlmPreprocessor::from_settings(&settings(&base), None).unwrap();
         assert!(pre.preprocess("texto").is_err());
         assert!(target_rx.recv_timeout(Duration::from_millis(200)).is_err());
     }
@@ -317,7 +325,7 @@ mod tests {
         );
         let mut s = settings(&base);
         s.timeout_ms = 600;
-        let pre = LlmPreprocessor::from_settings(&s).unwrap();
+        let pre = LlmPreprocessor::from_settings(&s, None).unwrap();
         let started = Instant::now();
         assert!(pre.preprocess("texto").is_err());
         assert!(started.elapsed() < Duration::from_millis(1400));
@@ -326,36 +334,36 @@ mod tests {
     #[test]
     fn malformed_completion_is_an_error() {
         let (base, _rx) = fake_server(http("200 OK", "", "{\"choices\":[]}"), Duration::ZERO);
-        let pre = LlmPreprocessor::from_settings(&settings(&base)).unwrap();
+        let pre = LlmPreprocessor::from_settings(&settings(&base), None).unwrap();
         assert!(pre.preprocess("texto").is_err());
     }
 
     #[test]
     fn settings_validation() {
         let ok = settings("http://127.0.0.1:8080/v1");
-        assert!(validate_settings(&ok).is_ok());
+        assert!(validate_settings(&ok, false).is_ok());
+        assert!(validate_settings(&ok, true).is_ok());
 
-        let mut key_over_http = settings("http://llm.example.com/v1");
-        key_over_http.api_key = Some("k".into());
-        assert!(validate_settings(&key_over_http).is_err());
-        assert!(LlmPreprocessor::from_settings(&key_over_http).is_err());
+        let remote_http = settings("http://llm.example.com/v1");
+        assert!(validate_settings(&remote_http, false).is_ok());
+        assert!(validate_settings(&remote_http, true).is_err());
+        assert!(LlmPreprocessor::from_settings(&remote_http, Some("k".into())).is_err());
 
-        let mut https_key = settings("https://llm.example.com/v1");
-        https_key.api_key = Some("k".into());
-        assert!(validate_settings(&https_key).is_ok());
+        let https = settings("https://llm.example.com/v1");
+        assert!(validate_settings(&https, true).is_ok());
 
         let mut no_model = ok.clone();
         no_model.model = "  ".into();
-        assert!(validate_settings(&no_model).is_err());
+        assert!(validate_settings(&no_model, false).is_err());
 
         let mut bad_timeout = ok.clone();
         bad_timeout.timeout_ms = 10;
-        assert!(validate_settings(&bad_timeout).is_err());
+        assert!(validate_settings(&bad_timeout, false).is_err());
 
         // Disabled: incomplete settings can be stored.
         let mut off = settings("");
         off.enabled = false;
         off.model.clear();
-        assert!(validate_settings(&off).is_ok());
+        assert!(validate_settings(&off, true).is_ok());
     }
 }

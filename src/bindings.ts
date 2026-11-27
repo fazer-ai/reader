@@ -354,17 +354,19 @@ async addHuggingfaceModel(repo: string) : Promise<Result<ModelInfo[], string>> {
     else return { status: "error", error: e  as any };
 }
 },
-async getLlmPreprocessSettings() : Promise<LlmPreprocessSettings> {
+async getLlmPreprocessSettings() : Promise<LlmPreprocessStatus> {
     return await TAURI_INVOKE("get_llm_preprocess_settings");
 },
 /**
- * Saves the whole preprocessing config. When `enabled`, the endpoint, model
- * and timeout are validated (a key over plain http outside loopback is
- * refused). Takes effect on the next read.
+ * Saves the preprocessing config. `api_key`: `None` keeps the stored key,
+ * `""` removes it, anything else replaces it. When `enabled`, the endpoint,
+ * model and timeout are validated (a key over plain http outside loopback
+ * is refused). If the keychain refuses the key, nothing is saved. Takes
+ * effect on the next read.
  */
-async setLlmPreprocessSettings(settings: LlmPreprocessSettings) : Promise<Result<null, string>> {
+async setLlmPreprocessSettings(settings: LlmPreprocessSettings, apiKey: string | null) : Promise<Result<null, string>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("set_llm_preprocess_settings", { settings }) };
+    return { status: "ok", data: await TAURI_INVOKE("set_llm_preprocess_settings", { settings, apiKey }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -597,10 +599,6 @@ export type LlmPreprocessSettings = { enabled?: boolean;
  */
 base_url?: string; model?: string;
 /**
- * Sent as a bearer token; refused over plain http outside loopback.
- */
-api_key?: string | null;
-/**
  * `None` uses the built-in default prompt, so improvements to it reach
  * users who never edited theirs.
  */
@@ -609,6 +607,11 @@ system_prompt?: string | null;
  * Per-chunk budget; past it the chunk is read from its original text.
  */
 timeout_ms?: number }
+export type LlmPreprocessStatus = { settings: LlmPreprocessSettings;
+/**
+ * Whether an API key is stored in the system keychain.
+ */
+has_api_key: boolean }
 export type LogLevel = "trace" | "debug" | "info" | "warn" | "error"
 /**
  * A single file that must be downloaded as part of a multi-file model.

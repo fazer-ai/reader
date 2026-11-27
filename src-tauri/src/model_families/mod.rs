@@ -6,6 +6,7 @@
 //! history and the Models UI work unchanged.
 
 mod kokoro;
+pub mod openai_compatible;
 
 use std::path::{Path, PathBuf};
 
@@ -85,7 +86,7 @@ pub trait ModelFamily: Sync {
 
 /// Registered families, in detection priority order.
 /// Piper is disabled until it has had more testing.
-pub static FAMILIES: &[&dyn ModelFamily] = &[&kokoro::Kokoro];
+pub static FAMILIES: &[&dyn ModelFamily] = &[&kokoro::Kokoro, &openai_compatible::OpenAiCompatible];
 
 pub fn family_for(engine_type: &EngineType) -> &'static dyn ModelFamily {
     *FAMILIES
@@ -115,7 +116,7 @@ mod tests {
 
     #[test]
     fn every_engine_type_has_a_family() {
-        for engine_type in [EngineType::Kokoro] {
+        for engine_type in [EngineType::Kokoro, EngineType::OpenAiCompatible] {
             assert_eq!(family_for(&engine_type).engine_type(), engine_type);
         }
     }

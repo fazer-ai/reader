@@ -22,6 +22,7 @@ use tauri::{AppHandle, Emitter, Manager};
 pub enum EngineType {
     Kokoro,
     Piper,
+    OpenAiCompatible,
 }
 
 const HF_BASE_URL: &str = "https://huggingface.co";
@@ -129,6 +130,10 @@ impl ModelManager {
                 ],
             },
         );
+
+        if let Some(model) = openai_compatible_model(&models_dir) {
+            available_models.insert(model.id.clone(), model);
+        }
 
         for model in load_cached_huggingface_models(&models_dir) {
             available_models.entry(model.id.clone()).or_insert(model);
@@ -1109,6 +1114,38 @@ fn model_files_present(models_dir: &Path, model: &ModelInfo) -> bool {
     }
 }
 
+/// Directory (under the models dir) of the OpenAI-compatible remote engine.
+pub(crate) const OPENAI_COMPATIBLE_DIR: &str = "openai-compatible";
+
+/// The remote engine shows up as a model once its `config.json` exists.
+fn openai_compatible_model(models_dir: &Path) -> Option<ModelInfo> {
+    let config = models_dir
+        .join(OPENAI_COMPATIBLE_DIR)
+        .join(model_families::openai_compatible::CONFIG_FILE);
+    if !config.is_file() {
+        return None;
+    }
+    Some(ModelInfo {
+        id: OPENAI_COMPATIBLE_DIR.to_string(),
+        name: "OpenAI-compatible server".to_string(),
+        description: "Remote speech endpoint configured in config.json".to_string(),
+        filename: OPENAI_COMPATIBLE_DIR.to_string(),
+        url: None,
+        size_mb: 0,
+        is_downloaded: true,
+        is_downloading: false,
+        partial_size: 0,
+        is_directory: true,
+        engine_type: EngineType::OpenAiCompatible,
+        accuracy_score: 0.9,
+        speed_score: 0.5,
+        is_recommended: false,
+        supported_languages: kokoro_languages(),
+        is_custom: true,
+        components: Vec::new(),
+    })
+}
+
 fn load_cached_huggingface_models(models_dir: &Path) -> Vec<ModelInfo> {
     let mut models = Vec::new();
     if let Ok(json) = fs::read_to_string(models_dir.join(HF_MODELS_FILE)) {
@@ -1162,6 +1199,26 @@ fn models_from_hf_repo(repo: &str, siblings: &[HfSibling]) -> Result<Vec<ModelIn
         id: repo,
         files: siblings,
     })
+}
+
+#[cfg(test)]
+mod openai_compatible_tests {
+    use super::*;
+
+    #[test]
+    fn remote_model_appears_only_with_config() {
+        let dir = std::env::temp_dir().join(format!("parrot-oai-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join(OPENAI_COMPATIBLE_DIR)).unwrap();
+        assert!(openai_compatible_model(&dir).is_none());
+
+        fs::write(dir.join(OPENAI_COMPATIBLE_DIR).join("config.json"), "{}").unwrap();
+        let model = openai_compatible_model(&dir).expect("model once config.json exists");
+        assert_eq!(model.engine_type, EngineType::OpenAiCompatible);
+        assert!(model.is_downloaded);
+        assert!(model.components.is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
 
 #[cfg(test)]

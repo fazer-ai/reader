@@ -1,0 +1,271 @@
+//! Remote speech engine for any server that implements the OpenAI
+//! `POST /v1/audio/speech` endpoint (OpenAI, mlx-audio, Kokoro-FastAPI,
+//! Voicebox, ...).
+//!
+//! The "model" is a directory holding a `config.json`:
+//!
+//! ```json
+//! {
+//!   "base_url": "http://127.0.0.1:8765/v1",
+//!   "model": "mlx-community/Qwen3-TTS-12Hz-1.7B-CustomVoice-bf16",
+//!   "voice": "ryan",
+//!   "instructions": "Speak Brazilian Portuguese with a native accent.",
+//!   "api_key": null,
+//!   "extra": { "lang_code": "pt" }
+//! }
+//! ```
+//!
+//! `instructions` is sent both as `instructions` (OpenAI) and `instruct`
+//! (mlx-audio). `extra` is merged into the request body as-is, for
+//! server-specific fields.
+
+use std::io::Cursor;
+use std::time::Duration;
+
+use serde::Deserialize;
+use tts_rs::SynthesisResult;
+
+use super::{HfRepo, LoadContext, ModelFamily, SpeechEngine};
+use crate::managers::model::{EngineType, ModelInfo};
+
+pub const CONFIG_FILE: &str = "config.json";
+
+pub struct OpenAiCompatible;
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct RemoteConfig {
+    pub base_url: String,
+    pub model: String,
+    pub voice: String,
+    #[serde(default)]
+    pub instructions: Option<String>,
+    #[serde(default)]
+    pub api_key: Option<String>,
+    #[serde(default)]
+    pub extra: Option<serde_json::Map<String, serde_json::Value>>,
+    #[serde(default = "default_timeout_secs")]
+    pub timeout_secs: u64,
+}
+
+fn default_timeout_secs() -> u64 {
+    120
+}
+
+impl ModelFamily for OpenAiCompatible {
+    fn engine_type(&self) -> EngineType {
+        EngineType::OpenAiCompatible
+    }
+
+    fn layout(&self) -> &'static str {
+        "OpenAI-compatible speech endpoint (config.json)"
+    }
+
+    fn detect(&self, _repo: &HfRepo) -> Vec<ModelInfo> {
+        // Not a downloadable model: configured locally, never detected on Hugging Face.
+        Vec::new()
+    }
+
+    fn load(&self, ctx: &LoadContext) -> Result<Box<dyn SpeechEngine>, String> {
+        let path = ctx.model_dir.join(CONFIG_FILE);
+        let raw = std::fs::read_to_string(&path)
+            .map_err(|e| format!("cannot read {}: {}", path.display(), e))?;
+        let config: RemoteConfig =
+            serde_json::from_str(&raw).map_err(|e| format!("invalid {}: {}", path.display(), e))?;
+        let client = reqwest::blocking::Client::builder()
+            .timeout(Duration::from_secs(config.timeout_secs))
+            .build()
+            .map_err(|e| e.to_string())?;
+        Ok(Box::new(RemoteEngine { config, client }))
+    }
+}
+
+pub struct RemoteEngine {
+    config: RemoteConfig,
+    client: reqwest::blocking::Client,
+}
+
+impl RemoteEngine {
+    fn endpoint(&self) -> String {
+        format!(
+            "{}/audio/speech",
+            self.config.base_url.trim_end_matches('/')
+        )
+    }
+
+    fn request_body(&self, text: &str, speed: f32) -> serde_json::Value {
+        let mut body = serde_json::Map::new();
+        body.insert("model".into(), self.config.model.clone().into());
+        body.insert("input".into(), text.into());
+        body.insert("voice".into(), self.config.voice.clone().into());
+        body.insert("response_format".into(), "wav".into());
+        if (speed - 1.0).abs() > f32::EPSILON {
+            body.insert("speed".into(), speed.into());
+        }
+        if let Some(instructions) = self.config.instructions.as_deref() {
+            if !instructions.trim().is_empty() {
+                body.insert("instructions".into(), instructions.into());
+                body.insert("instruct".into(), instructions.into());
+            }
+        }
+        if let Some(extra) = &self.config.extra {
+            for (key, value) in extra {
+                body.insert(key.clone(), value.clone());
+            }
+        }
+        serde_json::Value::Object(body)
+    }
+}
+
+impl SpeechEngine for RemoteEngine {
+    fn list_voices(&self) -> Vec<String> {
+        vec![self.config.voice.clone()]
+    }
+
+    fn synthesize(
+        &mut self,
+        text: &str,
+        _voice: &str,
+        _style_index: usize,
+        speed: f32,
+    ) -> Result<SynthesisResult, String> {
+        // The voice comes from config.json: the app's voice picker only knows Kokoro voices.
+        let mut request = self
+            .client
+            .post(self.endpoint())
+            .json(&self.request_body(text, speed));
+        if let Some(key) = self.config.api_key.as_deref() {
+            if !key.is_empty() {
+                request = request.bearer_auth(key);
+            }
+        }
+        let response = request.send().map_err(|e| e.to_string())?;
+        let status = response.status();
+        let bytes = response.bytes().map_err(|e| e.to_string())?;
+        if !status.is_success() {
+            let detail = String::from_utf8_lossy(&bytes);
+            return Err(format!(
+                "speech endpoint returned {}: {}",
+                status,
+                detail.chars().take(300).collect::<String>()
+            ));
+        }
+        decode_wav(&bytes)
+    }
+}
+
+/// Decode a WAV body into mono f32 samples.
+pub fn decode_wav(bytes: &[u8]) -> Result<SynthesisResult, String> {
+    let mut reader =
+        hound::WavReader::new(Cursor::new(bytes)).map_err(|e| format!("not a WAV body: {}", e))?;
+    let spec = reader.spec();
+    let channels = spec.channels.max(1) as usize;
+    let interleaved: Vec<f32> = match spec.sample_format {
+        hound::SampleFormat::Float => reader
+            .samples::<f32>()
+            .collect::<Result<_, _>>()
+            .map_err(|e| e.to_string())?,
+        hound::SampleFormat::Int => {
+            let scale = (1_i64 << (spec.bits_per_sample.saturating_sub(1))) as f32;
+            reader
+                .samples::<i32>()
+                .map(|s| s.map(|v| v as f32 / scale))
+                .collect::<Result<_, _>>()
+                .map_err(|e| e.to_string())?
+        }
+    };
+    let samples = if channels == 1 {
+        interleaved
+    } else {
+        interleaved
+            .chunks(channels)
+            .map(|frame| frame.iter().sum::<f32>() / channels as f32)
+            .collect()
+    };
+    Ok(SynthesisResult {
+        samples,
+        sample_rate: spec.sample_rate,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn wav_bytes(
+        spec: hound::WavSpec,
+        write: impl FnOnce(&mut hound::WavWriter<&mut Cursor<Vec<u8>>>),
+    ) -> Vec<u8> {
+        let mut cursor = Cursor::new(Vec::new());
+        {
+            let mut writer = hound::WavWriter::new(&mut cursor, spec).unwrap();
+            write(&mut writer);
+            writer.finalize().unwrap();
+        }
+        cursor.into_inner()
+    }
+
+    #[test]
+    fn decodes_int16_mono() {
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate: 24000,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let bytes = wav_bytes(spec, |w| {
+            w.write_sample(i16::MAX).unwrap();
+            w.write_sample(0_i16).unwrap();
+            w.write_sample(i16::MIN).unwrap();
+        });
+        let result = decode_wav(&bytes).unwrap();
+        assert_eq!(result.sample_rate, 24000);
+        assert_eq!(result.samples.len(), 3);
+        assert!((result.samples[0] - 1.0).abs() < 1e-3);
+        assert_eq!(result.samples[1], 0.0);
+        assert!((result.samples[2] + 1.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn downmixes_stereo_float() {
+        let spec = hound::WavSpec {
+            channels: 2,
+            sample_rate: 44100,
+            bits_per_sample: 32,
+            sample_format: hound::SampleFormat::Float,
+        };
+        let bytes = wav_bytes(spec, |w| {
+            w.write_sample(0.5_f32).unwrap();
+            w.write_sample(-0.5_f32).unwrap();
+            w.write_sample(1.0_f32).unwrap();
+            w.write_sample(0.0_f32).unwrap();
+        });
+        let result = decode_wav(&bytes).unwrap();
+        assert_eq!(result.sample_rate, 44100);
+        assert_eq!(result.samples, vec![0.0, 0.5]);
+    }
+
+    #[test]
+    fn rejects_non_wav() {
+        assert!(decode_wav(b"{\"error\":\"nope\"}").is_err());
+    }
+
+    #[test]
+    fn body_carries_instructions_and_extra() {
+        let engine = RemoteEngine {
+            config: serde_json::from_str(
+                r#"{"base_url":"http://x/v1/","model":"m","voice":"ryan",
+                    "instructions":"fale pt-br","extra":{"lang_code":"pt"}}"#,
+            )
+            .unwrap(),
+            client: reqwest::blocking::Client::new(),
+        };
+        assert_eq!(engine.endpoint(), "http://x/v1/audio/speech");
+        let body = engine.request_body("oi", 1.0);
+        assert_eq!(body["voice"], "ryan");
+        assert_eq!(body["instructions"], "fale pt-br");
+        assert_eq!(body["instruct"], "fale pt-br");
+        assert_eq!(body["lang_code"], "pt");
+        assert_eq!(body["response_format"], "wav");
+        assert!(body.get("speed").is_none());
+    }
+}

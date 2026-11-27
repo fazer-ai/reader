@@ -9,6 +9,7 @@ mod input;
 mod managers;
 mod model_families;
 mod overlay;
+mod pronunciation;
 mod settings;
 mod shortcut;
 mod signal_handle;

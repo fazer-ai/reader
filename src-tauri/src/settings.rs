@@ -203,7 +203,7 @@ impl SoundTheme {
 /// Optional LLM rewrite of each chunk before synthesis (numbers, currency,
 /// dates, acronyms, URLs, markdown), through an OpenAI-compatible
 /// `/v1/chat/completions` endpoint. Off by default.
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Type)]
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Type)]
 #[serde(default)]
 pub struct LlmPreprocessSettings {
     pub enabled: bool,
@@ -228,6 +228,38 @@ impl Default for LlmPreprocessSettings {
             system_prompt: None,
             timeout_ms: 8000,
         }
+    }
+}
+
+/// A URL reduced to `scheme://host[:port]` for logs: path, query and
+/// userinfo may carry tokens or credentials.
+pub fn redact_url(url: &str) -> String {
+    if url.trim().is_empty() {
+        return String::new();
+    }
+    match reqwest::Url::parse(url.trim()) {
+        Ok(parsed) => parsed.origin().ascii_serialization(),
+        Err(_) => "<invalid url>".to_string(),
+    }
+}
+
+/// Settings are dumped at debug level (e.g. at startup): never with the
+/// endpoint's path, query or userinfo.
+impl std::fmt::Debug for LlmPreprocessSettings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LlmPreprocessSettings")
+            .field("enabled", &self.enabled)
+            .field("base_url", &redact_url(&self.base_url))
+            .field("model", &self.model)
+            .field(
+                "system_prompt",
+                &self
+                    .system_prompt
+                    .as_ref()
+                    .map(|p| format!("<{} chars>", p.chars().count())),
+            )
+            .field("timeout_ms", &self.timeout_ms)
+            .finish()
     }
 }
 
@@ -749,6 +781,35 @@ mod tests {
         assert_eq!(json["model_unload_timeout"], "min_5");
         let parsed: AppSettings = serde_json::from_value(json).unwrap();
         assert_eq!(parsed.model_unload_timeout, ModelUnloadTimeout::Min5);
+    }
+
+    #[test]
+    fn settings_dumps_redact_the_preprocessing_endpoint() {
+        let mut settings = get_default_settings();
+        settings.llm_preprocess.base_url =
+            "https://llm.example.com/v1/tenant-x?token=s3cret".into();
+        for dump in [
+            format!("{:?}", settings),
+            format!("{:?}", settings.llm_preprocess),
+        ] {
+            assert!(!dump.contains("s3cret"), "{dump}");
+            assert!(!dump.contains("tenant-x"), "{dump}");
+            assert!(dump.contains("https://llm.example.com"), "{dump}");
+        }
+    }
+
+    #[test]
+    fn redacted_origin_keeps_only_scheme_host_and_port() {
+        assert_eq!(
+            redact_url("http://127.0.0.1:8080/v1?k=x"),
+            "http://127.0.0.1:8080"
+        );
+        assert_eq!(
+            redact_url("https://user:pw@llm.example.com/v1"),
+            "https://llm.example.com"
+        );
+        assert_eq!(redact_url("not a url ?k=s3cret"), "<invalid url>");
+        assert_eq!(redact_url(""), "");
     }
 
     #[test]

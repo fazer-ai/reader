@@ -55,7 +55,7 @@ pub fn validate_settings(
     if !settings.enabled {
         return Ok(());
     }
-    validate_endpoint(&settings.base_url, has_api_key.then_some("key"))?;
+    preprocess_endpoint(&settings.base_url, has_api_key)?;
     if settings.model.trim().is_empty() {
         return Err("model is required".into());
     }
@@ -67,6 +67,19 @@ pub fn validate_settings(
     Ok(())
 }
 
+/// The endpoint rules of the remote engine, plus: no user name or password
+/// in the URL (it would sit in the webview-readable settings file and in
+/// requests' logs). The key goes in the keychain instead.
+fn preprocess_endpoint(base_url: &str, has_api_key: bool) -> Result<reqwest::Url, String> {
+    let url = validate_endpoint(base_url, has_api_key.then_some("key"))?;
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err(
+            "base_url must not contain a user name or password; use the API key field".into(),
+        );
+    }
+    Ok(url)
+}
+
 impl LlmPreprocessor {
     /// `api_key` comes from the keychain, never from the settings file.
     pub fn from_settings(
@@ -74,7 +87,7 @@ impl LlmPreprocessor {
         api_key: Option<String>,
     ) -> Result<Self, String> {
         let api_key = api_key.filter(|k| !k.is_empty());
-        let url = validate_endpoint(&settings.base_url, api_key.as_deref())?;
+        let url = preprocess_endpoint(&settings.base_url, api_key.is_some())?;
         if settings.model.trim().is_empty() {
             return Err("model is required".into());
         }
@@ -428,6 +441,21 @@ mod tests {
             started.elapsed()
         );
         assert!(err.contains("cancel"), "{err}");
+    }
+
+    #[test]
+    fn urls_with_credentials_are_rejected() {
+        for url in [
+            "https://user:pw-s3cret@llm.example.com/v1",
+            "http://user@127.0.0.1:8080/v1",
+        ] {
+            let s = settings(url);
+            let err = validate_settings(&s, false).unwrap_err();
+            assert!(!err.contains("s3cret"), "{err}");
+            assert!(LlmPreprocessor::from_settings(&s, None).is_err());
+        }
+        // A query string stays allowed (some gateways need it).
+        assert!(validate_settings(&settings("https://gw.example/v1?tenant=a"), false).is_ok());
     }
 
     #[test]

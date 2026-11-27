@@ -333,7 +333,11 @@ impl ModelManager {
         if settings.selected_model.is_empty() {
             // Find the first available (downloaded) model
             let models = self.available_models.lock().unwrap();
-            if let Some(available_model) = models.values().find(|model| model.is_downloaded) {
+            // Never auto-select the remote engine: text should only leave the
+            // machine after the user picks it.
+            if let Some(available_model) = models.values().find(|model| {
+                model.is_downloaded && model.engine_type != EngineType::OpenAiCompatible
+            }) {
                 info!(
                     "Auto-selecting model: {} ({})",
                     available_model.id, available_model.name

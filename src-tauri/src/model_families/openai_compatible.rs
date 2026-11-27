@@ -62,14 +62,7 @@ pub fn validate_config(config: &RemoteConfig) -> Result<reqwest::Url, String> {
         "https" => {}
         "http" => {
             let has_key = config.api_key.as_deref().is_some_and(|k| !k.is_empty());
-            let host = url.host_str().unwrap_or("");
-            let loopback = host.eq_ignore_ascii_case("localhost")
-                || host
-                    .trim_start_matches('[')
-                    .trim_end_matches(']')
-                    .parse::<std::net::IpAddr>()
-                    .is_ok_and(|ip| ip.is_loopback());
-            if has_key && !loopback {
+            if has_key && !is_loopback(&url) {
                 return Err(
                     "refusing to send api_key over plain http to a non-local host; use https"
                         .to_string(),
@@ -81,14 +74,14 @@ pub fn validate_config(config: &RemoteConfig) -> Result<reqwest::Url, String> {
     Ok(url)
 }
 
-/// Keep server error bodies short, single-line and free of the configured key.
-fn sanitize_error_detail(body: &[u8], api_key: Option<&str>) -> String {
-    // Redact before truncating, so a key cut at the limit cannot leak in part.
-    let mut text = String::from_utf8_lossy(body).into_owned();
-    if let Some(key) = api_key.filter(|k| !k.is_empty()) {
-        text = text.replace(key, "[redacted]");
-    }
-    text.chars().filter(|c| !c.is_control()).take(200).collect()
+fn is_loopback(url: &reqwest::Url) -> bool {
+    let host = url.host_str().unwrap_or("");
+    host.eq_ignore_ascii_case("localhost")
+        || host
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
 }
 
 impl ModelFamily for OpenAiCompatible {
@@ -111,19 +104,29 @@ impl ModelFamily for OpenAiCompatible {
             .map_err(|e| format!("cannot read {}: {}", path.display(), e))?;
         let config: RemoteConfig =
             serde_json::from_str(&raw).map_err(|e| format!("invalid {}: {}", path.display(), e))?;
-        validate_config(&config)?;
-        let client = reqwest::blocking::Client::builder()
+        let url = validate_config(&config)?;
+        let mut builder = reqwest::blocking::Client::builder()
             .timeout(Duration::from_secs(config.timeout_secs))
             // A redirect could replay the text (and key) to another origin.
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .map_err(|e| e.to_string())?;
-        Ok(Box::new(RemoteEngine { config, client }))
+            .redirect(reqwest::redirect::Policy::none());
+        if is_loopback(&url) {
+            // A local server is reached directly: an HTTP(S)_PROXY from the
+            // environment would otherwise see the text and key in clear text.
+            builder = builder.no_proxy();
+        }
+        let client = builder.build().map_err(|e| e.to_string())?;
+        Ok(Box::new(RemoteEngine {
+            config,
+            config_path: path,
+            client,
+        }))
     }
 }
 
 pub struct RemoteEngine {
     config: RemoteConfig,
+    /// Deleting this file disables the engine, even while it is loaded.
+    config_path: std::path::PathBuf,
     client: reqwest::blocking::Client,
 }
 
@@ -175,6 +178,12 @@ impl SpeechEngine for RemoteEngine {
         _style_index: usize,
         speed: f32,
     ) -> Result<SynthesisResult, String> {
+        if !self.config_path.is_file() {
+            return Err(format!(
+                "remote engine disabled: {} was removed",
+                self.config_path.display()
+            ));
+        }
         // The voice comes from config.json: the app's voice picker only knows Kokoro voices.
         let mut request = self
             .client
@@ -189,6 +198,10 @@ impl SpeechEngine for RemoteEngine {
             .send()
             .map_err(|e| format!("speech endpoint unreachable: {}", e.without_url()))?;
         let status = response.status();
+        if !status.is_success() {
+            // The body is not read: servers may echo the input text or headers.
+            return Err(format!("speech endpoint returned {}", status));
+        }
         if response
             .content_length()
             .is_some_and(|len| len > MAX_RESPONSE_BYTES)
@@ -203,13 +216,6 @@ impl SpeechEngine for RemoteEngine {
         if bytes.len() as u64 > MAX_RESPONSE_BYTES {
             return Err(format!("speech endpoint response too large ({})", status));
         }
-        if !status.is_success() {
-            return Err(format!(
-                "speech endpoint returned {}: {}",
-                status,
-                sanitize_error_detail(&bytes, self.config.api_key.as_deref())
-            ));
-        }
         decode_wav(&bytes)
     }
 }
@@ -223,6 +229,16 @@ pub fn decode_wav(bytes: &[u8]) -> Result<SynthesisResult, String> {
         return Err(format!(
             "invalid WAV header ({} Hz, {} channels)",
             spec.sample_rate, spec.channels
+        ));
+    }
+    let supported_width = match spec.sample_format {
+        hound::SampleFormat::Float => spec.bits_per_sample == 32,
+        hound::SampleFormat::Int => (1..=32).contains(&spec.bits_per_sample),
+    };
+    if !supported_width {
+        return Err(format!(
+            "unsupported WAV sample width ({} bits)",
+            spec.bits_per_sample
         ));
     }
     let channels = spec.channels as usize;
@@ -353,13 +369,55 @@ mod tests {
     }
 
     #[test]
-    fn error_detail_is_short_and_redacted() {
-        let body = format!("bad key sk-secret\n{}", "x".repeat(500));
-        let detail = sanitize_error_detail(body.as_bytes(), Some("sk-secret"));
-        assert!(!detail.contains("sk-secret"));
-        assert!(detail.contains("[redacted]"));
-        assert!(!detail.contains('\n'));
-        assert!(detail.chars().count() <= 200);
+    fn rejects_unsupported_pcm_width() {
+        // A self-consistent 72-bit PCM header (block align and byte rate match):
+        // hound accepts it, and the normalization shift used to overflow.
+        let (rate, bits, channels) = (8000_u32, 72_u16, 1_u16);
+        let block_align = channels * bits / 8;
+        let data = vec![0_u8; block_align as usize];
+        let mut wav = Vec::new();
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&(36 + data.len() as u32).to_le_bytes());
+        wav.extend_from_slice(b"WAVEfmt ");
+        wav.extend_from_slice(&16_u32.to_le_bytes());
+        wav.extend_from_slice(&1_u16.to_le_bytes()); // PCM
+        wav.extend_from_slice(&channels.to_le_bytes());
+        wav.extend_from_slice(&rate.to_le_bytes());
+        wav.extend_from_slice(&(rate * block_align as u32).to_le_bytes());
+        wav.extend_from_slice(&block_align.to_le_bytes());
+        wav.extend_from_slice(&bits.to_le_bytes());
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        wav.extend_from_slice(&data);
+        assert!(decode_wav(&wav).is_err());
+    }
+
+    #[test]
+    fn removed_config_disables_loaded_engine() {
+        let dir = std::env::temp_dir().join(format!("parrot-oai-rm-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(CONFIG_FILE);
+        std::fs::write(
+            &path,
+            r#"{"base_url":"http://127.0.0.1:9/v1","model":"m","voice":"v"}"#,
+        )
+        .unwrap();
+        let mut engine = OpenAiCompatible
+            .load(&LoadContext {
+                model_dir: &dir,
+                cache_dir: None,
+                espeak_bin: None,
+                espeak_data: None,
+                num_threads: 1,
+            })
+            .expect("loads from config.json");
+        std::fs::remove_file(&path).unwrap();
+        let err = engine
+            .synthesize("oi", "v", 0, 1.0)
+            .err()
+            .expect("must refuse once config.json is gone");
+        assert!(err.contains("removed"), "{err}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -375,6 +433,7 @@ mod tests {
                     "instructions":"fale pt-br","extra":{"lang_code":"pt"}}"#,
             )
             .unwrap(),
+            config_path: std::path::PathBuf::from("config.json"),
             client: reqwest::blocking::Client::new(),
         };
         assert_eq!(engine.endpoint(), "http://x/v1/audio/speech");

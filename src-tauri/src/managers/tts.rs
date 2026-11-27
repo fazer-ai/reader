@@ -662,8 +662,18 @@ impl TTSManager {
                     }
                 };
 
+                let checkout_model_id = loaded_model_id
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .clone();
+
                 if !request_is_active(&generation, &active_request, request_id) {
-                    return_engine_to_slot(&engine, kokoro_engine);
+                    return_engine_if_current(
+                        &engine,
+                        &loaded_model_id,
+                        &checkout_model_id,
+                        kokoro_engine,
+                    );
                     clear_active_request_if_owned(&active_request, request_id);
                     clear_sink_if_owned_by_request(&current_sink, request_id);
                     return;
@@ -674,8 +684,14 @@ impl TTSManager {
                     .synthesize(chunk, &selected_voice, shared_style_index, tts_speed)
                     .map_err(|e| format!("TTS synthesis failed: {}", e));
 
-                // Put engine back (brief lock, just a swap).
-                return_engine_to_slot(&engine, kokoro_engine);
+                // Put engine back (brief lock, just a swap), unless the model
+                // was switched while this chunk was being synthesized.
+                return_engine_if_current(
+                    &engine,
+                    &loaded_model_id,
+                    &checkout_model_id,
+                    kokoro_engine,
+                );
 
                 let synth_elapsed_secs = synth_start.elapsed().as_secs_f32();
 
@@ -1109,10 +1125,23 @@ fn take_engine_for_active_request(
 }
 
 /// Put the engine back into its slot after synthesis.
-fn return_engine_to_slot(engine_slot: &Arc<Mutex<Option<TtsEngine>>>, engine: TtsEngine) {
-    match engine_slot.lock() {
-        Ok(mut guard) => *guard = Some(engine),
-        Err(poisoned) => *poisoned.into_inner() = Some(engine),
+/// Put an engine back after synthesis only if the model it was checked out
+/// for is still the loaded one. A model switch during the call (unload, then a
+/// new load) must not be undone by the old engine coming back.
+fn return_engine_if_current(
+    engine_slot: &Arc<Mutex<Option<TtsEngine>>>,
+    loaded_model_id: &Arc<Mutex<Option<String>>>,
+    checkout_model_id: &Option<String>,
+    engine: TtsEngine,
+) {
+    let loaded = loaded_model_id.lock().unwrap_or_else(|p| p.into_inner());
+    if loaded.as_ref() != checkout_model_id.as_ref() || checkout_model_id.is_none() {
+        info!("Dropping stale TTS engine returned after a model switch");
+        return;
+    }
+    let mut slot = engine_slot.lock().unwrap_or_else(|p| p.into_inner());
+    if slot.is_none() {
+        *slot = Some(engine);
     }
 }
 

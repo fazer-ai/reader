@@ -354,6 +354,29 @@ async addHuggingfaceModel(repo: string) : Promise<Result<ModelInfo[], string>> {
     else return { status: "error", error: e  as any };
 }
 },
+async getLlmPreprocessSettings() : Promise<LlmPreprocessSettings> {
+    return await TAURI_INVOKE("get_llm_preprocess_settings");
+},
+/**
+ * Saves the whole preprocessing config. When `enabled`, the endpoint, model
+ * and timeout are validated (a key over plain http outside loopback is
+ * refused). Takes effect on the next read.
+ */
+async setLlmPreprocessSettings(settings: LlmPreprocessSettings) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("set_llm_preprocess_settings", { settings }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * The built-in prompt used while `system_prompt` is `None`, for the screen
+ * to show as the starting point and to restore.
+ */
+async getDefaultLlmPreprocessPrompt() : Promise<string> {
+    return await TAURI_INVOKE("get_default_llm_preprocess_prompt");
+},
 async deleteModel(modelId: string) : Promise<Result<null, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("delete_model", { modelId }) };
@@ -547,7 +570,7 @@ async isLaptop() : Promise<Result<boolean, string>> {
 
 /** user-defined types **/
 
-export type AppSettings = { bindings: Partial<{ [key in string]: ShortcutBinding }>; audio_feedback: boolean; audio_feedback_volume?: number; sound_theme?: SoundTheme; start_hidden?: boolean; autostart_enabled?: boolean; update_checks_enabled?: boolean; selected_model?: string; selected_output_device?: string | null; selected_language?: string; selected_kokoro_voice?: string | null; show_close_button?: boolean; overlay_position?: OverlayPosition; debug_mode?: boolean; log_level?: LogLevel; model_unload_timeout?: ModelUnloadTimeout; history_limit?: number; history_retention_period?: HistoryRetentionPeriod; app_language?: string; keyboard_implementation?: KeyboardImplementation; show_tray_icon?: boolean; tts_speed?: number; tts_shorten_first_chunk?: boolean }
+export type AppSettings = { bindings: Partial<{ [key in string]: ShortcutBinding }>; audio_feedback: boolean; audio_feedback_volume?: number; sound_theme?: SoundTheme; start_hidden?: boolean; autostart_enabled?: boolean; update_checks_enabled?: boolean; selected_model?: string; selected_output_device?: string | null; selected_language?: string; selected_kokoro_voice?: string | null; show_close_button?: boolean; overlay_position?: OverlayPosition; debug_mode?: boolean; log_level?: LogLevel; model_unload_timeout?: ModelUnloadTimeout; history_limit?: number; history_retention_period?: HistoryRetentionPeriod; app_language?: string; keyboard_implementation?: KeyboardImplementation; show_tray_icon?: boolean; tts_speed?: number; tts_shorten_first_chunk?: boolean; llm_preprocess?: LlmPreprocessSettings }
 export type AudioDevice = { index: string; name: string; is_default: boolean }
 export type BindingResponse = { success: boolean; binding: ShortcutBinding | null; error: string | null }
 export type CustomSounds = { start: boolean; stop: boolean }
@@ -563,6 +586,29 @@ export type ImplementationChangeResult = { success: boolean;
  */
 reset_bindings: string[] }
 export type KeyboardImplementation = "tauri" | "handy_keys"
+/**
+ * Optional LLM rewrite of each chunk before synthesis (numbers, currency,
+ * dates, acronyms, URLs, markdown), through an OpenAI-compatible
+ * `/v1/chat/completions` endpoint. Off by default.
+ */
+export type LlmPreprocessSettings = { enabled?: boolean;
+/**
+ * e.g. `http://127.0.0.1:11434/v1`; `/chat/completions` is appended.
+ */
+base_url?: string; model?: string;
+/**
+ * Sent as a bearer token; refused over plain http outside loopback.
+ */
+api_key?: string | null;
+/**
+ * `None` uses the built-in default prompt, so improvements to it reach
+ * users who never edited theirs.
+ */
+system_prompt?: string | null;
+/**
+ * Per-chunk budget; past it the chunk is read from its original text.
+ */
+timeout_ms?: number }
 export type LogLevel = "trace" | "debug" | "info" | "warn" | "error"
 /**
  * A single file that must be downloaded as part of a multi-file model.

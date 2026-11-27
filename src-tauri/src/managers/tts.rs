@@ -18,13 +18,18 @@ use crate::audio_feedback;
 use crate::managers::engine_slot::{CheckedOut, Checkout, EngineSlot};
 use crate::managers::history::HistoryManager;
 use crate::managers::model::{EngineType, ModelManager};
-use crate::settings::{get_settings, ModelUnloadTimeout};
+use crate::preprocess::pipeline::{PreprocessOutcome, PREPROCESS_LOOKAHEAD};
+use crate::preprocess::{
+    spawn_preprocess_pipeline, LlmPreprocessor, PreparedChunk, TextPreprocessor,
+};
+use crate::settings::{get_settings, LlmPreprocessSettings, ModelUnloadTimeout};
 use crate::text_normalization::normalize_text_for_tts;
 use crate::utils::{hide_speaking_overlay, show_processing_overlay, show_speaking_overlay};
 
 /// The built-in default model.
 pub const MODEL_ID: &str = "kokoro";
 const ENGINE_LOCK_POLL_INTERVAL: Duration = Duration::from_millis(2);
+const PREPARED_CHUNK_POLL_INTERVAL: Duration = Duration::from_millis(20);
 /// Number of samples to crossfade between text-level chunks (10ms @ 24kHz).
 /// Matches the crossfade length used by tts-rs for sub-chunk blending.
 const CROSSFADE_SAMPLES: usize = 240;
@@ -559,6 +564,22 @@ impl TTSManager {
                 return;
             }
 
+            // Start preprocessing right away, so the first (short) chunk is
+            // rewritten while the audio output opens. The pipeline stays one
+            // chunk ahead of synthesis and stops with the request.
+            let chunks = Arc::new(chunks);
+            let preprocessor = build_preprocessor(&tts_settings.llm_preprocess);
+            let prepared_rx = spawn_preprocess_pipeline(
+                Arc::clone(&chunks),
+                preprocessor,
+                {
+                    let generation = Arc::clone(&generation);
+                    let active_request = Arc::clone(&active_request);
+                    move || request_is_active(&generation, &active_request, request_id)
+                },
+                PREPROCESS_LOOKAHEAD,
+            );
+
             let _stream = match open_output_stream(&app_handle) {
                 Ok(s) => s,
                 Err(e) => {
@@ -610,7 +631,6 @@ impl TTSManager {
                 return;
             }
 
-            let chunks = Arc::new(chunks);
             let total_chunks = chunks.len();
             let total_chars: usize = chunks.iter().map(|c| c.len()).sum();
             let shared_style_index = estimate_kokoro_style_index(chunks.as_ref());
@@ -643,12 +663,39 @@ impl TTSManager {
             let (chunk_dur_tx, chunk_dur_rx) = mpsc::channel::<(usize, f32)>();
             let mut chunk_dur_rx = Some(chunk_dur_rx);
 
-            for (chunk_index, chunk) in chunks.iter().enumerate() {
+            for chunk_index in 0..total_chunks {
                 if !request_is_active(&generation, &active_request, request_id) {
                     shared_sink.stop();
                     clear_active_request_if_owned(&active_request, request_id);
                     clear_sink_if_owned_by_request(&current_sink, request_id);
                     return;
+                }
+
+                let Some(prepared) =
+                    receive_prepared_chunk(&prepared_rx, &generation, &active_request, request_id)
+                else {
+                    if !request_is_active(&generation, &active_request, request_id) {
+                        shared_sink.stop();
+                        clear_active_request_if_owned(&active_request, request_id);
+                        clear_sink_if_owned_by_request(&current_sink, request_id);
+                        return;
+                    }
+                    // Only a panic in the preprocessing thread gets here.
+                    error!(
+                        "Preprocessing pipeline ended early at chunk {}/{}",
+                        chunk_index + 1,
+                        total_chunks
+                    );
+                    break;
+                };
+                debug_assert_eq!(prepared.index, chunk_index);
+                if let PreprocessOutcome::FellBack(reason) = &prepared.outcome {
+                    warn!(
+                        "LLM preprocessing of chunk {}/{} failed ({}); reading its original text",
+                        chunk_index + 1,
+                        total_chunks,
+                        reason
+                    );
                 }
 
                 let synth_start = Instant::now();
@@ -710,7 +757,12 @@ impl TTSManager {
                 // Synthesize WITHOUT holding the slot lock.
                 let synth_result = checked_out
                     .engine
-                    .synthesize(chunk, &selected_voice, shared_style_index, tts_speed)
+                    .synthesize(
+                        &prepared.text,
+                        &selected_voice,
+                        shared_style_index,
+                        tts_speed,
+                    )
                     .map_err(|e| format!("TTS synthesis failed: {}", e));
 
                 // Put the engine back, unless the model was switched or
@@ -835,9 +887,10 @@ impl TTSManager {
                 }
 
                 debug!(
-                    "TTS chunk {}/{} synthesized in {}ms ({:.2}s audio, rtf={:.2})",
+                    "TTS chunk {}/{} preprocessed in {}ms, synthesized in {}ms ({:.2}s audio, rtf={:.2})",
                     chunk_index + 1,
                     total_chunks,
+                    prepared.preprocess_ms,
                     (synth_elapsed_secs * 1000.0) as u64,
                     chunk_audio_seconds,
                     synth_elapsed_secs / chunk_audio_seconds.max(0.001),
@@ -1095,6 +1148,42 @@ fn request_is_active(
 ) -> bool {
     generation.load(Ordering::SeqCst) == request_id
         && active_request.load(Ordering::SeqCst) == request_id
+}
+
+/// Builds the LLM preprocessor for one read, `None` when disabled or
+/// misconfigured (the read then goes ahead without preprocessing).
+fn build_preprocessor(settings: &LlmPreprocessSettings) -> Option<Arc<dyn TextPreprocessor>> {
+    if !settings.enabled {
+        return None;
+    }
+    match LlmPreprocessor::from_settings(settings) {
+        Ok(preprocessor) => Some(Arc::new(preprocessor)),
+        Err(e) => {
+            warn!("LLM preprocessing skipped for this read: {}", e);
+            None
+        }
+    }
+}
+
+/// Waits for the next preprocessed chunk, giving up as soon as the request
+/// is cancelled (a slow LLM call must not hold the read thread).
+fn receive_prepared_chunk(
+    rx: &mpsc::Receiver<PreparedChunk>,
+    generation: &Arc<AtomicU64>,
+    active_request: &Arc<AtomicU64>,
+    request_id: u64,
+) -> Option<PreparedChunk> {
+    loop {
+        match rx.recv_timeout(PREPARED_CHUNK_POLL_INTERVAL) {
+            Ok(prepared) => return Some(prepared),
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                if !request_is_active(generation, active_request, request_id) {
+                    return None;
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => return None,
+        }
+    }
 }
 
 enum EngineTake<E> {

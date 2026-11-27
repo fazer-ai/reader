@@ -9,10 +9,12 @@ mod input;
 mod managers;
 mod model_families;
 mod overlay;
+mod preprocess;
 mod settings;
 mod shortcut;
 mod signal_handle;
 mod text_normalization;
+mod text_rules;
 mod tray;
 mod tray_i18n;
 mod utils;
@@ -348,6 +350,9 @@ pub fn run() {
         commands::models::has_any_models_available,
         commands::models::has_any_models_or_downloads,
         commands::models::add_huggingface_model,
+        commands::preprocess::get_llm_preprocess_settings,
+        commands::preprocess::set_llm_preprocess_settings,
+        commands::preprocess::get_default_llm_preprocess_prompt,
         commands::get_model_status,
         commands::preload_tts_model,
         commands::toggle_tts_pause,

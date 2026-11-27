@@ -199,6 +199,38 @@ impl SoundTheme {
     }
 }
 
+/// Optional LLM rewrite of each chunk before synthesis (numbers, currency,
+/// dates, acronyms, URLs, markdown), through an OpenAI-compatible
+/// `/v1/chat/completions` endpoint. Off by default.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Type)]
+#[serde(default)]
+pub struct LlmPreprocessSettings {
+    pub enabled: bool,
+    /// e.g. `http://127.0.0.1:11434/v1`; `/chat/completions` is appended.
+    pub base_url: String,
+    pub model: String,
+    /// Sent as a bearer token; refused over plain http outside loopback.
+    pub api_key: Option<String>,
+    /// `None` uses the built-in default prompt, so improvements to it reach
+    /// users who never edited theirs.
+    pub system_prompt: Option<String>,
+    /// Per-chunk budget; past it the chunk is read from its original text.
+    pub timeout_ms: u64,
+}
+
+impl Default for LlmPreprocessSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            base_url: String::new(),
+            model: String::new(),
+            api_key: None,
+            system_prompt: None,
+            timeout_ms: 8000,
+        }
+    }
+}
+
 /* still handy for composing the initial JSON in the store ------------- */
 #[derive(Serialize, Deserialize, Debug, Clone, Type)]
 pub struct AppSettings {
@@ -249,6 +281,8 @@ pub struct AppSettings {
     pub tts_speed: f32,
     #[serde(default = "default_tts_shorten_first_chunk")]
     pub tts_shorten_first_chunk: bool,
+    #[serde(default)]
+    pub llm_preprocess: LlmPreprocessSettings,
 }
 
 fn default_model() -> String {
@@ -386,6 +420,7 @@ pub fn get_default_settings() -> AppSettings {
         show_tray_icon: default_show_tray_icon(),
         tts_speed: default_tts_speed(),
         tts_shorten_first_chunk: default_tts_shorten_first_chunk(),
+        llm_preprocess: LlmPreprocessSettings::default(),
         show_close_button: default_show_close_button(),
     }
 }
@@ -628,6 +663,32 @@ mod tests {
         assert_eq!(json["model_unload_timeout"], "min_5");
         let parsed: AppSettings = serde_json::from_value(json).unwrap();
         assert_eq!(parsed.model_unload_timeout, ModelUnloadTimeout::Min5);
+    }
+
+    #[test]
+    fn llm_preprocess_is_off_by_default_and_missing_fields_get_defaults() {
+        let defaults = get_default_settings();
+        assert!(!defaults.llm_preprocess.enabled);
+        assert_eq!(defaults.llm_preprocess.timeout_ms, 8000);
+        assert!(defaults.llm_preprocess.system_prompt.is_none());
+
+        // Settings written before this feature have no llm_preprocess key.
+        let minimal = serde_json::json!({
+            "bindings": serde_json::to_value(&defaults.bindings).unwrap(),
+            "audio_feedback": false,
+        });
+        let parsed: AppSettings = serde_json::from_value(minimal).unwrap();
+        assert_eq!(parsed.llm_preprocess, LlmPreprocessSettings::default());
+
+        // A partial object keeps what it has and defaults the rest.
+        let partial: LlmPreprocessSettings = serde_json::from_value(serde_json::json!({
+            "enabled": true,
+            "model": "qwen",
+        }))
+        .unwrap();
+        assert!(partial.enabled);
+        assert_eq!(partial.model, "qwen");
+        assert_eq!(partial.timeout_ms, 8000);
     }
 
     #[test]

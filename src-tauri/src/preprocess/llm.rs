@@ -1,0 +1,361 @@
+//! LLM preprocessor: rewrites a chunk for reading aloud through any server
+//! that implements OpenAI's `POST /v1/chat/completions` (OpenAI, Ollama,
+//! LM Studio, mlx-lm, llama.cpp, vLLM, ...).
+//!
+//! Same protections as the remote speech engine: no redirects, no proxy for
+//! loopback, the key only over https outside loopback, and an HTTP error is
+//! reported by status without reading the body.
+
+use std::io::Read;
+use std::time::Duration;
+
+use super::pipeline::TextPreprocessor;
+use crate::model_families::openai_compatible::{
+    endpoint_url, safe_blocking_client, validate_endpoint,
+};
+use crate::settings::LlmPreprocessSettings;
+
+/// Default system prompt (PT-BR): normalize text so a TTS engine reads it
+/// the way a person would say it.
+pub const DEFAULT_SYSTEM_PROMPT: &str = "Você prepara texto para ser lido em voz alta por um sintetizador de voz em português do Brasil. Reescreva o trecho recebido do jeito que uma pessoa o falaria, sem resumir, sem comentar e sem acrescentar nada. Responda somente com o texto reescrito.
+
+Regras:
+- Dinheiro por extenso: \"R$ 0,00\" vira \"zero reais\", \"R$ 1.234,56\" vira \"mil duzentos e trinta e quatro reais e cinquenta e seis centavos\", \"US$ 139\" vira \"cento e trinta e nove dólares\", \"€ 20\" vira \"vinte euros\".
+- Números por extenso quando a leitura literal soaria estranha: porcentagens (\"15%\" vira \"quinze por cento\"), ordinais (\"1º\" vira \"primeiro\"), decimais com vírgula, intervalos (\"10-20\" vira \"de dez a vinte\"), anos (\"2026\" vira \"dois mil e vinte e seis\").
+- Datas e horas por extenso: \"27/11/2026\" vira \"vinte e sete de novembro de dois mil e vinte e seis\", \"14h30\" vira \"catorze e trinta\".
+- Siglas: soletre as que se leem letra por letra (\"CPF\" vira \"cê pê efe\", \"API\" vira \"a pê i\") e mantenha as que se leem como palavra (\"ONU\", \"FIFA\").
+- URL e e-mail: diga só o endereço principal de forma natural (\"https://www.exemplo.com.br/pagina?id=3\" vira \"exemplo ponto com ponto br\"), sem protocolo, caminho ou parâmetros.
+- Markdown e símbolos: remova a marcação (asteriscos, cerquilhas, crases, colchetes e parênteses de links) e mantenha o texto. Troque símbolos por palavras (\"&\" vira \"e\", \"+\" vira \"mais\", \"x\" entre números vira \"por\").
+- Lista: transforme cada item numa frase curta terminada em ponto, para haver pausa entre os itens.
+- Palavras e nomes em outros idiomas ficam como estão.
+- Não traduza, não corrija o conteúdo e não mude a ordem das ideias. Se o trecho já estiver pronto para leitura, devolva-o igual.";
+
+pub const MIN_TIMEOUT_MS: u64 = 500;
+pub const MAX_TIMEOUT_MS: u64 = 60_000;
+
+/// Upper bound on a completion body: a rewritten chunk is a few hundred bytes.
+const MAX_RESPONSE_BYTES: u64 = 1024 * 1024;
+
+pub struct LlmPreprocessor {
+    client: reqwest::blocking::Client,
+    endpoint: String,
+    model: String,
+    api_key: Option<String>,
+    system_prompt: String,
+}
+
+/// Checks settings the user is about to save. Only enforced when enabled, so
+/// an incomplete config can be stored while preprocessing is off.
+pub fn validate_settings(settings: &LlmPreprocessSettings) -> Result<(), String> {
+    if !settings.enabled {
+        return Ok(());
+    }
+    validate_endpoint(&settings.base_url, settings.api_key.as_deref())?;
+    if settings.model.trim().is_empty() {
+        return Err("model is required".into());
+    }
+    if !(MIN_TIMEOUT_MS..=MAX_TIMEOUT_MS).contains(&settings.timeout_ms) {
+        return Err(format!(
+            "timeout_ms must be between {MIN_TIMEOUT_MS} and {MAX_TIMEOUT_MS}"
+        ));
+    }
+    Ok(())
+}
+
+impl LlmPreprocessor {
+    pub fn from_settings(settings: &LlmPreprocessSettings) -> Result<Self, String> {
+        let url = validate_endpoint(&settings.base_url, settings.api_key.as_deref())?;
+        if settings.model.trim().is_empty() {
+            return Err("model is required".into());
+        }
+        let timeout = settings.timeout_ms.clamp(MIN_TIMEOUT_MS, MAX_TIMEOUT_MS);
+        let client = safe_blocking_client(&url, Duration::from_millis(timeout))?;
+        let system_prompt = settings
+            .system_prompt
+            .as_deref()
+            .filter(|p| !p.trim().is_empty())
+            .unwrap_or(DEFAULT_SYSTEM_PROMPT)
+            .to_string();
+        Ok(Self {
+            client,
+            endpoint: endpoint_url(&settings.base_url, &["chat", "completions"]),
+            model: settings.model.trim().to_string(),
+            api_key: settings.api_key.clone().filter(|k| !k.is_empty()),
+            system_prompt,
+        })
+    }
+
+    fn request_body(&self, text: &str) -> serde_json::Value {
+        serde_json::json!({
+            "model": self.model,
+            "messages": [
+                {"role": "system", "content": self.system_prompt},
+                {"role": "user", "content": text},
+            ],
+            "temperature": 0,
+            "stream": false,
+        })
+    }
+}
+
+impl TextPreprocessor for LlmPreprocessor {
+    fn preprocess(&self, text: &str) -> Result<String, String> {
+        let mut request = self
+            .client
+            .post(&self.endpoint)
+            .json(&self.request_body(text));
+        if let Some(key) = &self.api_key {
+            request = request.bearer_auth(key);
+        }
+        let response = request
+            .send()
+            .map_err(|e| format!("LLM endpoint unreachable: {}", e.without_url()))?;
+        let status = response.status();
+        if !status.is_success() {
+            // The body is not read: servers may echo the input text or headers.
+            return Err(format!("LLM endpoint returned {}", status));
+        }
+        if response
+            .content_length()
+            .is_some_and(|len| len > MAX_RESPONSE_BYTES)
+        {
+            return Err("LLM response too large".into());
+        }
+        let mut bytes = Vec::new();
+        response
+            .take(MAX_RESPONSE_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|e| format!("failed reading LLM response: {}", e))?;
+        if bytes.len() as u64 > MAX_RESPONSE_BYTES {
+            return Err("LLM response too large".into());
+        }
+        let body: serde_json::Value =
+            serde_json::from_slice(&bytes).map_err(|_| "LLM response is not JSON".to_string())?;
+        body["choices"][0]["message"]["content"]
+            .as_str()
+            .map(str::to_string)
+            .ok_or_else(|| "LLM response has no choices[0].message.content".to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::TcpListener;
+    use std::sync::mpsc;
+    use std::thread;
+    use std::time::Instant;
+
+    struct Captured {
+        head: String,
+        body: serde_json::Value,
+    }
+
+    /// One-shot HTTP server on an ephemeral loopback port. Sends `response`
+    /// after `delay`, and the parsed request through the returned channel.
+    fn fake_server(response: String, delay: Duration) -> (String, mpsc::Receiver<Captured>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}/v1", listener.local_addr().unwrap());
+        let (tx, rx) = mpsc::channel();
+        thread::spawn(move || {
+            let Ok((stream, _)) = listener.accept() else {
+                return;
+            };
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut head = String::new();
+            let mut content_length = 0usize;
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                    break;
+                }
+                if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    content_length = v.trim().parse().unwrap_or(0);
+                }
+                let end = line == "\r\n";
+                head.push_str(&line);
+                if end {
+                    break;
+                }
+            }
+            let mut body = vec![0u8; content_length];
+            let _ = reader.read_exact(&mut body);
+            let body = serde_json::from_slice(&body).unwrap_or(serde_json::Value::Null);
+            let _ = tx.send(Captured { head, body });
+            thread::sleep(delay);
+            let mut stream = stream;
+            let _ = stream.write_all(response.as_bytes());
+        });
+        (base, rx)
+    }
+
+    fn http(status: &str, extra_headers: &str, body: &str) -> String {
+        format!(
+            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\n{extra_headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+    }
+
+    fn completion(content: &str) -> String {
+        serde_json::json!({
+            "choices": [{"index": 0, "message": {"role": "assistant", "content": content}}]
+        })
+        .to_string()
+    }
+
+    fn settings(base_url: &str) -> LlmPreprocessSettings {
+        LlmPreprocessSettings {
+            enabled: true,
+            base_url: base_url.to_string(),
+            model: "qwen3".into(),
+            api_key: None,
+            system_prompt: None,
+            timeout_ms: 2000,
+        }
+    }
+
+    #[test]
+    fn sends_prompt_and_text_and_returns_the_rewrite() {
+        let (base, rx) = fake_server(
+            http("200 OK", "", &completion("Custa zero reais.")),
+            Duration::ZERO,
+        );
+        let mut s = settings(&base);
+        s.api_key = Some("sk-local".into());
+        s.system_prompt = Some("Reescreva.".into());
+        let pre = LlmPreprocessor::from_settings(&s).unwrap();
+        assert_eq!(
+            pre.preprocess("Custa R$ 0,00.").unwrap(),
+            "Custa zero reais."
+        );
+
+        let req = rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(
+            req.head.starts_with("POST /v1/chat/completions "),
+            "{}",
+            req.head
+        );
+        assert!(req
+            .head
+            .to_ascii_lowercase()
+            .contains("authorization: bearer sk-local"));
+        assert_eq!(req.body["model"], "qwen3");
+        assert_eq!(req.body["stream"], false);
+        assert_eq!(req.body["messages"][0]["role"], "system");
+        assert_eq!(req.body["messages"][0]["content"], "Reescreva.");
+        assert_eq!(req.body["messages"][1]["role"], "user");
+        assert_eq!(req.body["messages"][1]["content"], "Custa R$ 0,00.");
+    }
+
+    #[test]
+    fn uses_the_default_prompt_when_none_is_set() {
+        let (base, rx) = fake_server(http("200 OK", "", &completion("ok")), Duration::ZERO);
+        let pre = LlmPreprocessor::from_settings(&settings(&base)).unwrap();
+        pre.preprocess("ok").unwrap();
+        let req = rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(req.body["messages"][0]["content"], DEFAULT_SYSTEM_PROMPT);
+        assert!(req
+            .head
+            .to_ascii_lowercase()
+            .find("authorization")
+            .is_none());
+    }
+
+    #[test]
+    fn default_prompt_covers_the_reading_cases() {
+        let prompt = DEFAULT_SYSTEM_PROMPT;
+        for needle in [
+            "R$ 0,00", "US$ 139", "data", "sigla", "URL", "markdown", "lista",
+        ] {
+            assert!(
+                prompt.to_lowercase().contains(&needle.to_lowercase()),
+                "default prompt does not mention {needle:?}"
+            );
+        }
+        assert!(!prompt.contains('—') && !prompt.contains('–'));
+    }
+
+    #[test]
+    fn http_error_is_reported_without_the_body() {
+        let (base, _rx) = fake_server(
+            http(
+                "500 Internal Server Error",
+                "",
+                "{\"error\":\"eco: SEGREDO\"}",
+            ),
+            Duration::ZERO,
+        );
+        let pre = LlmPreprocessor::from_settings(&settings(&base)).unwrap();
+        let err = pre.preprocess("SEGREDO").unwrap_err();
+        assert!(err.contains("500"), "{err}");
+        assert!(!err.contains("SEGREDO"), "{err}");
+    }
+
+    #[test]
+    fn redirects_are_not_followed() {
+        let (target, target_rx) =
+            fake_server(http("200 OK", "", &completion("vazou")), Duration::ZERO);
+        let (base, _rx) = fake_server(
+            http(
+                "307 Temporary Redirect",
+                &format!("Location: {target}/chat/completions\r\n"),
+                "",
+            ),
+            Duration::ZERO,
+        );
+        let pre = LlmPreprocessor::from_settings(&settings(&base)).unwrap();
+        assert!(pre.preprocess("texto").is_err());
+        assert!(target_rx.recv_timeout(Duration::from_millis(200)).is_err());
+    }
+
+    #[test]
+    fn slow_server_times_out() {
+        let (base, _rx) = fake_server(
+            http("200 OK", "", &completion("tarde")),
+            Duration::from_millis(1500),
+        );
+        let mut s = settings(&base);
+        s.timeout_ms = 600;
+        let pre = LlmPreprocessor::from_settings(&s).unwrap();
+        let started = Instant::now();
+        assert!(pre.preprocess("texto").is_err());
+        assert!(started.elapsed() < Duration::from_millis(1400));
+    }
+
+    #[test]
+    fn malformed_completion_is_an_error() {
+        let (base, _rx) = fake_server(http("200 OK", "", "{\"choices\":[]}"), Duration::ZERO);
+        let pre = LlmPreprocessor::from_settings(&settings(&base)).unwrap();
+        assert!(pre.preprocess("texto").is_err());
+    }
+
+    #[test]
+    fn settings_validation() {
+        let ok = settings("http://127.0.0.1:8080/v1");
+        assert!(validate_settings(&ok).is_ok());
+
+        let mut key_over_http = settings("http://llm.example.com/v1");
+        key_over_http.api_key = Some("k".into());
+        assert!(validate_settings(&key_over_http).is_err());
+        assert!(LlmPreprocessor::from_settings(&key_over_http).is_err());
+
+        let mut https_key = settings("https://llm.example.com/v1");
+        https_key.api_key = Some("k".into());
+        assert!(validate_settings(&https_key).is_ok());
+
+        let mut no_model = ok.clone();
+        no_model.model = "  ".into();
+        assert!(validate_settings(&no_model).is_err());
+
+        let mut bad_timeout = ok.clone();
+        bad_timeout.timeout_ms = 10;
+        assert!(validate_settings(&bad_timeout).is_err());
+
+        // Disabled: incomplete settings can be stored.
+        let mut off = settings("");
+        off.enabled = false;
+        off.model.clear();
+        assert!(validate_settings(&off).is_ok());
+    }
+}

@@ -56,12 +56,19 @@ const MAX_RESPONSE_BYTES: u64 = 64 * 1024 * 1024;
 
 /// Reject configs that would send credentials in clear text over the network.
 pub fn validate_config(config: &RemoteConfig) -> Result<reqwest::Url, String> {
-    let url = reqwest::Url::parse(config.base_url.trim())
-        .map_err(|e| format!("invalid base_url {:?}: {}", config.base_url, e))?;
+    validate_endpoint(&config.base_url, config.api_key.as_deref())
+}
+
+/// Parses an OpenAI-compatible base URL, refusing to send a key over plain
+/// http to anything but loopback. Shared by every client that talks to a
+/// user-configured endpoint.
+pub fn validate_endpoint(base_url: &str, api_key: Option<&str>) -> Result<reqwest::Url, String> {
+    let url = reqwest::Url::parse(base_url.trim())
+        .map_err(|e| format!("invalid base_url {:?}: {}", base_url, e))?;
     match url.scheme() {
         "https" => {}
         "http" => {
-            let has_key = config.api_key.as_deref().is_some_and(|k| !k.is_empty());
+            let has_key = api_key.is_some_and(|k| !k.is_empty());
             if has_key && !is_loopback(&url) {
                 return Err(
                     "refusing to send api_key over plain http to a non-local host; use https"
@@ -74,7 +81,37 @@ pub fn validate_config(config: &RemoteConfig) -> Result<reqwest::Url, String> {
     Ok(url)
 }
 
-fn is_loopback(url: &reqwest::Url) -> bool {
+/// Blocking client with the protections every user-configured endpoint gets:
+/// no redirects (they could replay the text and key to another origin) and no
+/// environment proxy for loopback (it would see them in clear text).
+pub fn safe_blocking_client(
+    url: &reqwest::Url,
+    timeout: Duration,
+) -> Result<reqwest::blocking::Client, String> {
+    let mut builder = reqwest::blocking::Client::builder()
+        .timeout(timeout)
+        .redirect(reqwest::redirect::Policy::none());
+    if is_loopback(url) {
+        builder = builder.no_proxy();
+    }
+    builder.build().map_err(|e| e.to_string())
+}
+
+/// `base_url` with extra path segments appended. Parsing keeps a query string
+/// (e.g. `?tenant=x`) a query instead of swallowing the path.
+pub fn endpoint_url(base_url: &str, segments: &[&str]) -> String {
+    match reqwest::Url::parse(base_url.trim()) {
+        Ok(mut url) => {
+            if let Ok(mut path) = url.path_segments_mut() {
+                path.pop_if_empty().extend(segments);
+            }
+            url.to_string()
+        }
+        Err(_) => format!("{}/{}", base_url.trim_end_matches('/'), segments.join("/")),
+    }
+}
+
+pub fn is_loopback(url: &reqwest::Url) -> bool {
     let host = url.host_str().unwrap_or("");
     host.eq_ignore_ascii_case("localhost")
         || host
@@ -105,16 +142,7 @@ impl ModelFamily for OpenAiCompatible {
         let config: RemoteConfig =
             serde_json::from_str(&raw).map_err(|e| format!("invalid {}: {}", path.display(), e))?;
         let url = validate_config(&config)?;
-        let mut builder = reqwest::blocking::Client::builder()
-            .timeout(Duration::from_secs(config.timeout_secs))
-            // A redirect could replay the text (and key) to another origin.
-            .redirect(reqwest::redirect::Policy::none());
-        if is_loopback(&url) {
-            // A local server is reached directly: an HTTP(S)_PROXY from the
-            // environment would otherwise see the text and key in clear text.
-            builder = builder.no_proxy();
-        }
-        let client = builder.build().map_err(|e| e.to_string())?;
+        let client = safe_blocking_client(&url, Duration::from_secs(config.timeout_secs))?;
         Ok(Box::new(RemoteEngine {
             config,
             config_path: path,
@@ -132,20 +160,7 @@ pub struct RemoteEngine {
 
 impl RemoteEngine {
     fn endpoint(&self) -> String {
-        // Append path segments to the parsed URL so a query string
-        // (e.g. `?tenant=x`) stays a query instead of swallowing the path.
-        match reqwest::Url::parse(self.config.base_url.trim()) {
-            Ok(mut url) => {
-                if let Ok(mut segments) = url.path_segments_mut() {
-                    segments.pop_if_empty().extend(["audio", "speech"]);
-                }
-                url.to_string()
-            }
-            Err(_) => format!(
-                "{}/audio/speech",
-                self.config.base_url.trim_end_matches('/')
-            ),
-        }
+        endpoint_url(&self.config.base_url, &["audio", "speech"])
     }
 
     fn request_body(&self, text: &str, speed: f32) -> serde_json::Value {

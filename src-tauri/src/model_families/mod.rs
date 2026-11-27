@@ -32,6 +32,13 @@ pub trait SpeechEngine: Send {
         style_index: usize,
         speed: f32,
     ) -> Result<SynthesisResult, String>;
+
+    /// Prime the engine after loading. Local engines run a short synthesis so
+    /// the first real read is fast.
+    fn warmup(&mut self) {
+        let voice = self.default_voice();
+        let _ = self.synthesize("Hello.", &voice, 0, 1.0);
+    }
 }
 
 pub struct LoadContext<'a> {

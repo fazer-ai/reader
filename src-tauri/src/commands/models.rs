@@ -1,4 +1,4 @@
-use crate::managers::model::{ModelInfo, ModelManager};
+use crate::managers::model::{EngineType, ModelInfo, ModelManager};
 use crate::managers::tts::TTSManager;
 use crate::settings::{get_settings, write_settings};
 use std::sync::Arc;
@@ -51,6 +51,15 @@ pub async fn delete_model(
     tts_manager: State<'_, Arc<TTSManager>>,
     model_id: String,
 ) -> Result<(), String> {
+    // The remote engine has nothing to delete; its directory holds the user's
+    // config (and API key). Refuse before touching the selection.
+    if model_manager
+        .get_model_info(&model_id)
+        .is_some_and(|m| m.engine_type == EngineType::OpenAiCompatible)
+    {
+        return Err("The OpenAI-compatible engine is removed by deleting its config.json".into());
+    }
+
     // If deleting the active model, clear the setting
     let settings = get_settings(&app_handle);
     if settings.selected_model == model_id {

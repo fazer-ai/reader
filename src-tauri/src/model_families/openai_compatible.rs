@@ -19,7 +19,7 @@
 //! (mlx-audio). `extra` is merged into the request body as-is, for
 //! server-specific fields.
 
-use std::io::Cursor;
+use std::io::{Cursor, Read};
 use std::time::Duration;
 
 use serde::Deserialize;
@@ -51,6 +51,46 @@ fn default_timeout_secs() -> u64 {
     120
 }
 
+/// Upper bound on a response body (about 10 minutes of 24 kHz 32-bit audio).
+const MAX_RESPONSE_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Reject configs that would send credentials in clear text over the network.
+pub fn validate_config(config: &RemoteConfig) -> Result<reqwest::Url, String> {
+    let url = reqwest::Url::parse(config.base_url.trim())
+        .map_err(|e| format!("invalid base_url {:?}: {}", config.base_url, e))?;
+    match url.scheme() {
+        "https" => {}
+        "http" => {
+            let has_key = config.api_key.as_deref().is_some_and(|k| !k.is_empty());
+            let host = url.host_str().unwrap_or("");
+            let loopback = host.eq_ignore_ascii_case("localhost")
+                || host
+                    .trim_start_matches('[')
+                    .trim_end_matches(']')
+                    .parse::<std::net::IpAddr>()
+                    .is_ok_and(|ip| ip.is_loopback());
+            if has_key && !loopback {
+                return Err(
+                    "refusing to send api_key over plain http to a non-local host; use https"
+                        .to_string(),
+                );
+            }
+        }
+        other => return Err(format!("unsupported base_url scheme {:?}", other)),
+    }
+    Ok(url)
+}
+
+/// Keep server error bodies short, single-line and free of the configured key.
+fn sanitize_error_detail(body: &[u8], api_key: Option<&str>) -> String {
+    // Redact before truncating, so a key cut at the limit cannot leak in part.
+    let mut text = String::from_utf8_lossy(body).into_owned();
+    if let Some(key) = api_key.filter(|k| !k.is_empty()) {
+        text = text.replace(key, "[redacted]");
+    }
+    text.chars().filter(|c| !c.is_control()).take(200).collect()
+}
+
 impl ModelFamily for OpenAiCompatible {
     fn engine_type(&self) -> EngineType {
         EngineType::OpenAiCompatible
@@ -71,8 +111,11 @@ impl ModelFamily for OpenAiCompatible {
             .map_err(|e| format!("cannot read {}: {}", path.display(), e))?;
         let config: RemoteConfig =
             serde_json::from_str(&raw).map_err(|e| format!("invalid {}: {}", path.display(), e))?;
+        validate_config(&config)?;
         let client = reqwest::blocking::Client::builder()
             .timeout(Duration::from_secs(config.timeout_secs))
+            // A redirect could replay the text (and key) to another origin.
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|e| e.to_string())?;
         Ok(Box::new(RemoteEngine { config, client }))
@@ -121,6 +164,10 @@ impl SpeechEngine for RemoteEngine {
         vec![self.config.voice.clone()]
     }
 
+    /// No network round-trip on load: an unreachable server would stall the
+    /// load for the whole timeout. The first read surfaces any error instead.
+    fn warmup(&mut self) {}
+
     fn synthesize(
         &mut self,
         text: &str,
@@ -138,15 +185,29 @@ impl SpeechEngine for RemoteEngine {
                 request = request.bearer_auth(key);
             }
         }
-        let response = request.send().map_err(|e| e.to_string())?;
+        let response = request
+            .send()
+            .map_err(|e| format!("speech endpoint unreachable: {}", e.without_url()))?;
         let status = response.status();
-        let bytes = response.bytes().map_err(|e| e.to_string())?;
+        if response
+            .content_length()
+            .is_some_and(|len| len > MAX_RESPONSE_BYTES)
+        {
+            return Err(format!("speech endpoint response too large ({})", status));
+        }
+        let mut bytes = Vec::new();
+        response
+            .take(MAX_RESPONSE_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|e| format!("failed reading speech response: {}", e))?;
+        if bytes.len() as u64 > MAX_RESPONSE_BYTES {
+            return Err(format!("speech endpoint response too large ({})", status));
+        }
         if !status.is_success() {
-            let detail = String::from_utf8_lossy(&bytes);
             return Err(format!(
                 "speech endpoint returned {}: {}",
                 status,
-                detail.chars().take(300).collect::<String>()
+                sanitize_error_detail(&bytes, self.config.api_key.as_deref())
             ));
         }
         decode_wav(&bytes)
@@ -158,7 +219,13 @@ pub fn decode_wav(bytes: &[u8]) -> Result<SynthesisResult, String> {
     let mut reader =
         hound::WavReader::new(Cursor::new(bytes)).map_err(|e| format!("not a WAV body: {}", e))?;
     let spec = reader.spec();
-    let channels = spec.channels.max(1) as usize;
+    if spec.sample_rate == 0 || spec.channels == 0 {
+        return Err(format!(
+            "invalid WAV header ({} Hz, {} channels)",
+            spec.sample_rate, spec.channels
+        ));
+    }
+    let channels = spec.channels as usize;
     let interleaved: Vec<f32> = match spec.sample_format {
         hound::SampleFormat::Float => reader
             .samples::<f32>()
@@ -242,6 +309,57 @@ mod tests {
         let result = decode_wav(&bytes).unwrap();
         assert_eq!(result.sample_rate, 44100);
         assert_eq!(result.samples, vec![0.0, 0.5]);
+    }
+
+    #[test]
+    fn rejects_zero_sample_rate() {
+        // Hand-built header: hound refuses to write a 0 Hz WAV.
+        let mut bytes = wav_bytes(
+            hound::WavSpec {
+                channels: 1,
+                sample_rate: 8000,
+                bits_per_sample: 16,
+                sample_format: hound::SampleFormat::Int,
+            },
+            |w| w.write_sample(1_i16).unwrap(),
+        );
+        bytes[24..28].copy_from_slice(&0_u32.to_le_bytes());
+        let err = decode_wav(&bytes).err().expect("0 Hz must be rejected");
+        assert!(err.contains("Hz") || err.contains("WAV"), "{err}");
+    }
+
+    fn config(url: &str, key: Option<&str>) -> RemoteConfig {
+        RemoteConfig {
+            base_url: url.to_string(),
+            model: "m".into(),
+            voice: "v".into(),
+            instructions: None,
+            api_key: key.map(String::from),
+            extra: None,
+            timeout_secs: 5,
+        }
+    }
+
+    #[test]
+    fn key_over_plain_http_only_to_loopback() {
+        assert!(validate_config(&config("http://127.0.0.1:8765/v1", Some("k"))).is_ok());
+        assert!(validate_config(&config("http://localhost:8765/v1", Some("k"))).is_ok());
+        assert!(validate_config(&config("http://[::1]:8765/v1", Some("k"))).is_ok());
+        assert!(validate_config(&config("https://api.example.com/v1", Some("k"))).is_ok());
+        assert!(validate_config(&config("http://192.168.1.5:8765/v1", None)).is_ok());
+        assert!(validate_config(&config("http://api.example.com/v1", Some("k"))).is_err());
+        assert!(validate_config(&config("ftp://x/v1", None)).is_err());
+        assert!(validate_config(&config("not a url", None)).is_err());
+    }
+
+    #[test]
+    fn error_detail_is_short_and_redacted() {
+        let body = format!("bad key sk-secret\n{}", "x".repeat(500));
+        let detail = sanitize_error_detail(body.as_bytes(), Some("sk-secret"));
+        assert!(!detail.contains("sk-secret"));
+        assert!(detail.contains("[redacted]"));
+        assert!(!detail.contains('\n'));
+        assert!(detail.chars().count() <= 200);
     }
 
     #[test]

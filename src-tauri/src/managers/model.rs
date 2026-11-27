@@ -232,7 +232,16 @@ impl ModelManager {
         let mut models = self.available_models.lock().unwrap();
 
         for model in models.values_mut() {
-            if !model.components.is_empty() {
+            if model.engine_type == EngineType::OpenAiCompatible {
+                // Ready exactly while its config exists; never downloaded.
+                model.is_downloaded = self
+                    .models_dir
+                    .join(&model.filename)
+                    .join(model_families::openai_compatible::CONFIG_FILE)
+                    .is_file();
+                model.is_downloading = false;
+                model.partial_size = 0;
+            } else if !model.components.is_empty() {
                 // Multi-component model (e.g. Kokoro): ready when all component files exist.
                 let model_dir = self.models_dir.join(&model.filename);
                 model.is_downloaded = model
@@ -350,6 +359,9 @@ impl ModelManager {
 
         let model_info =
             model_info.ok_or_else(|| anyhow::anyhow!("Model not found: {}", model_id))?;
+        if model_info.engine_type == EngineType::OpenAiCompatible {
+            anyhow::bail!("The OpenAI-compatible engine is removed by deleting its config.json");
+        }
 
         // Multi-component model (e.g. Kokoro): download each file individually into a
         // subdirectory rather than fetching a single archive.

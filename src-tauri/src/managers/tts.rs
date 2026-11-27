@@ -264,6 +264,7 @@ impl TTSManager {
                 std::fs::create_dir_all(&dir).ok()?;
                 Some(dir)
             });
+            let mut discarded = false;
             let load_result = model_families::family_for(&engine_type).load(&LoadContext {
                 model_dir: &model_dir,
                 cache_dir,
@@ -286,11 +287,20 @@ impl TTSManager {
                     Some(engine_error)
                 }
                 Ok(mut loaded) => {
-                    info!("Warming up {} pipeline (espeak-ng + ORT)...", model_name);
-                    let warmup_voice = loaded.default_voice();
-                    let _ = loaded.synthesize("Hello.", &warmup_voice, 0, 1.0);
-                    *engine.lock().unwrap() = Some(loaded);
-                    *loaded_model_id.lock().unwrap() = Some(model_id.clone());
+                    info!("Warming up {} pipeline...", model_name);
+                    loaded.warmup();
+                    // The selection may have changed while this model was loading;
+                    // installing it anyway would keep reading with the old model.
+                    if selected_model_id(&app_handle) == model_id {
+                        *engine.lock().unwrap() = Some(loaded);
+                        *loaded_model_id.lock().unwrap() = Some(model_id.clone());
+                    } else {
+                        info!(
+                            "Discarding {}: model selection changed while it was loading",
+                            model_name
+                        );
+                        discarded = true;
+                    }
                     None
                 }
             };
@@ -307,6 +317,16 @@ impl TTSManager {
                     },
                 );
                 let _ = app_handle.emit("tts-error", error_msg);
+            } else if discarded {
+                let _ = app_handle.emit(
+                    "model-state-changed",
+                    ModelStateEvent {
+                        event_type: "unloaded".to_string(),
+                        model_id: None,
+                        model_name: None,
+                        error: None,
+                    },
+                );
             } else {
                 info!("{} model loaded successfully", model_name);
                 let _ = app_handle.emit(
@@ -435,6 +455,7 @@ impl TTSManager {
         self.last_activity.store(now_ms(), Ordering::Relaxed);
 
         let engine = Arc::clone(&self.engine);
+        let loaded_model_id = Arc::clone(&self.loaded_model_id);
         let is_loading = Arc::clone(&self.is_loading);
         let condvar = Arc::clone(&self.loading_condvar);
         let generation = Arc::clone(&self.generation);
@@ -462,6 +483,29 @@ impl TTSManager {
             if !engine_is_loaded(&engine) {
                 let message = "Kokoro model is not loaded. Install model files and try again.";
                 error!("{}", message);
+                if set_idle_and_cleanup_for_request(
+                    &generation,
+                    &active_request,
+                    request_id,
+                    &lifecycle_state,
+                    &current_sink,
+                    &app_handle,
+                ) {
+                    let _ = app_handle.emit("tts-error", message);
+                }
+                return;
+            }
+
+            // A model switch can race with a load or an in-flight read and leave
+            // the previous engine in the slot. Never read with a model the user
+            // did not select (it may be a remote endpoint).
+            if loaded_model_id.lock().unwrap().as_deref()
+                != Some(selected_model_id(&app_handle).as_str())
+            {
+                *engine.lock().unwrap() = None;
+                *loaded_model_id.lock().unwrap() = None;
+                let message = "The selected model changed while loading. Press the shortcut again.";
+                warn!("{}", message);
                 if set_idle_and_cleanup_for_request(
                     &generation,
                     &active_request,

@@ -152,7 +152,7 @@
       "termPlaceholder": "fazer.ai",
       "replacement": "Ler como",
       "replacementPlaceholder": "fazer ponto ai",
-      "caseSensitive": "Diferenciar maiúsculas",
+      "caseSensitive": "Diferenciar maiúsculas de minúsculas",
       "add": "Adicionar",
       "save": "Salvar",
       "cancel": "Cancelar",

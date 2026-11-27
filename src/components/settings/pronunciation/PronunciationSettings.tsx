@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { CaseSensitive, Pencil, Plus, Trash2, Volume2 } from "lucide-react";
@@ -19,21 +19,46 @@ interface Draft {
 
 const EMPTY_DRAFT: Draft = { term: "", replacement: "", caseSensitive: false };
 
+/**
+ * Canonical form of a term, mirroring `TermKey` in
+ * src-tauri/src/pronunciation.rs: NFC, curly quotes folded to straight ones,
+ * whitespace runs as one space, and per-character case folding.
+ */
+const canonicalTerm = (term: string, caseSensitive: boolean): string => {
+  const canonical = term
+    .trim()
+    .normalize("NFC")
+    .replace(/[\u2018\u2019\u201B\u02BC\u2032]/g, "'")
+    .replace(/[\u201C-\u201F\u2033]/g, '"')
+    .replace(/\u2026/g, "...")
+    .replace(/\s+/g, " ");
+  if (caseSensitive) return canonical;
+  return Array.from(canonical)
+    .map((c) => c.toLowerCase())
+    .join("")
+    .replace(/\u03C2/g, "\u03C3");
+};
+
 /** Mirrors the duplicate check in src-tauri/src/pronunciation.rs. */
 const isDuplicate = (
   rules: PronunciationRule[],
   draft: Draft,
   editingId: string | null,
 ): boolean => {
-  const term = draft.term.trim();
+  const exact = canonicalTerm(draft.term, true);
+  const folded = canonicalTerm(draft.term, false);
   return rules.some((other) => {
     if (other.id === editingId) return false;
-    const otherTerm = other.term.trim();
-    if (otherTerm === term) return true;
+    if (canonicalTerm(other.term, true) === exact) return true;
     const eitherIgnoresCase = !other.case_sensitive || !draft.caseSensitive;
-    return eitherIgnoresCase && otherTerm.toLowerCase() === term.toLowerCase();
+    return eitherIgnoresCase && canonicalTerm(other.term, false) === folded;
   });
 };
+
+const sameDraft = (a: Draft, b: Draft) =>
+  a.term === b.term &&
+  a.replacement === b.replacement &&
+  a.caseSensitive === b.caseSensitive;
 
 interface RuleSwitchProps {
   checked: boolean;
@@ -85,36 +110,61 @@ export const PronunciationSettings: React.FC = () => {
   const duplicate = trimmedTerm !== "" && isDuplicate(rules, draft, editingId);
   const canSave = trimmedTerm !== "" && !duplicate && !saving;
 
+  // Every mutation runs after the previous one has finished, so a save, a
+  // switch and a removal never interleave or act on stale data.
+  const queue = useRef<Promise<unknown>>(Promise.resolve());
+  const enqueue = <T,>(task: () => Promise<T>): Promise<T> => {
+    const run = queue.current.then(task, task);
+    queue.current = run.catch(() => undefined);
+    return run;
+  };
+
+  // Latest form state, for code that resumes after an await.
+  const latest = useRef({ draft, editingId });
+  latest.current = { draft, editingId };
+
   const resetDraft = () => {
     setDraft(EMPTY_DRAFT);
     setEditingId(null);
   };
 
-  const toInput = (enabled: boolean): PronunciationRuleInput => ({
-    term: draft.term,
-    replacement: draft.replacement,
-    case_sensitive: draft.caseSensitive,
-    enabled,
-  });
+  const replaceRule = (rule: PronunciationRule) =>
+    setRules((current) => current.map((r) => (r.id === rule.id ? rule : r)));
 
   const saveDraft = async () => {
     if (!canSave) return;
+    const submitted = { draft, editingId };
+    const input: PronunciationRuleInput = {
+      term: draft.term,
+      replacement: draft.replacement,
+      case_sensitive: draft.caseSensitive,
+    };
     setSaving(true);
     try {
-      const editing = rules.find((rule) => rule.id === editingId);
-      const result = editing
-        ? await commands.updatePronunciationRule(
-            editing.id,
-            toInput(editing.enabled ?? true),
-          )
-        : await commands.addPronunciationRule(toInput(true));
-      if (result.status === "ok") {
-        resetDraft();
-        await loadRules();
-      } else {
-        console.error("Failed to save pronunciation rule:", result.error);
-        toast.error(t("settings.pronunciation.saveError"));
-      }
+      await enqueue(async () => {
+        const result = submitted.editingId
+          ? await commands.updatePronunciationRule(submitted.editingId, input)
+          : await commands.addPronunciationRule(input);
+        if (result.status !== "ok") {
+          console.error("Failed to save pronunciation rule:", result.error);
+          toast.error(t("settings.pronunciation.saveError"));
+          return;
+        }
+        if (submitted.editingId) {
+          replaceRule(result.data);
+        } else {
+          setRules((current) => [...current, result.data]);
+        }
+        // Clear the form only if it still holds what was submitted: the
+        // user may have started another edit while this one was saving.
+        const now = latest.current;
+        if (
+          now.editingId === submitted.editingId &&
+          sameDraft(now.draft, submitted.draft)
+        ) {
+          resetDraft();
+        }
+      });
     } finally {
       setSaving(false);
     }
@@ -129,33 +179,31 @@ export const PronunciationSettings: React.FC = () => {
     });
   };
 
-  const setEnabled = async (rule: PronunciationRule, enabled: boolean) => {
-    const result = await commands.updatePronunciationRule(rule.id, {
-      term: rule.term,
-      replacement: rule.replacement,
-      case_sensitive: rule.case_sensitive ?? false,
-      enabled,
-    });
-    if (result.status === "ok") {
-      setRules((current) =>
-        current.map((r) => (r.id === rule.id ? result.data : r)),
+  const setEnabled = (rule: PronunciationRule, enabled: boolean) =>
+    enqueue(async () => {
+      const result = await commands.setPronunciationRuleEnabled(
+        rule.id,
+        enabled,
       );
-    } else {
-      console.error("Failed to update pronunciation rule:", result.error);
-      toast.error(t("settings.pronunciation.saveError"));
-    }
-  };
+      if (result.status === "ok") {
+        replaceRule(result.data);
+      } else {
+        console.error("Failed to update pronunciation rule:", result.error);
+        toast.error(t("settings.pronunciation.saveError"));
+      }
+    });
 
-  const removeRule = async (rule: PronunciationRule) => {
-    const result = await commands.removePronunciationRule(rule.id);
-    if (result.status === "ok") {
-      if (editingId === rule.id) resetDraft();
-      setRules((current) => current.filter((r) => r.id !== rule.id));
-    } else {
-      console.error("Failed to remove pronunciation rule:", result.error);
-      toast.error(t("settings.pronunciation.removeError"));
-    }
-  };
+  const removeRule = (rule: PronunciationRule) =>
+    enqueue(async () => {
+      const result = await commands.removePronunciationRule(rule.id);
+      if (result.status === "ok") {
+        if (latest.current.editingId === rule.id) resetDraft();
+        setRules((current) => current.filter((r) => r.id !== rule.id));
+      } else {
+        console.error("Failed to remove pronunciation rule:", result.error);
+        toast.error(t("settings.pronunciation.removeError"));
+      }
+    });
 
   /** Read `rule.term` with `rule` applied, on top of the other saved rules. */
   const listen = async (rule: PronunciationRule) => {
@@ -283,6 +331,7 @@ export const PronunciationSettings: React.FC = () => {
             return (
               <div
                 key={rule.id}
+                data-testid="pronunciation-rule"
                 className={`px-4 py-2 flex items-center gap-3 ${
                   editingId === rule.id ? "bg-logo-primary/10" : ""
                 }`}

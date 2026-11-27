@@ -232,7 +232,7 @@ impl ModelManager {
         for model in models.values_mut() {
             if model.engine_type == EngineType::OpenAiCompatible {
                 // Ready exactly while its config exists; never downloaded.
-                model.is_downloaded = model_families::openai_compatible::config_is_usable(
+                model.is_downloaded = model_families::remote_config::config_is_usable(
                     &self.models_dir.join(&model.filename),
                 );
                 model.is_downloading = false;
@@ -1128,8 +1128,7 @@ pub(crate) static REMOTE_CONFIG_LOCK: Mutex<()> = Mutex::new(());
 /// The remote engine shows up as a model once its `config.json` exists.
 fn openai_compatible_model(models_dir: &Path) -> Option<ModelInfo> {
     // A config that does not parse or validate cannot load: not a ready model.
-    if !model_families::openai_compatible::config_is_usable(&models_dir.join(OPENAI_COMPATIBLE_DIR))
-    {
+    if !model_families::remote_config::config_is_usable(&models_dir.join(OPENAI_COMPATIBLE_DIR)) {
         return None;
     }
     Some(openai_compatible_entry())

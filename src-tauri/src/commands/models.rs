@@ -62,14 +62,19 @@ pub async fn delete_model(
 
     // If deleting the active model, clear the setting
     let settings = get_settings(&app_handle);
-    if settings.selected_model == model_id {
+    let was_selected = settings.selected_model == model_id;
+    if was_selected {
         let mut settings = get_settings(&app_handle);
         settings.selected_model = String::new();
         write_settings(&app_handle, settings);
     }
 
-    // Unload TTS model from memory if it's the one being deleted
-    if tts_manager.get_current_model().as_deref() == Some(model_id.as_str()) {
+    // Unload the deleted model. When it was the selection, also cancel the
+    // active read and discard a load of it still in flight.
+    if was_selected {
+        tts_manager.stop();
+        tts_manager.unload_model().map_err(|e| e.to_string())?;
+    } else if tts_manager.get_current_model().as_deref() == Some(model_id.as_str()) {
         tts_manager.unload_model().map_err(|e| e.to_string())?;
     }
 
@@ -101,15 +106,15 @@ pub async fn set_active_model(
     write_settings(&app_handle, settings);
 
     // Swap engines if another model is (or was being) used, then preload in
-    // the background. The active read is cancelled so its remaining chunks
-    // never continue on the newly selected engine, and the unload happens even
-    // when the engine is checked out by a synthesis (is_model_loaded is false
-    // then), so the in-flight engine is dropped instead of put back.
+    // the background. `switch_model` cancels the active read and bumps the
+    // engine slot generation, so a checked-out engine is dropped instead of
+    // put back, a load of the old model cannot publish, and no chunk starts
+    // on the old engine after this returns.
     if needs_engine_swap(tts_manager.loaded_model_id().as_deref(), &model_id) {
-        tts_manager.stop();
-        tts_manager.unload_model().map_err(|e| e.to_string())?;
+        tts_manager.switch_model().map_err(|e| e.to_string())?;
+    } else {
+        tts_manager.initiate_model_load();
     }
-    tts_manager.initiate_model_load();
 
     Ok(())
 }

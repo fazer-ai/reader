@@ -8,13 +8,14 @@ use serde::Serialize;
 use std::num::NonZero;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
-use std::sync::{mpsc, Arc, Condvar, Mutex, TryLockError};
+use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 use tauri::path::BaseDirectory;
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::audio_feedback;
+use crate::managers::engine_slot::{CheckedOut, Checkout, EngineSlot};
 use crate::managers::history::HistoryManager;
 use crate::managers::model::{EngineType, ModelManager};
 use crate::settings::{get_settings, ModelUnloadTimeout};
@@ -51,12 +52,11 @@ struct ActiveSink {
 }
 
 pub struct TTSManager {
-    engine: Arc<Mutex<Option<TtsEngine>>>,
-    loaded_model_id: Arc<Mutex<Option<String>>>,
+    /// Engine, model id and slot generation under one lock (see `engine_slot`).
+    slot: Arc<EngineSlot<TtsEngine>>,
     app_handle: AppHandle,
     model_manager: Arc<ModelManager>,
-    is_loading: Arc<Mutex<bool>>,
-    loading_condvar: Arc<Condvar>,
+    /// Request counter: bumped by every new read and every stop.
     generation: Arc<AtomicU64>,
     active_request: Arc<AtomicU64>,
     lifecycle_state: Arc<AtomicU8>,
@@ -79,9 +79,7 @@ impl TTSManager {
         model_manager: Arc<ModelManager>,
         espeak_paths: (Option<PathBuf>, Option<PathBuf>),
     ) -> Result<Self> {
-        let engine = Arc::new(Mutex::new(None));
-        let is_loading = Arc::new(Mutex::new(false));
-        let loading_condvar = Arc::new(Condvar::new());
+        let slot: Arc<EngineSlot<TtsEngine>> = Arc::new(EngineSlot::new());
         let generation = Arc::new(AtomicU64::new(0));
         let active_request = Arc::new(AtomicU64::new(0));
         let lifecycle_state = Arc::new(AtomicU8::new(TtsLifecycleState::Idle as u8));
@@ -91,9 +89,10 @@ impl TTSManager {
 
         // Spawn idle watcher thread
         {
-            let engine_clone = Arc::clone(&engine);
+            let slot_clone = Arc::clone(&slot);
             let app_handle_clone = app_handle.clone();
             let last_activity_clone = Arc::clone(&last_activity);
+            let active_request_clone = Arc::clone(&active_request);
             let shutdown_signal_clone = Arc::clone(&shutdown_signal);
 
             thread::spawn(move || {
@@ -116,11 +115,12 @@ impl TTSManager {
                         let last = last_activity_clone.load(Ordering::Relaxed);
                         let now = now_ms();
 
-                        if now.saturating_sub(last) > limit_seconds * 1000 {
-                            let is_loaded = engine_is_loaded(&engine_clone);
-                            if is_loaded {
-                                debug!("Unloading TTS model due to inactivity");
-                                *engine_clone.lock().unwrap() = None;
+                        if now.saturating_sub(last) > limit_seconds * 1000
+                            && active_request_clone.load(Ordering::SeqCst) == 0
+                        {
+                            // Never mid-synthesis: unload_idle skips a checked-out engine.
+                            if slot_clone.unload_idle() {
+                                debug!("Unloaded TTS model due to inactivity");
                                 let _ = app_handle_clone.emit(
                                     "model-state-changed",
                                     ModelStateEvent {
@@ -140,12 +140,9 @@ impl TTSManager {
         }
 
         Ok(Self {
-            engine,
-            loaded_model_id: Arc::new(Mutex::new(None)),
+            slot,
             app_handle: app_handle.clone(),
             model_manager,
-            is_loading,
-            loading_condvar,
             generation,
             active_request,
             lifecycle_state,
@@ -201,20 +198,19 @@ impl TTSManager {
         true
     }
 
-    /// Kick off model loading in the background. No-op if already loading or loaded.
+    /// Kick off model loading in the background. No-op if the current
+    /// selection is already loading or loaded. A load still running for a
+    /// previous selection does not block this one: its result is discarded.
     pub fn initiate_model_load(&self) {
-        let mut is_loading = self.is_loading.lock().unwrap();
-        if *is_loading || engine_is_loaded(&self.engine) {
+        let Some(load_generation) = self.slot.begin_load() else {
             return;
-        }
-        *is_loading = true;
+        };
 
-        let engine = Arc::clone(&self.engine);
-        let is_loading_arc = Arc::clone(&self.is_loading);
-        let condvar = Arc::clone(&self.loading_condvar);
+        let slot = Arc::clone(&self.slot);
         let app_handle = self.app_handle.clone();
         let model_manager = Arc::clone(&self.model_manager);
-        let loaded_model_id = Arc::clone(&self.loaded_model_id);
+        // Read after begin_load: a switch writes the setting before it bumps
+        // the generation, so this id is never older than `load_generation`.
         let model_id = selected_model_id(&self.app_handle);
         let espeak_ng_path = self.espeak_ng_path.clone();
         let espeak_ng_data_path = self.espeak_ng_data_path.clone();
@@ -240,9 +236,10 @@ impl TTSManager {
                 Ok(dir) => dir,
                 Err(e) => {
                     error!("{}", e);
-                    let _ = app_handle.emit("tts-error", e.clone());
-                    *is_loading_arc.lock().unwrap() = false;
-                    condvar.notify_all();
+                    if slot.generation() == load_generation {
+                        let _ = app_handle.emit("tts-error", e.clone());
+                    }
+                    slot.end_load(load_generation);
                     return;
                 }
             };
@@ -282,30 +279,35 @@ impl TTSManager {
                         e
                     );
                     error!("{}", engine_error);
-                    *engine.lock().unwrap() = None;
-                    *loaded_model_id.lock().unwrap() = None;
                     Some(engine_error)
                 }
                 Ok(mut loaded) => {
                     info!("Warming up {} pipeline...", model_name);
                     loaded.warmup();
-                    // The selection may have changed while this model was loading;
-                    // installing it anyway would keep reading with the old model.
-                    if selected_model_id(&app_handle) == model_id {
-                        *engine.lock().unwrap() = Some(loaded);
-                        *loaded_model_id.lock().unwrap() = Some(model_id.clone());
-                    } else {
+                    let voices = loaded.list_voices();
+                    // Rejected when the selection changed (or the model was
+                    // unloaded) while this one was loading.
+                    if let Err(stale) =
+                        slot.publish(load_generation, model_id.clone(), voices, loaded)
+                    {
                         info!(
                             "Discarding {}: model selection changed while it was loading",
                             model_name
                         );
+                        drop(stale);
                         discarded = true;
                     }
                     None
                 }
             };
+            let still_current = slot.generation() == load_generation;
 
-            if let Some(error_msg) = load_error {
+            if !still_current {
+                // A newer selection owns the UI state; stay quiet.
+                if let Some(error_msg) = &load_error {
+                    warn!("Ignoring failure of a superseded load: {}", error_msg);
+                }
+            } else if let Some(error_msg) = load_error {
                 hide_speaking_overlay(&app_handle);
                 let _ = app_handle.emit(
                     "model-state-changed",
@@ -339,9 +341,18 @@ impl TTSManager {
                     },
                 );
             }
-            *is_loading_arc.lock().unwrap() = false;
-            condvar.notify_all();
+            slot.end_load(load_generation);
         });
+    }
+
+    /// Model switch: cancels the active read, drops the loaded engine (even
+    /// mid-synthesis) and any load in flight, then loads the new selection.
+    /// Once this returns, no chunk starts on the previous engine.
+    pub fn switch_model(&self) -> Result<()> {
+        self.stop();
+        self.unload_model()?;
+        self.initiate_model_load();
+        Ok(())
     }
 
     /// Stop any in-progress TTS playback or processing.
@@ -355,11 +366,11 @@ impl TTSManager {
     }
 
     pub fn is_model_loaded(&self) -> bool {
-        engine_is_loaded(&self.engine)
+        self.slot.loaded().is_some()
     }
 
     pub fn is_model_loading(&self) -> bool {
-        *self.is_loading.lock().unwrap_or_else(|p| p.into_inner())
+        self.slot.is_loading()
     }
 
     /// Returns all available Kokoro voices in sorted order.
@@ -370,13 +381,13 @@ impl TTSManager {
             self.wait_for_pending_model_load()?;
         }
 
-        if !engine_is_loaded(&self.engine) {
+        if !self.is_model_loaded() {
             return Err(anyhow!(
                 "Kokoro model is not loaded. Install model files and try again."
             ));
         }
 
-        let voices = collect_available_voices(&self.engine);
+        let voices = collect_available_voices(&self.slot);
 
         if voices.is_empty() {
             return Err(anyhow!("No Kokoro voices were found in the loaded model."));
@@ -385,29 +396,22 @@ impl TTSManager {
         Ok(voices)
     }
 
-    /// Id of the model whose engine was last installed, even while that engine
-    /// is checked out by a synthesis (unlike `get_current_model`).
+    /// Id of the loaded model, including while its engine is checked out by
+    /// a synthesis.
     pub fn loaded_model_id(&self) -> Option<String> {
-        self.loaded_model_id
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .clone()
+        self.slot.loaded().map(|(_, model_id)| model_id)
     }
 
     /// Returns the loaded model's id, `None` when nothing is loaded.
     pub fn get_current_model(&self) -> Option<String> {
-        if self.is_model_loaded() {
-            self.loaded_model_id.lock().unwrap().clone()
-        } else {
-            None
-        }
+        self.loaded_model_id()
     }
 
-    /// Unload the Kokoro engine from memory and emit a model-state-changed event.
+    /// Unload the engine from memory and emit a model-state-changed event.
+    /// Also invalidates any load in flight and any checked-out engine.
     pub fn unload_model(&self) -> Result<()> {
         debug!("Unloading TTS model");
-        *self.engine.lock().unwrap() = None;
-        *self.loaded_model_id.lock().unwrap() = None;
+        self.slot.invalidate();
         let _ = self.app_handle.emit(
             "model-state-changed",
             ModelStateEvent {
@@ -463,10 +467,7 @@ impl TTSManager {
         // Record activity timestamp for idle watcher
         self.last_activity.store(now_ms(), Ordering::Relaxed);
 
-        let engine = Arc::clone(&self.engine);
-        let loaded_model_id = Arc::clone(&self.loaded_model_id);
-        let is_loading = Arc::clone(&self.is_loading);
-        let condvar = Arc::clone(&self.loading_condvar);
+        let slot = Arc::clone(&self.slot);
         let generation = Arc::clone(&self.generation);
         let active_request = Arc::clone(&self.active_request);
         let lifecycle_state = Arc::clone(&self.lifecycle_state);
@@ -476,12 +477,9 @@ impl TTSManager {
         thread::spawn(move || {
             let started_at = Instant::now();
 
-            {
-                let mut loading = is_loading.lock().unwrap();
-                while *loading {
-                    loading = condvar.wait(loading).unwrap();
-                }
-            }
+            // A switch while waiting invalidates the load we waited on and
+            // starts the new one; keep waiting for that one.
+            slot.wait_while_loading(None);
 
             if generation.load(Ordering::SeqCst) != request_id
                 || active_request.load(Ordering::SeqCst) != request_id
@@ -489,7 +487,10 @@ impl TTSManager {
                 return;
             }
 
-            if !engine_is_loaded(&engine) {
+            // The whole read is bound to the slot generation it starts on: a
+            // model switch or unload invalidates it, and no chunk can then
+            // check out the next model's engine.
+            let Some((read_generation, read_model_id)) = slot.loaded() else {
                 let message = "Kokoro model is not loaded. Install model files and try again.";
                 error!("{}", message);
                 if set_idle_and_cleanup_for_request(
@@ -503,16 +504,14 @@ impl TTSManager {
                     let _ = app_handle.emit("tts-error", message);
                 }
                 return;
-            }
+            };
 
-            // A model switch can race with a load or an in-flight read and leave
-            // the previous engine in the slot. Never read with a model the user
-            // did not select (it may be a remote endpoint).
-            if loaded_model_id.lock().unwrap().as_deref()
-                != Some(selected_model_id(&app_handle).as_str())
-            {
-                *engine.lock().unwrap() = None;
-                *loaded_model_id.lock().unwrap() = None;
+            // Defensive: switches go through `switch_model`, which invalidates
+            // the slot, so the loaded engine always matches the selection.
+            // Never read with a model the user did not select (it may be a
+            // remote endpoint); drop it so the next read loads the right one.
+            if read_model_id != selected_model_id(&app_handle) {
+                slot.invalidate();
                 let message = "The selected model changed while loading. Press the shortcut again.";
                 warn!("{}", message);
                 if set_idle_and_cleanup_for_request(
@@ -595,7 +594,7 @@ impl TTSManager {
                 });
             }
 
-            if !engine_is_loaded(&engine) {
+            if !slot.is_current(read_generation) {
                 let message = "Kokoro model is not loaded. Install model files and try again.";
                 error!("{}", message);
                 if set_idle_and_cleanup_for_request(
@@ -621,7 +620,7 @@ impl TTSManager {
                 Some(tts_settings.selected_language.clone())
             };
             let selected_voice_override = tts_settings.selected_kokoro_voice.as_deref();
-            let available_voices = collect_available_voices(&engine);
+            let available_voices = collect_available_voices(&slot);
             let selected_voice = select_kokoro_voice_for_text(
                 resolved_language.as_deref(),
                 selected_voice_override,
@@ -654,53 +653,75 @@ impl TTSManager {
 
                 let synth_start = Instant::now();
 
-                // Take the engine out of its slot so the mutex is released
+                // Take the engine out of its slot so the lock is released
                 // during the (potentially long) synthesize() call. This lets
                 // new requests acquire the engine immediately after cancel.
-                let mut kokoro_engine = match take_engine_for_active_request(
-                    &engine,
+                let mut checked_out = match take_engine_for_active_request(
+                    &slot,
+                    read_generation,
                     &generation,
                     &active_request,
                     request_id,
                 ) {
-                    Some(e) => e,
-                    None => {
+                    EngineTake::Ready(c) => c,
+                    EngineTake::Cancelled => {
                         clear_active_request_if_owned(&active_request, request_id);
                         clear_sink_if_owned_by_request(&current_sink, request_id);
                         return;
                     }
+                    EngineTake::Stale => {
+                        fail_read_on_stale_engine(
+                            &shared_sink,
+                            &generation,
+                            &active_request,
+                            request_id,
+                            &lifecycle_state,
+                            &current_sink,
+                            &app_handle,
+                        );
+                        return;
+                    }
                 };
 
-                let checkout_model_id = loaded_model_id
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .clone();
-
                 if !request_is_active(&generation, &active_request, request_id) {
-                    return_engine_if_current(
-                        &engine,
-                        &loaded_model_id,
-                        &checkout_model_id,
-                        kokoro_engine,
-                    );
+                    slot.give_back(checked_out);
+                    shared_sink.stop();
                     clear_active_request_if_owned(&active_request, request_id);
                     clear_sink_if_owned_by_request(&current_sink, request_id);
                     return;
                 }
+                // Last check before the engine sees the text, under the lock
+                // a model switch takes: after `switch_model` returns, no chunk
+                // starts on the previous engine.
+                if !slot.is_current(checked_out.generation) {
+                    slot.give_back(checked_out);
+                    fail_read_on_stale_engine(
+                        &shared_sink,
+                        &generation,
+                        &active_request,
+                        request_id,
+                        &lifecycle_state,
+                        &current_sink,
+                        &app_handle,
+                    );
+                    return;
+                }
 
-                // Synthesize WITHOUT holding the mutex lock.
-                let synth_result = kokoro_engine
+                // Synthesize WITHOUT holding the slot lock.
+                let synth_result = checked_out
+                    .engine
                     .synthesize(chunk, &selected_voice, shared_style_index, tts_speed)
                     .map_err(|e| format!("TTS synthesis failed: {}", e));
 
-                // Put engine back (brief lock, just a swap), unless the model
-                // was switched while this chunk was being synthesized.
-                return_engine_if_current(
-                    &engine,
-                    &loaded_model_id,
-                    &checkout_model_id,
-                    kokoro_engine,
-                );
+                // Put the engine back, unless the model was switched or
+                // unloaded while this chunk was being synthesized.
+                let chunk_model_id = checked_out.model_id.clone();
+                if !slot.give_back(checked_out) {
+                    info!(
+                        "Dropped the {} engine: the model was switched or unloaded mid-synthesis",
+                        chunk_model_id
+                    );
+                }
 
                 let synth_elapsed_secs = synth_start.elapsed().as_secs_f32();
 
@@ -927,31 +948,13 @@ impl TTSManager {
     }
 
     fn wait_for_pending_model_load(&self) -> Result<()> {
-        let deadline = Instant::now() + Duration::from_secs(30);
-        let mut loading = self.is_loading.lock().unwrap_or_else(|p| p.into_inner());
-        while *loading {
-            let now = Instant::now();
-            if now >= deadline {
-                return Err(anyhow!(
-                    "Timed out while waiting for Kokoro model loading to finish."
-                ));
-            }
-
-            let remaining = deadline.saturating_duration_since(now);
-            let (next_loading, wait_result) = self
-                .loading_condvar
-                .wait_timeout(loading, remaining)
-                .unwrap_or_else(|p| p.into_inner());
-            loading = next_loading;
-
-            if wait_result.timed_out() && *loading {
-                return Err(anyhow!(
-                    "Timed out while waiting for Kokoro model loading to finish."
-                ));
-            }
+        if self.slot.wait_while_loading(Some(Duration::from_secs(30))) {
+            Ok(())
+        } else {
+            Err(anyhow!(
+                "Timed out while waiting for Kokoro model loading to finish."
+            ))
         }
-
-        Ok(())
     }
 }
 
@@ -1076,19 +1079,9 @@ fn infer_kokoro_thread_count_for_cpu_count(cpu_count: usize) -> usize {
 
 pub type TtsEngine = Box<dyn SpeechEngine>;
 
-fn engine_is_loaded(engine: &Arc<Mutex<Option<TtsEngine>>>) -> bool {
-    engine.lock().map(|guard| guard.is_some()).unwrap_or(false)
-}
-
-fn collect_available_voices(engine: &Arc<Mutex<Option<TtsEngine>>>) -> Vec<String> {
-    let mut voices = Vec::new();
-
-    let guard = engine.lock().unwrap_or_else(|p| p.into_inner());
-    if let Some(engine) = guard.as_ref() {
-        voices.extend(engine.list_voices());
-    }
-    drop(guard);
-
+fn collect_available_voices(slot: &EngineSlot<TtsEngine>) -> Vec<String> {
+    // Voices are captured at load time, so this works mid-synthesis too.
+    let mut voices = slot.voices();
     voices.sort_unstable();
     voices.dedup();
     voices.retain(|voice| !voice.trim().is_empty());
@@ -1104,53 +1097,57 @@ fn request_is_active(
         && active_request.load(Ordering::SeqCst) == request_id
 }
 
-/// Take the engine out of its slot so synthesis can proceed without holding the mutex.
-/// Returns `None` if the request was cancelled while waiting.
-/// The caller is responsible for putting the engine back after synthesis.
-fn take_engine_for_active_request(
-    engine_slot: &Arc<Mutex<Option<TtsEngine>>>,
+enum EngineTake<E> {
+    Ready(CheckedOut<E>),
+    /// The request was cancelled while waiting.
+    Cancelled,
+    /// The read's generation is gone: the model was switched or unloaded.
+    Stale,
+}
+
+/// Check the engine out of its slot for the read's generation, waiting while
+/// another synthesis (e.g. a just-cancelled read) still holds it. The caller
+/// gives it back with `EngineSlot::give_back` after synthesis.
+fn take_engine_for_active_request<E>(
+    slot: &EngineSlot<E>,
+    read_generation: u64,
     generation: &Arc<AtomicU64>,
     active_request: &Arc<AtomicU64>,
     request_id: u64,
-) -> Option<TtsEngine> {
+) -> EngineTake<E> {
     loop {
         if !request_is_active(generation, active_request, request_id) {
-            return None;
+            return EngineTake::Cancelled;
         }
-
-        match engine_slot.try_lock() {
-            Ok(mut guard) => {
-                if let Some(engine) = guard.take() {
-                    return Some(engine);
-                }
-                // Engine was taken by another worker; wait for it to be put back.
-                drop(guard);
-                thread::sleep(ENGINE_LOCK_POLL_INTERVAL);
-            }
-            Err(TryLockError::WouldBlock) => thread::sleep(ENGINE_LOCK_POLL_INTERVAL),
-            Err(TryLockError::Poisoned(poisoned)) => return poisoned.into_inner().take(),
+        match slot.checkout(read_generation) {
+            Checkout::Ready(checked_out) => return EngineTake::Ready(checked_out),
+            Checkout::Busy => thread::sleep(ENGINE_LOCK_POLL_INTERVAL),
+            Checkout::Stale => return EngineTake::Stale,
         }
     }
 }
 
-/// Put the engine back into its slot after synthesis.
-/// Put an engine back after synthesis only if the model it was checked out
-/// for is still the loaded one. A model switch during the call (unload, then a
-/// new load) must not be undone by the old engine coming back.
-fn return_engine_if_current(
-    engine_slot: &Arc<Mutex<Option<TtsEngine>>>,
-    loaded_model_id: &Arc<Mutex<Option<String>>>,
-    checkout_model_id: &Option<String>,
-    engine: TtsEngine,
+fn fail_read_on_stale_engine(
+    sink: &Player,
+    generation: &Arc<AtomicU64>,
+    active_request: &Arc<AtomicU64>,
+    request_id: u64,
+    lifecycle_state: &Arc<AtomicU8>,
+    current_sink: &Arc<Mutex<Option<ActiveSink>>>,
+    app_handle: &AppHandle,
 ) {
-    let loaded = loaded_model_id.lock().unwrap_or_else(|p| p.into_inner());
-    if loaded.as_ref() != checkout_model_id.as_ref() || checkout_model_id.is_none() {
-        info!("Dropping stale TTS engine returned after a model switch");
-        return;
-    }
-    let mut slot = engine_slot.lock().unwrap_or_else(|p| p.into_inner());
-    if slot.is_none() {
-        *slot = Some(engine);
+    sink.stop();
+    let message = "The speech model was unloaded or switched. Press the shortcut again.";
+    warn!("{}", message);
+    if set_idle_and_cleanup_for_request(
+        generation,
+        active_request,
+        request_id,
+        lifecycle_state,
+        current_sink,
+        app_handle,
+    ) {
+        let _ = app_handle.emit("tts-error", message);
     }
 }
 
@@ -1783,11 +1780,12 @@ mod tests {
         chunk_target_chars, estimate_kokoro_style_index, find_split_index,
         infer_kokoro_thread_count_for_cpu_count, normalize_kokoro_language_code, request_is_active,
         select_kokoro_voice_for_text, select_voice_for_language, split_into_sentences,
-        split_text_for_playback, take_engine_for_active_request, CHUNK_TARGET_CHARS,
+        split_text_for_playback, take_engine_for_active_request, EngineTake, CHUNK_TARGET_CHARS,
         FIRST_CHUNK_TARGET_CHARS, SENTENCE_JOIN_SOFT_LIMIT_CHARS,
     };
+    use crate::managers::engine_slot::{Checkout, EngineSlot};
     use std::sync::atomic::{AtomicU64, Ordering};
-    use std::sync::{Arc, Mutex};
+    use std::sync::Arc;
     use std::thread;
     use std::time::Duration;
 
@@ -2105,25 +2103,53 @@ Finally, the third paragraph closes the test. If you can hear this sentence, pla
         assert!(!request_is_active(&generation, &active_request, 11));
     }
 
+    fn loaded_slot() -> (Arc<EngineSlot<&'static str>>, u64) {
+        let slot = Arc::new(EngineSlot::new());
+        let slot_generation = slot.begin_load().unwrap();
+        slot.publish(slot_generation, "kokoro".into(), vec![], "engine")
+            .unwrap();
+        slot.end_load(slot_generation);
+        (slot, slot_generation)
+    }
+
+    #[test]
+    fn engine_take_reports_a_switched_model_as_stale() {
+        let (slot, read_generation) = loaded_slot();
+        let generation = Arc::new(AtomicU64::new(5));
+        let active_request = Arc::new(AtomicU64::new(5));
+        slot.invalidate();
+        assert!(matches!(
+            take_engine_for_active_request(&slot, read_generation, &generation, &active_request, 5),
+            EngineTake::Stale
+        ));
+    }
+
     #[test]
     fn engine_take_aborts_when_request_is_cancelled() {
-        let engine_slot = Arc::new(Mutex::new(None::<super::TtsEngine>));
+        let (slot, read_generation) = loaded_slot();
         let generation = Arc::new(AtomicU64::new(5));
         let active_request = Arc::new(AtomicU64::new(5));
 
-        // Slot is None, so take_engine will keep polling.
+        // Another synthesis holds the engine, so take_engine keeps polling.
         // Cancel the request so it gives up.
-        let engine_slot_for_worker = Arc::clone(&engine_slot);
+        let held = match slot.checkout(read_generation) {
+            Checkout::Ready(c) => c,
+            _ => panic!("engine should be available"),
+        };
+        let slot_for_worker = Arc::clone(&slot);
         let generation_for_worker = Arc::clone(&generation);
         let active_request_for_worker = Arc::clone(&active_request);
         let worker = thread::spawn(move || {
-            take_engine_for_active_request(
-                &engine_slot_for_worker,
-                &generation_for_worker,
-                &active_request_for_worker,
-                5,
+            matches!(
+                take_engine_for_active_request(
+                    &slot_for_worker,
+                    read_generation,
+                    &generation_for_worker,
+                    &active_request_for_worker,
+                    5,
+                ),
+                EngineTake::Cancelled
             )
-            .is_none()
         });
 
         thread::sleep(Duration::from_millis(10));
@@ -2134,5 +2160,6 @@ Finally, the third paragraph closes the test. If you can hear this sentence, pla
             worker.join().expect("worker thread should join"),
             "take_engine should abort when request is cancelled"
         );
+        assert!(slot.give_back(held));
     }
 }

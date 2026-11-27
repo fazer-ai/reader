@@ -25,10 +25,16 @@
       "accuracy": "точність",
       "speed": "швидкість"
     },
-    "models": {},
+    "models": {
+      "openai-compatible": {
+        "name": "Remote server",
+        "description": "Voice from an OpenAI-compatible server"
+      }
+    },
     "errors": {
       "loadModels": "Не вдалося завантажити доступні моделі",
-      "downloadModel": "Не вдалося завантажити модель: {{error}}"
+      "downloadModel": "Не вдалося завантажити модель: {{error}}",
+      "selectModel": "Couldn't select the model. Try again."
     },
     "permissions": {
       "title": "Потрібні дозволи",
@@ -45,7 +51,8 @@
         "checkFailed": "Не вдалося перевірити дозволи. Будь ласка, спробуйте ще раз.",
         "requestFailed": "Не вдалося запросити дозвіл. Будь ласка, спробуйте ще раз."
       }
-    }
+    },
+    "readyModels": "Ready to use"
   },
   "modelSelector": {
     "custom": "Користувацька",
@@ -72,6 +79,11 @@
       "singleLanguage": "Підтримує лише цю мову",
       "multiLanguage": "Багатомовна",
       "languageOnly": "Лише {{language}}"
+    },
+    "errors": {
+      "checkStatus": "Failed to check model status",
+      "load": "Failed to load model",
+      "switch": "Failed to switch model"
     }
   },
   "settings": {
@@ -123,6 +135,10 @@
         "searchPlaceholder": "Пошук мов...",
         "noResults": "Мов не знайдено",
         "auto": "Авто"
+      },
+      "showCloseButton": {
+        "label": "Show Close Button",
+        "description": "Shows a red close button on the processing and playing screens"
       }
     },
     "models": {
@@ -142,7 +158,54 @@
         "allLanguages": "Усі мови"
       },
       "noModelsMatch": "Жодна модель не відповідає цьому фільтру.",
-      "searchPlaceholder": "Пошук моделей"
+      "searchPlaceholder": "Пошук моделей",
+      "remoteEngine": {
+        "section": "Remote server",
+        "title": "OpenAI-compatible server",
+        "description": "Use a speech server that implements /v1/audio/speech, on this computer or online.",
+        "configured": "Configured",
+        "notConfigured": "Not configured",
+        "privacyNote": "The text you read aloud is sent to this server.",
+        "baseUrl": "Base URL",
+        "baseUrlHint": "Address up to /v1, for example http://127.0.0.1:8765/v1",
+        "model": "Model",
+        "voice": "Voice",
+        "instructions": "Instructions",
+        "instructionsHint": "Optional. Accent, tone or style, for models that accept instructions.",
+        "apiKey": "API key",
+        "apiKeyHint": "Optional. Stored only on this computer and never shown again.",
+        "apiKeyPlaceholder": "Paste the key",
+        "apiKeyNewPlaceholder": "Paste the new key",
+        "apiKeySaved": "A key is saved.",
+        "apiKeyChange": "Change",
+        "apiKeyRemove": "Remove",
+        "apiKeyKeep": "Keep saved key",
+        "apiKeyWillBeRemoved": "The key will be removed when you save.",
+        "apiKeyUndo": "Undo",
+        "extraJson": "Extra fields (JSON)",
+        "extraJsonHint": "Optional. JSON object added to every request, for options specific to the server.",
+        "timeout": "Timeout (seconds)",
+        "test": "Test",
+        "testing": "Testing...",
+        "testPhrase": "Hello! This is a test of the remote voice.",
+        "testSuccess": "It works: {{audio}} s of audio in {{elapsed}} s.",
+        "testFailed": "Test failed: {{error}}",
+        "saved": "Saved. The server is now in your models.",
+        "saveFailed": "Couldn't save: {{error}}",
+        "remove": "Remove server",
+        "removeTitle": "Remove remote server",
+        "removeConfirm": "Remove the remote server settings, including the saved key?",
+        "removed": "Remote server removed.",
+        "removeFailed": "Couldn't remove: {{error}}",
+        "loadFailed": "Couldn't read the saved settings: {{error}}",
+        "errors": {
+          "required": "Fill in the base URL, model and voice.",
+          "invalidUrl": "The base URL must start with http:// or https://.",
+          "insecureKey": "Over http, the key can only go to this computer. Use https.",
+          "invalidJson": "Extra fields must be a valid JSON object.",
+          "invalidTimeout": "Timeout must be a whole number from 1 to 600."
+        }
+      }
     },
     "sound": {
       "title": "Звук",
@@ -239,7 +302,8 @@
       },
       "soundTheme": {
         "label": "Звукова тема",
-        "description": "Оберіть звукову тему для сповіщень про початок і зупинку запису"
+        "description": "Оберіть звукову тему для сповіщень про початок і зупинку запису",
+        "preview": "Preview sound theme (plays start then stop)"
       },
       "historyLimit": {
         "title": "Ліміт історії",
@@ -331,7 +395,9 @@
     "off": "Вимк.",
     "yes": "Так",
     "no": "Ні",
-    "noOptionsFound": "Опцій не знайдено"
+    "noOptionsFound": "Опцій не знайдено",
+    "moreInfo": "More information",
+    "selectOption": "Select an option..."
   },
   "accessibility": {
     "permissionsRequired": "Потрібні права доступу",
@@ -340,7 +406,11 @@
     "dismiss": "Закрити"
   },
   "errors": {
-    "loadDirectory": "Помилка завантаження папки: {{error}}"
+    "loadDirectory": "Помилка завантаження папки: {{error}}",
+    "ttsFailed": "Text-to-speech failed.",
+    "noSelection": "Select text first, then press the shortcut.",
+    "loadAppDirectory": "Failed to load app directory",
+    "loadLogDirectory": "Failed to load log directory"
   },
   "appLanguage": {
     "title": "Мова інтерфейсу",
@@ -349,6 +419,7 @@
   "overlay": {
     "speaking": "Speaking...",
     "processing": "Постобробка...",
-    "reading": "Reading:"
+    "reading": "Reading:",
+    "close": "Close"
   }
 }

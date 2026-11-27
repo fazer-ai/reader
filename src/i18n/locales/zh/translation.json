@@ -25,10 +25,16 @@
       "accuracy": "准确度",
       "speed": "速度"
     },
-    "models": {},
+    "models": {
+      "openai-compatible": {
+        "name": "Remote server",
+        "description": "Voice from an OpenAI-compatible server"
+      }
+    },
     "errors": {
       "loadModels": "无法加载可用模型",
-      "downloadModel": "模型下载失败: {{error}}"
+      "downloadModel": "模型下载失败: {{error}}",
+      "selectModel": "Couldn't select the model. Try again."
     },
     "permissions": {
       "title": "需要权限",
@@ -45,7 +51,8 @@
         "checkFailed": "检查权限失败。请重试。",
         "requestFailed": "请求权限失败。请重试。"
       }
-    }
+    },
+    "readyModels": "Ready to use"
   },
   "modelSelector": {
     "custom": "自定义",
@@ -72,6 +79,11 @@
       "singleLanguage": "仅支持此语言",
       "multiLanguage": "多语言",
       "languageOnly": "仅 {{language}}"
+    },
+    "errors": {
+      "checkStatus": "Failed to check model status",
+      "load": "Failed to load model",
+      "switch": "Failed to switch model"
     }
   },
   "settings": {
@@ -123,6 +135,10 @@
         "searchPlaceholder": "搜索语言...",
         "noResults": "未找到语言",
         "auto": "自动"
+      },
+      "showCloseButton": {
+        "label": "Show Close Button",
+        "description": "Shows a red close button on the processing and playing screens"
       }
     },
     "models": {
@@ -142,7 +158,54 @@
         "allLanguages": "所有语言"
       },
       "noModelsMatch": "没有符合此筛选条件的模型。",
-      "searchPlaceholder": "搜索模型"
+      "searchPlaceholder": "搜索模型",
+      "remoteEngine": {
+        "section": "Remote server",
+        "title": "OpenAI-compatible server",
+        "description": "Use a speech server that implements /v1/audio/speech, on this computer or online.",
+        "configured": "Configured",
+        "notConfigured": "Not configured",
+        "privacyNote": "The text you read aloud is sent to this server.",
+        "baseUrl": "Base URL",
+        "baseUrlHint": "Address up to /v1, for example http://127.0.0.1:8765/v1",
+        "model": "Model",
+        "voice": "Voice",
+        "instructions": "Instructions",
+        "instructionsHint": "Optional. Accent, tone or style, for models that accept instructions.",
+        "apiKey": "API key",
+        "apiKeyHint": "Optional. Stored only on this computer and never shown again.",
+        "apiKeyPlaceholder": "Paste the key",
+        "apiKeyNewPlaceholder": "Paste the new key",
+        "apiKeySaved": "A key is saved.",
+        "apiKeyChange": "Change",
+        "apiKeyRemove": "Remove",
+        "apiKeyKeep": "Keep saved key",
+        "apiKeyWillBeRemoved": "The key will be removed when you save.",
+        "apiKeyUndo": "Undo",
+        "extraJson": "Extra fields (JSON)",
+        "extraJsonHint": "Optional. JSON object added to every request, for options specific to the server.",
+        "timeout": "Timeout (seconds)",
+        "test": "Test",
+        "testing": "Testing...",
+        "testPhrase": "Hello! This is a test of the remote voice.",
+        "testSuccess": "It works: {{audio}} s of audio in {{elapsed}} s.",
+        "testFailed": "Test failed: {{error}}",
+        "saved": "Saved. The server is now in your models.",
+        "saveFailed": "Couldn't save: {{error}}",
+        "remove": "Remove server",
+        "removeTitle": "Remove remote server",
+        "removeConfirm": "Remove the remote server settings, including the saved key?",
+        "removed": "Remote server removed.",
+        "removeFailed": "Couldn't remove: {{error}}",
+        "loadFailed": "Couldn't read the saved settings: {{error}}",
+        "errors": {
+          "required": "Fill in the base URL, model and voice.",
+          "invalidUrl": "The base URL must start with http:// or https://.",
+          "insecureKey": "Over http, the key can only go to this computer. Use https.",
+          "invalidJson": "Extra fields must be a valid JSON object.",
+          "invalidTimeout": "Timeout must be a whole number from 1 to 600."
+        }
+      }
     },
     "sound": {
       "title": "声音",
@@ -239,7 +302,8 @@
       },
       "soundTheme": {
         "label": "声音主题",
-        "description": "选择录制开始和停止反馈的声音主题"
+        "description": "选择录制开始和停止反馈的声音主题",
+        "preview": "Preview sound theme (plays start then stop)"
       },
       "historyLimit": {
         "title": "历史记录上限",
@@ -331,7 +395,9 @@
     "off": "关",
     "yes": "是",
     "no": "否",
-    "noOptionsFound": "未找到选项"
+    "noOptionsFound": "未找到选项",
+    "moreInfo": "More information",
+    "selectOption": "Select an option..."
   },
   "accessibility": {
     "permissionsRequired": "需要辅助功能权限",
@@ -340,7 +406,11 @@
     "dismiss": "关闭"
   },
   "errors": {
-    "loadDirectory": "加载目录时出错: {{error}}"
+    "loadDirectory": "加载目录时出错: {{error}}",
+    "ttsFailed": "Text-to-speech failed.",
+    "noSelection": "Select text first, then press the shortcut.",
+    "loadAppDirectory": "Failed to load app directory",
+    "loadLogDirectory": "Failed to load log directory"
   },
   "appLanguage": {
     "title": "应用语言",
@@ -349,6 +419,7 @@
   "overlay": {
     "speaking": "Speaking...",
     "processing": "处理中...",
-    "reading": "Reading:"
+    "reading": "Reading:",
+    "close": "Close"
   }
 }

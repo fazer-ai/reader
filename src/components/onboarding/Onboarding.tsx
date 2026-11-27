@@ -6,6 +6,7 @@ import type { ModelCardStatus } from "./ModelCard";
 import ModelCard from "./ModelCard";
 import ParrotTextLogo from "../icons/ParrotTextLogo";
 import { useModelStore } from "../../stores/modelStore";
+import { RemoteEngineSettings } from "../settings/models/RemoteEngineSettings";
 
 interface OnboardingProps {
   onModelSelected: () => void;
@@ -23,6 +24,7 @@ const Onboarding: React.FC<OnboardingProps> = ({ onModelSelected }) => {
     downloadStats,
   } = useModelStore();
   const [selectedModelId, setSelectedModelId] = useState<string | null>(null);
+  const [selecting, setSelecting] = useState(false);
 
   const isDownloading = selectedModelId !== null;
 
@@ -64,6 +66,24 @@ const Onboarding: React.FC<OnboardingProps> = ({ onModelSelected }) => {
     }
   };
 
+  // A model that is already usable (e.g. the remote engine once configured)
+  // is selected directly instead of downloaded.
+  // Not tracked in selectedModelId: the download watcher above would select
+  // it a second time.
+  const handleUseModel = async (modelId: string) => {
+    if (selecting) return;
+    setSelecting(true);
+    const success = await selectModel(modelId);
+    setSelecting(false);
+    if (success) {
+      onModelSelected();
+    } else {
+      toast.error(t("onboarding.errors.selectModel"));
+    }
+  };
+
+  const readyModels = models.filter((m: ModelInfo) => m.is_downloaded);
+
   const getModelStatus = (modelId: string): ModelCardStatus => {
     if (modelId in extractingModels) return "extracting";
     if (modelId in downloadingModels) return "downloading";
@@ -89,6 +109,23 @@ const Onboarding: React.FC<OnboardingProps> = ({ onModelSelected }) => {
 
       <div className="max-w-[600px] w-full mx-auto text-center flex-1 flex flex-col min-h-0">
         <div className="flex flex-col gap-4 pb-6">
+          {readyModels.length > 0 && (
+            <>
+              <h2 className="text-sm font-medium text-text/60 text-start">
+                {t("onboarding.readyModels")}
+              </h2>
+              {readyModels.map((model: ModelInfo) => (
+                <ModelCard
+                  key={model.id}
+                  model={model}
+                  status="available"
+                  disabled={isDownloading || selecting}
+                  onSelect={handleUseModel}
+                  showRecommended={false}
+                />
+              ))}
+            </>
+          )}
           {models
             .filter((m: ModelInfo) => !m.is_downloaded)
             .filter((model: ModelInfo) => model.is_recommended)
@@ -125,6 +162,10 @@ const Onboarding: React.FC<OnboardingProps> = ({ onModelSelected }) => {
                 downloadSpeed={getModelDownloadSpeed(model.id)}
               />
             ))}
+
+          <div className="text-start">
+            <RemoteEngineSettings />
+          </div>
         </div>
       </div>
     </div>

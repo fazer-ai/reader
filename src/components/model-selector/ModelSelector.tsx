@@ -29,7 +29,7 @@ interface ModelSelectorProps {
 }
 
 const ModelSelector: React.FC<ModelSelectorProps> = ({ onError }) => {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const {
     models,
     currentModel,
@@ -62,7 +62,7 @@ const ModelSelector: React.FC<ModelSelectorProps> = ({ onError }) => {
           }
         } catch {
           setModelStatus("error");
-          setModelError("Failed to check model status");
+          setModelError(i18n.t("modelSelector.errors.checkStatus"));
         }
       } else {
         setModelStatus("none");
@@ -89,7 +89,7 @@ const ModelSelector: React.FC<ModelSelectorProps> = ({ onError }) => {
             break;
           case "loading_failed":
             setModelStatus("error");
-            setModelError(error || "Failed to load model");
+            setModelError(error || i18n.t("modelSelector.errors.load"));
             setPendingModelId(null);
             break;
           case "unloaded":
@@ -148,8 +148,8 @@ const ModelSelector: React.FC<ModelSelectorProps> = ({ onError }) => {
     if (!success) {
       setPendingModelId(null);
       setModelStatus("error");
-      setModelError("Failed to switch model");
-      onError?.("Failed to switch model");
+      setModelError(t("modelSelector.errors.switch"));
+      onError?.(t("modelSelector.errors.switch"));
     }
   };
 

@@ -10,6 +10,7 @@ import { Input } from "../../ui/Input";
 import { Textarea } from "../../ui/Textarea";
 import {
   type ApiKeyMode,
+  type Message,
   type RemoteEngineFormState,
   formFromView,
   MAX_TIMEOUT_SECS,
@@ -17,11 +18,13 @@ import {
   validateForm,
 } from "./remoteEngineForm";
 
+// Messages are kept as translation keys and translated at render time, so
+// switching the app language neither loses them nor reloads the form.
 type Status =
   | { kind: "idle" }
   | { kind: "busy"; action: "test" | "save" | "remove" }
-  | { kind: "success"; message: string }
-  | { kind: "error"; message: string };
+  | ({ kind: "success" } & Message)
+  | ({ kind: "error" } & Message);
 
 interface RemoteEngineSettingsProps {
   /** Start with the form open. */
@@ -45,6 +48,8 @@ const Field: React.FC<{
   </div>
 );
 
+const RE = "settings.models.remoteEngine";
+
 export const RemoteEngineSettings: React.FC<RemoteEngineSettingsProps> = ({
   defaultOpen = false,
   onSaved,
@@ -54,6 +59,11 @@ export const RemoteEngineSettings: React.FC<RemoteEngineSettingsProps> = ({
   const loadModels = useModelStore((state) => state.loadModels);
   const loadCurrentModel = useModelStore((state) => state.loadCurrentModel);
   const [open, setOpen] = useState(defaultOpen);
+  // The form stays disabled until the saved config has been read, so a late
+  // read never overwrites what the person typed.
+  const [loaded, setLoaded] = useState(false);
+  // The saved config could not be read: it can still be removed.
+  const [unreadable, setUnreadable] = useState(false);
   const [saved, setSaved] = useState<RemoteConfigView | null>(null);
   const [form, setForm] = useState<RemoteEngineFormState>(formFromView(null));
   const [keyMode, setKeyMode] = useState<ApiKeyMode>("replace");
@@ -62,32 +72,52 @@ export const RemoteEngineSettings: React.FC<RemoteEngineSettingsProps> = ({
 
   const applyView = useCallback((view: RemoteConfigView | null) => {
     setSaved(view);
+    setUnreadable(false);
     setForm(formFromView(view));
     setKeyMode(view?.has_api_key ? "keep" : "replace");
     setNewKey("");
   }, []);
 
+  // Read once on mount; nothing here depends on the language.
   useEffect(() => {
+    let cancelled = false;
     commands
       .getRemoteEngineConfig()
       .then((result) => {
+        if (cancelled) return;
         if (result.status === "ok") {
           applyView(result.data);
         } else {
+          setUnreadable(true);
           setStatus({
             kind: "error",
-            message: t("settings.models.remoteEngine.loadFailed", {
-              error: result.error,
-            }),
+            key: `${RE}.loadFailed`,
+            params: { error: result.error },
           });
         }
       })
-      .catch((err) => console.error("Failed to read remote engine:", err));
-  }, [applyView, t]);
+      .catch((err) => {
+        if (cancelled) return;
+        setUnreadable(true);
+        setStatus({
+          kind: "error",
+          key: `${RE}.loadFailed`,
+          params: { error: String(err) },
+        });
+      })
+      .finally(() => {
+        if (!cancelled) setLoaded(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [applyView]);
 
   const hasStoredKey = saved?.has_api_key ?? false;
-  const busy = status.kind === "busy";
+  const storedKeyOrigin = hasStoredKey ? (saved?.api_key_origin ?? null) : null;
+  const busy = status.kind === "busy" || !loaded;
   const fieldId = (name: string) => `${idPrefix}-${name}`;
+  const input = () => toInput(form, hasStoredKey, keyMode, newKey);
 
   const update =
     (key: keyof RemoteEngineFormState) =>
@@ -98,45 +128,39 @@ export const RemoteEngineSettings: React.FC<RemoteEngineSettingsProps> = ({
     };
 
   const checkForm = (): boolean => {
-    const error = validateForm(form, hasStoredKey, keyMode, newKey);
+    const error = validateForm(form, storedKeyOrigin, keyMode, newKey);
     if (error) {
-      setStatus({ kind: "error", message: t(error) });
+      setStatus({ kind: "error", ...error });
       return false;
     }
     return true;
   };
+
+  const failed = (key: string, error: unknown) =>
+    setStatus({ kind: "error", key, params: { error: String(error) } });
 
   const handleTest = async () => {
     if (!checkForm()) return;
     setStatus({ kind: "busy", action: "test" });
     try {
       const result = await commands.testRemoteEngineConfig(
-        toInput(form, keyMode, newKey),
-        t("settings.models.remoteEngine.testPhrase"),
+        input(),
+        t(`${RE}.testPhrase`),
       );
       if (result.status === "ok") {
         setStatus({
           kind: "success",
-          message: t("settings.models.remoteEngine.testSuccess", {
+          key: `${RE}.testSuccess`,
+          params: {
             audio: result.data.audio_secs.toFixed(1),
             elapsed: (result.data.elapsed_ms / 1000).toFixed(1),
-          }),
+          },
         });
       } else {
-        setStatus({
-          kind: "error",
-          message: t("settings.models.remoteEngine.testFailed", {
-            error: result.error,
-          }),
-        });
+        failed(`${RE}.testFailed`, result.error);
       }
     } catch (err) {
-      setStatus({
-        kind: "error",
-        message: t("settings.models.remoteEngine.testFailed", {
-          error: String(err),
-        }),
-      });
+      failed(`${RE}.testFailed`, err);
     }
   };
 
@@ -144,43 +168,25 @@ export const RemoteEngineSettings: React.FC<RemoteEngineSettingsProps> = ({
     if (!checkForm()) return;
     setStatus({ kind: "busy", action: "save" });
     try {
-      const result = await commands.saveRemoteEngineConfig(
-        toInput(form, keyMode, newKey),
-      );
+      const result = await commands.saveRemoteEngineConfig(input());
       if (result.status === "ok") {
         applyView(result.data);
         await Promise.all([loadModels(), loadCurrentModel()]);
-        setStatus({
-          kind: "success",
-          message: t("settings.models.remoteEngine.saved"),
-        });
+        setStatus({ kind: "success", key: `${RE}.saved` });
         onSaved?.();
       } else {
-        setStatus({
-          kind: "error",
-          message: t("settings.models.remoteEngine.saveFailed", {
-            error: result.error,
-          }),
-        });
+        failed(`${RE}.saveFailed`, result.error);
       }
     } catch (err) {
-      setStatus({
-        kind: "error",
-        message: t("settings.models.remoteEngine.saveFailed", {
-          error: String(err),
-        }),
-      });
+      failed(`${RE}.saveFailed`, err);
     }
   };
 
   const handleRemove = async () => {
-    const confirmed = await ask(
-      t("settings.models.remoteEngine.removeConfirm"),
-      {
-        title: t("settings.models.remoteEngine.removeTitle"),
-        kind: "warning",
-      },
-    );
+    const confirmed = await ask(t(`${RE}.removeConfirm`), {
+      title: t(`${RE}.removeTitle`),
+      kind: "warning",
+    });
     if (!confirmed) return;
     setStatus({ kind: "busy", action: "remove" });
     try {
@@ -188,25 +194,12 @@ export const RemoteEngineSettings: React.FC<RemoteEngineSettingsProps> = ({
       if (result.status === "ok") {
         applyView(null);
         await Promise.all([loadModels(), loadCurrentModel()]);
-        setStatus({
-          kind: "success",
-          message: t("settings.models.remoteEngine.removed"),
-        });
+        setStatus({ kind: "success", key: `${RE}.removed` });
       } else {
-        setStatus({
-          kind: "error",
-          message: t("settings.models.remoteEngine.removeFailed", {
-            error: result.error,
-          }),
-        });
+        failed(`${RE}.removeFailed`, result.error);
       }
     } catch (err) {
-      setStatus({
-        kind: "error",
-        message: t("settings.models.remoteEngine.removeFailed", {
-          error: String(err),
-        }),
-      });
+      failed(`${RE}.removeFailed`, err);
     }
   };
 
@@ -215,7 +208,9 @@ export const RemoteEngineSettings: React.FC<RemoteEngineSettingsProps> = ({
       return (
         <div className="flex items-center gap-2 text-sm">
           <span className="text-text/70">
-            {t("settings.models.remoteEngine.apiKeySaved")}
+            {t("settings.models.remoteEngine.apiKeySaved", {
+              origin: storedKeyOrigin ?? "",
+            })}
           </span>
           <Button
             variant="secondary"
@@ -416,12 +411,12 @@ export const RemoteEngineSettings: React.FC<RemoteEngineSettingsProps> = ({
 
           {status.kind === "success" && (
             <p className="text-sm text-green-500" role="status">
-              {status.message}
+              {t(status.key, status.params)}
             </p>
           )}
           {status.kind === "error" && (
             <p className="text-sm text-red-400 break-words" role="alert">
-              {status.message}
+              {t(status.key, status.params)}
             </p>
           )}
 
@@ -438,7 +433,7 @@ export const RemoteEngineSettings: React.FC<RemoteEngineSettingsProps> = ({
                 ? t("settings.models.remoteEngine.testing")
                 : t("settings.models.remoteEngine.test")}
             </Button>
-            {saved && (
+            {(saved || unreadable) && (
               <Button
                 variant="danger-ghost"
                 onClick={handleRemove}

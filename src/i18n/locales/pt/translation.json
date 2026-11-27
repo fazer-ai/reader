@@ -144,9 +144,9 @@
     "models": {
       "title": "Modelos de voz",
       "description": "Selecione um modelo de voz ou baixe outros modelos.",
-      "yourModels": "Modelos baixados",
+      "yourModels": "Modelos disponíveis para uso",
       "availableModels": "Disponíveis para download",
-      "downloaded": "Baixados",
+      "downloaded": "Prontos para usar",
       "available": "Disponíveis para download",
       "deleteConfirm": "Tem certeza de que deseja excluir {{modelName}}? Você precisará baixá-lo novamente para usá-lo.",
       "deleteActiveConfirm": "{{modelName}} é o seu modelo ativo. Ao excluí-lo, a leitura para até você selecionar outro modelo. Tem certeza?",
@@ -173,10 +173,10 @@
         "instructions": "Instrução",
         "instructionsHint": "Opcional. Sotaque, tom ou estilo, para modelos que aceitam instrução.",
         "apiKey": "Chave de API",
-        "apiKeyHint": "Opcional. Fica guardada só neste computador e não é exibida de novo.",
+        "apiKeyHint": "Opcional. Fica guardada no cofre de senhas do sistema e não é exibida de novo.",
         "apiKeyPlaceholder": "Cole a chave",
         "apiKeyNewPlaceholder": "Cole a nova chave",
-        "apiKeySaved": "Há uma chave salva.",
+        "apiKeySaved": "Há uma chave salva para {{origin}}.",
         "apiKeyChange": "Trocar",
         "apiKeyRemove": "Remover",
         "apiKeyKeep": "Manter a chave salva",
@@ -203,7 +203,9 @@
           "invalidUrl": "A URL base precisa começar com http:// ou https://.",
           "insecureKey": "Por http, a chave só pode ir para este computador. Use https.",
           "invalidJson": "Os campos extras precisam ser um objeto JSON válido.",
-          "invalidTimeout": "O tempo limite precisa ser um número inteiro de 1 a 600."
+          "invalidTimeout": "O tempo limite precisa ser um número inteiro de 1 a 600.",
+          "newKeyRequired": "Cole a nova chave ou cancele a troca.",
+          "keyOriginChanged": "A chave salva só é enviada para {{origin}}. Troque ou remova a chave para usar outro servidor."
         }
       }
     },

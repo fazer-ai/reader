@@ -13,10 +13,16 @@ export interface RemoteEngineFormState {
 }
 
 /**
- * What happens to the API key on save: `keep` leaves the stored one (or none),
- * `replace` sends `newKey`, `remove` deletes the stored key.
+ * What the person chose for the API key: `keep` the stored one (or none),
+ * `replace` it with `newKey`, or `remove` it.
  */
 export type ApiKeyMode = "keep" | "replace" | "remove";
+
+/** A translation key plus its interpolation values. */
+export interface Message {
+  key: string;
+  params?: Record<string, string>;
+}
 
 export const emptyForm = (): RemoteEngineFormState => ({
   baseUrl: "",
@@ -50,44 +56,92 @@ const isLoopbackHost = (hostname: string): boolean => {
   );
 };
 
-/** Key sent to the backend: `null` keeps the stored key, `""` removes it. */
-export const apiKeyPayload = (
+/** `scheme://host:port` as the backend computes it (default port filled in). */
+export const originOf = (url: URL): string => {
+  const scheme = url.protocol.replace(/:$/, "");
+  const port = url.port || (scheme === "https" ? "443" : "80");
+  return `${scheme}://${url.hostname.toLowerCase()}:${port}`;
+};
+
+export type KeyAction =
+  | { kind: "keep" }
+  | { kind: "set"; key: string }
+  | { kind: "remove" }
+  /** "Change" was chosen but no new key was typed. */
+  | { kind: "missing" };
+
+/**
+ * The single place that decides what happens to the key, used both to
+ * validate and to build what is sent.
+ */
+export const keyAction = (
+  hasStoredKey: boolean,
   mode: ApiKeyMode,
   newKey: string,
-): string | null => {
-  if (mode === "remove") return "";
-  if (mode === "replace" && newKey.trim() !== "") return newKey.trim();
-  return null;
+): KeyAction => {
+  if (hasStoredKey && mode === "remove") return { kind: "remove" };
+  const typed = newKey.trim();
+  if (mode === "replace") {
+    if (typed !== "") return { kind: "set", key: typed };
+    return hasStoredKey ? { kind: "missing" } : { kind: "keep" };
+  }
+  return { kind: "keep" };
+};
+
+/** Key sent to the backend: `null` keeps the stored key, `""` removes it. */
+const apiKeyPayload = (action: KeyAction): string | null => {
+  switch (action.kind) {
+    case "set":
+      return action.key;
+    case "remove":
+      return "";
+    default:
+      return null;
+  }
 };
 
 /**
- * Translation key of the first problem with the form, or `null` when it can
- * be sent. The backend validates again; this only gives a clear message.
+ * The first problem with the form, or `null` when it can be sent. The
+ * backend validates again; this only gives a clear, translated message.
  */
 export const validateForm = (
   form: RemoteEngineFormState,
-  hasStoredKey: boolean,
-  keyMode: ApiKeyMode,
+  storedKeyOrigin: string | null,
+  mode: ApiKeyMode,
   newKey: string,
-): string | null => {
+): Message | null => {
   const base = "settings.models.remoteEngine.errors";
   if (!form.baseUrl.trim() || !form.model.trim() || !form.voice.trim()) {
-    return `${base}.required`;
+    return { key: `${base}.required` };
   }
   let url: URL;
   try {
     url = new URL(form.baseUrl.trim());
   } catch {
-    return `${base}.invalidUrl`;
+    return { key: `${base}.invalidUrl` };
   }
   if (url.protocol !== "http:" && url.protocol !== "https:") {
-    return `${base}.invalidUrl`;
+    return { key: `${base}.invalidUrl` };
+  }
+  const action = keyAction(storedKeyOrigin !== null, mode, newKey);
+  if (action.kind === "missing") {
+    return { key: `${base}.newKeyRequired` };
+  }
+  if (
+    action.kind === "keep" &&
+    storedKeyOrigin !== null &&
+    originOf(url) !== storedKeyOrigin
+  ) {
+    return {
+      key: `${base}.keyOriginChanged`,
+      params: { origin: storedKeyOrigin },
+    };
   }
   const sendsKey =
-    (keyMode === "keep" && hasStoredKey) ||
-    (keyMode === "replace" && newKey.trim() !== "");
+    action.kind === "set" ||
+    (action.kind === "keep" && storedKeyOrigin !== null);
   if (sendsKey && url.protocol === "http:" && !isLoopbackHost(url.hostname)) {
-    return `${base}.insecureKey`;
+    return { key: `${base}.insecureKey` };
   }
   if (form.extraJson.trim()) {
     try {
@@ -97,29 +151,30 @@ export const validateForm = (
         parsed === null ||
         Array.isArray(parsed)
       ) {
-        return `${base}.invalidJson`;
+        return { key: `${base}.invalidJson` };
       }
     } catch {
-      return `${base}.invalidJson`;
+      return { key: `${base}.invalidJson` };
     }
   }
   const timeout = Number(form.timeoutSecs);
   if (!Number.isInteger(timeout) || timeout < 1 || timeout > MAX_TIMEOUT_SECS) {
-    return `${base}.invalidTimeout`;
+    return { key: `${base}.invalidTimeout` };
   }
   return null;
 };
 
 export const toInput = (
   form: RemoteEngineFormState,
-  keyMode: ApiKeyMode,
+  hasStoredKey: boolean,
+  mode: ApiKeyMode,
   newKey: string,
 ): RemoteConfigInput => ({
   base_url: form.baseUrl.trim(),
   model: form.model.trim(),
   voice: form.voice.trim(),
   instructions: form.instructions.trim(),
-  api_key: apiKeyPayload(keyMode, newKey),
+  api_key: apiKeyPayload(keyAction(hasStoredKey, mode, newKey)),
   extra_json: form.extraJson.trim(),
   timeout_secs: Number(form.timeoutSecs),
 });

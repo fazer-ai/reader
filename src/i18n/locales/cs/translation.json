@@ -173,10 +173,10 @@
         "instructions": "Instructions",
         "instructionsHint": "Optional. Accent, tone or style, for models that accept instructions.",
         "apiKey": "API key",
-        "apiKeyHint": "Optional. Stored only on this computer and never shown again.",
+        "apiKeyHint": "Optional. Kept in the system credential store and never shown again.",
         "apiKeyPlaceholder": "Paste the key",
         "apiKeyNewPlaceholder": "Paste the new key",
-        "apiKeySaved": "A key is saved.",
+        "apiKeySaved": "A key is saved for {{origin}}.",
         "apiKeyChange": "Change",
         "apiKeyRemove": "Remove",
         "apiKeyKeep": "Keep saved key",
@@ -203,7 +203,9 @@
           "invalidUrl": "The base URL must start with http:// or https://.",
           "insecureKey": "Over http, the key can only go to this computer. Use https.",
           "invalidJson": "Extra fields must be a valid JSON object.",
-          "invalidTimeout": "Timeout must be a whole number from 1 to 600."
+          "invalidTimeout": "Timeout must be a whole number from 1 to 600.",
+          "newKeyRequired": "Paste the new key or cancel the change.",
+          "keyOriginChanged": "The saved key is only sent to {{origin}}. Change or remove the key to use another server."
         }
       }
     },

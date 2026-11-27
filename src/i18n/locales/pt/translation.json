@@ -9,6 +9,7 @@
   "sidebar": {
     "general": "Geral",
     "models": "Modelos",
+    "pronunciation": "Pronúncia",
     "advanced": "Avançado",
     "history": "Histórico",
     "debug": "Depuração",
@@ -143,6 +144,28 @@
       },
       "noModelsMatch": "Nenhum modelo corresponde a este filtro.",
       "searchPlaceholder": "Pesquisar modelos"
+    },
+    "pronunciation": {
+      "title": "Dicionário de pronúncia",
+      "description": "Escreva como a palavra deve soar. As regras valem para todas as vozes.",
+      "term": "Palavra",
+      "termPlaceholder": "fazer.ai",
+      "replacement": "Ler como",
+      "replacementPlaceholder": "fazer ponto ai",
+      "caseSensitive": "Diferenciar maiúsculas",
+      "add": "Adicionar",
+      "save": "Salvar",
+      "cancel": "Cancelar",
+      "edit": "Editar",
+      "remove": "Remover",
+      "listen": "Ouvir",
+      "toggle": "Ligar ou desligar a regra",
+      "empty": "Nenhuma regra ainda.",
+      "duplicate": "Já existe uma regra para essa palavra.",
+      "loadError": "Não foi possível carregar o dicionário.",
+      "saveError": "Não foi possível salvar a regra.",
+      "removeError": "Não foi possível remover a regra.",
+      "listenError": "Não foi possível ler o exemplo."
     },
     "sound": {
       "title": "Som",

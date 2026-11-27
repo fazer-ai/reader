@@ -9,6 +9,7 @@
   "sidebar": {
     "general": "通用",
     "models": "模型",
+    "pronunciation": "Pronunciation",
     "advanced": "高级",
     "history": "历史记录",
     "debug": "调试",
@@ -143,6 +144,28 @@
       },
       "noModelsMatch": "没有符合此筛选条件的模型。",
       "searchPlaceholder": "搜索模型"
+    },
+    "pronunciation": {
+      "title": "Pronunciation dictionary",
+      "description": "Write how a word should sound. Rules apply to every voice.",
+      "term": "Word",
+      "termPlaceholder": "GitHub",
+      "replacement": "Read as",
+      "replacementPlaceholder": "git hub",
+      "caseSensitive": "Match case",
+      "add": "Add",
+      "save": "Save",
+      "cancel": "Cancel",
+      "edit": "Edit",
+      "remove": "Remove",
+      "listen": "Listen",
+      "toggle": "Turn rule on or off",
+      "empty": "No rules yet.",
+      "duplicate": "There is already a rule for this word.",
+      "loadError": "Could not load the dictionary.",
+      "saveError": "Could not save the rule.",
+      "removeError": "Could not remove the rule.",
+      "listenError": "Could not read the example."
     },
     "sound": {
       "title": "声音",

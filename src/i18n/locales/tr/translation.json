@@ -9,6 +9,7 @@
   "sidebar": {
     "general": "Genel",
     "models": "Modeller",
+    "pronunciation": "Pronunciation",
     "advanced": "Gelişmiş",
     "history": "Geçmiş",
     "debug": "Hata Ayıklama",
@@ -143,6 +144,28 @@
       },
       "noModelsMatch": "Bu filtreyle eşleşen model yok.",
       "searchPlaceholder": "Model ara"
+    },
+    "pronunciation": {
+      "title": "Pronunciation dictionary",
+      "description": "Write how a word should sound. Rules apply to every voice.",
+      "term": "Word",
+      "termPlaceholder": "GitHub",
+      "replacement": "Read as",
+      "replacementPlaceholder": "git hub",
+      "caseSensitive": "Match case",
+      "add": "Add",
+      "save": "Save",
+      "cancel": "Cancel",
+      "edit": "Edit",
+      "remove": "Remove",
+      "listen": "Listen",
+      "toggle": "Turn rule on or off",
+      "empty": "No rules yet.",
+      "duplicate": "There is already a rule for this word.",
+      "loadError": "Could not load the dictionary.",
+      "saveError": "Could not save the rule.",
+      "removeError": "Could not remove the rule.",
+      "listenError": "Could not read the example."
     },
     "sound": {
       "title": "Ses",

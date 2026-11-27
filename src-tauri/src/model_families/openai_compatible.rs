@@ -17,7 +17,7 @@ use super::{HfRepo, LoadContext, ModelFamily, SpeechEngine};
 use crate::managers::model::{EngineType, ModelInfo};
 
 use super::remote_config::{
-    is_loopback, load_config, validate, validate_config, with_stored_key, KeyringStore, UiError,
+    is_loopback, load_engine_config, validate, validate_config, KeyringStore, UiError,
 };
 pub use super::remote_config::{RemoteConfig, CONFIG_FILE};
 
@@ -42,12 +42,10 @@ impl ModelFamily for OpenAiCompatible {
 
     fn load(&self, ctx: &LoadContext) -> Result<Box<dyn SpeechEngine>, String> {
         let path = ctx.model_dir.join(CONFIG_FILE);
-        // Moves a key left in an older file to the credential store, then
-        // reads the key back from there.
-        let config = load_config(ctx.model_dir, &KeyringStore)
-            .map_err(|e| e.to_string())?
-            .ok_or_else(|| format!("cannot read {}: not found", path.display()))?;
-        let config = with_stored_key(config, &KeyringStore).map_err(|e| e.to_string())?;
+        // Read-only: migration and cleanup run under the config lock in the
+        // settings commands and at startup, never during a load.
+        let config = load_engine_config(ctx.model_dir, &KeyringStore)
+            .map_err(|e| format!("{}: {e}", path.display()))?;
         Ok(Box::new(RemoteEngine::new(config, Some(path))?))
     }
 }
@@ -177,12 +175,18 @@ pub async fn test_synthesis(config: &RemoteConfig, text: &str) -> Result<Synthes
                 return Err(UiError::new("responseTooLarge"));
             }
         }
-        decode_wav(&bytes).map_err(|e| UiError::new("badAudio").with("detail", e))
+        Ok(bytes)
     };
-    // Dropping the request future on the deadline closes its connection.
-    tokio::time::timeout(deadline, request)
+    // The deadline covers the request and the body. Dropping the request
+    // future when it passes closes the connection.
+    let bytes = tokio::time::timeout(deadline, request)
         .await
-        .unwrap_or_else(|_| Err(timed_out()))
+        .unwrap_or_else(|_| Err(timed_out()))?;
+    // Decoding up to 64 MiB is CPU work: keep it off the async workers.
+    tauri::async_runtime::spawn_blocking(move || decode_wav(&bytes))
+        .await
+        .map_err(|e| UiError::new("internal").with("detail", e))?
+        .map_err(|e| UiError::new("badAudio").with("detail", e))
 }
 
 impl SpeechEngine for RemoteEngine {

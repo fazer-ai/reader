@@ -656,6 +656,10 @@ api_key_origin: string | null;
  */
 key_cleanup_pending: boolean; 
 /**
+ * A removal is half done: remove again to finish it.
+ */
+pending_removal: boolean; 
+/**
  * `extra` as pretty-printed JSON, or empty.
  */
 extra_json: string; timeout_secs: number }

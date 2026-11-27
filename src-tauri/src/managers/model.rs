@@ -131,6 +131,18 @@ impl ModelManager {
             },
         );
 
+        // Move a key left in an older config to the credential store, retry
+        // pending key deletions and finish a half-done removal, under the
+        // config lock. Engine loads only read.
+        {
+            let _guard = REMOTE_CONFIG_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+            if let Err(e) = model_families::remote_config::load_config(
+                &models_dir.join(OPENAI_COMPATIBLE_DIR),
+                &model_families::remote_config::KeyringStore,
+            ) {
+                warn!("Remote engine config: {e}");
+            }
+        }
         sync_openai_compatible(&mut available_models, &models_dir);
 
         for model in load_cached_huggingface_models(&models_dir) {

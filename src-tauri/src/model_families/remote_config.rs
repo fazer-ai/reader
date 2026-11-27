@@ -10,12 +10,14 @@
 //!   "voice": "ryan",
 //!   "instructions": "Speak Brazilian Portuguese with a native accent.",
 //!   "api_key_origin": "http://127.0.0.1:8765",
+//!   "api_key_account": "remote_engine_api_key:<origin hash>:<revision>",
 //!   "extra": { "lang_code": "pt" }
 //! }
 //! ```
 //!
 //! The key lives in the system credential store, in an account derived from
-//! the origin it was saved for ([`key_account`]), so it can only ever be read
+//! the origin it was saved for ([`key_account_prefix`]) plus a revision unique
+//! to each saved key, so it can only ever be read
 //! for that origin. A key found in an older file is moved there on first read.
 //! Errors meant for the settings screen are [`UiError`] codes, translated in
 //! the front end.
@@ -49,10 +51,18 @@ pub struct RemoteConfig {
     /// exactly while a key is stored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub api_key_origin: Option<String>,
-    /// Origins whose old key could not be deleted from the credential store
-    /// yet. Deletion is retried on every read and save.
+    /// Credential store account of the current key, unique to each saved
+    /// key and prefixed by its origin's [`key_account_prefix`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_key_account: Option<String>,
+    /// Accounts of old keys not deleted from the credential store yet.
+    /// Deletion is retried on every read and save under the config lock.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub stale_key_origins: Vec<String>,
+    pub stale_key_accounts: Vec<String>,
+    /// Set by a removal that could not delete every key yet: the engine is
+    /// gone, and removing again finishes the cleanup.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub disabled: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub extra: Option<serde_json::Map<String, serde_json::Value>>,
     #[serde(default = "default_timeout_secs")]
@@ -76,6 +86,8 @@ pub struct RemoteConfigView {
     pub api_key_origin: Option<String>,
     /// An old key is still in the credential store; deletion is retried.
     pub key_cleanup_pending: bool,
+    /// A removal is half done: remove again to finish it.
+    pub pending_removal: bool,
     /// `extra` as pretty-printed JSON, or empty.
     pub extra_json: String,
     pub timeout_secs: u32,
@@ -168,7 +180,8 @@ impl RemoteConfig {
             has_api_key: self.api_key_origin.is_some()
                 || self.api_key.as_deref().is_some_and(|k| !k.is_empty()),
             api_key_origin: self.api_key_origin.clone(),
-            key_cleanup_pending: !self.stale_key_origins.is_empty(),
+            key_cleanup_pending: !self.stale_key_accounts.is_empty(),
+            pending_removal: self.disabled,
             extra_json: self
                 .extra
                 .as_ref()
@@ -180,16 +193,49 @@ impl RemoteConfig {
     }
 }
 
-/// Credential store account for the key of `origin`: a key saved for one
-/// origin is never found under another. The suffix is a stable FNV-1a hash
-/// of the normalized origin.
-pub fn key_account(origin: &str) -> String {
+/// Origin part of the credential store accounts of `origin`: a stable
+/// FNV-1a hash of the normalized origin.
+fn origin_account(origin: &str) -> String {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for byte in origin.bytes() {
         hash ^= u64::from(byte);
         hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
     }
     format!("{API_KEY_ACCOUNT_PREFIX}:{hash:016x}")
+}
+
+/// Prefix of every credential store account holding a key for `origin`: a
+/// key saved for one origin is never found under another.
+pub fn key_account_prefix(origin: &str) -> String {
+    format!("{}:", origin_account(origin))
+}
+
+/// A fresh account for a new key of `origin`. Each saved key gets its own
+/// entry, so a save that fails never touches the entry in use.
+pub fn new_key_account(origin: &str) -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or_default();
+    format!(
+        "{}{nanos:x}{:x}",
+        key_account_prefix(origin),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    )
+}
+
+/// The config and key the engine loads with. Read-only: never migrates,
+/// cleans up or writes, so a load racing a save or removal cannot put an old
+/// snapshot back (that work happens under the config lock). A key still in
+/// an older file is used as is until the next locked read moves it.
+pub fn load_engine_config(dir: &Path, store: &dyn SecretStore) -> Result<RemoteConfig, UiError> {
+    let config = read_config(dir)?.ok_or_else(|| UiError::new("notConfigured"))?;
+    if config.disabled {
+        return Err(UiError::new("notConfigured"));
+    }
+    with_stored_key(config, store)
 }
 
 /// `scheme://host:port` of a URL, lowercased, with the default port filled in.
@@ -315,29 +361,43 @@ pub fn remove_config(dir: &Path) -> Result<bool, UiError> {
     }
 }
 
-/// Try to delete the keys of `config.stale_key_origins`; keep the ones the
-/// store refuses. Returns whether the list changed.
-fn retry_stale_deletions(config: &mut RemoteConfig, store: &dyn SecretStore) -> bool {
-    let before = config.stale_key_origins.len();
-    config.stale_key_origins.retain(|origin| {
-        // Never delete the key the config currently points to.
-        if config.api_key_origin.as_deref() == Some(origin.as_str()) {
+/// What [`retry_stale_deletions`] did.
+struct Cleanup {
+    changed: bool,
+    /// The store's error for a key it refused to delete.
+    error: Option<String>,
+}
+
+/// Try to delete the keys of `config.stale_key_accounts`; keep the ones the
+/// store refuses.
+fn retry_stale_deletions(config: &mut RemoteConfig, store: &dyn SecretStore) -> Cleanup {
+    let before = config.stale_key_accounts.len();
+    let current = config.api_key_account.clone();
+    let mut error = None;
+    config.stale_key_accounts.retain(|account| {
+        // Never delete the key the config points to.
+        if current.as_deref() == Some(account.as_str()) {
             return false;
         }
-        match store.delete(&key_account(origin)) {
+        match store.delete(account) {
             Ok(()) => false,
             Err(e) => {
-                log::warn!("could not delete the old API key for {origin}: {e}");
+                log::warn!("could not delete an old remote engine API key: {e}");
+                error = Some(e);
                 true
             }
         }
     });
-    config.stale_key_origins.len() != before
+    Cleanup {
+        changed: config.stale_key_accounts.len() != before,
+        error,
+    }
 }
 
-/// Read the config, moving a key still in the file to the credential store
-/// and retrying the deletion of stale keys. Store failures are logged: a key
-/// the store refuses stays in the file so the engine keeps working.
+/// Read the config under the config lock, moving a key still in the file to
+/// the credential store, retrying the deletion of stale keys and finishing a
+/// half-done removal. Store failures are logged: a key the store refuses
+/// stays in the file so the engine keeps working.
 pub fn load_config(dir: &Path, store: &dyn SecretStore) -> Result<Option<RemoteConfig>, UiError> {
     let Some(mut config) = read_config(dir)? else {
         return Ok(None);
@@ -346,23 +406,30 @@ pub fn load_config(dir: &Path, store: &dyn SecretStore) -> Result<Option<RemoteC
     match config.api_key.clone().filter(|k| !k.is_empty()) {
         None => config.api_key = None,
         Some(key) => {
-            let origin = origin_of(&validate(&config)?);
-            config.api_key_origin = Some(origin.clone());
-            match store.set(&key_account(&origin), &key) {
+            let origin = origin_of(&parse_url(&config.base_url)?);
+            let account = new_key_account(&origin);
+            match store.set(&account, &key) {
                 Ok(()) => {
                     // The key is never serialized: the rewrite drops it.
                     config.api_key = None;
+                    config.api_key_origin = Some(origin);
+                    config.api_key_account = Some(account);
                     rewrite = true;
                     log::info!("Moved the remote engine API key to the system credential store");
                 }
                 Err(e) => {
                     log::warn!("API key left in config.json, credential store unavailable: {e}");
+                    config.api_key_origin = Some(origin);
                     return Ok(Some(config));
                 }
             }
         }
     }
-    rewrite |= retry_stale_deletions(&mut config, store);
+    rewrite |= retry_stale_deletions(&mut config, store).changed;
+    if config.disabled && config.stale_key_accounts.is_empty() {
+        remove_config(dir)?;
+        return Ok(None);
+    }
     if rewrite {
         write_config(dir, &config)?;
     }
@@ -370,6 +437,7 @@ pub fn load_config(dir: &Path, store: &dyn SecretStore) -> Result<Option<RemoteC
 }
 
 /// Fill in `api_key` from the store when the config says a key is stored.
+/// The entry must belong to the config's origin.
 pub fn with_stored_key(
     mut config: RemoteConfig,
     store: &dyn SecretStore,
@@ -377,10 +445,18 @@ pub fn with_stored_key(
     if config.api_key.is_some() {
         return Ok(config);
     }
-    let Some(origin) = config.api_key_origin.as_deref() else {
+    let Some(origin) = config.api_key_origin.clone() else {
         return Ok(config);
     };
-    match store.get(&key_account(origin)) {
+    let Some(account) = config.api_key_account.clone() else {
+        return Err(UiError::new("keyMissing"));
+    };
+    if !account.starts_with(&key_account_prefix(&origin)) {
+        return Err(UiError::new("keyOrigin")
+            .with("stored", &origin)
+            .with("origin", &origin));
+    }
+    match store.get(&account) {
         Ok(Some(key)) if !key.is_empty() => {
             config.api_key = Some(key);
             Ok(config)
@@ -452,9 +528,14 @@ pub fn build_config(
         instructions: non_empty(&input.instructions),
         api_key,
         api_key_origin,
-        stale_key_origins: existing
-            .map(|c| c.stale_key_origins.clone())
+        api_key_account: match &action {
+            KeyAction::Keep => existing.and_then(|c| c.api_key_account.clone()),
+            _ => None,
+        },
+        stale_key_accounts: existing
+            .map(|c| c.stale_key_accounts.clone())
             .unwrap_or_default(),
+        disabled: false,
         extra,
         timeout_secs,
     };
@@ -462,11 +543,11 @@ pub fn build_config(
     Ok((config, action))
 }
 
-/// Validate and save what the screen sent. A new key is stored under its
-/// origin's account before the config points to it; the previous origin's
-/// key is deleted only after the config is written (and retried later if the
-/// store refuses). Removing a key that the store refuses to delete fails
-/// without changing anything.
+/// Validate and save what the screen sent. A new key goes to a new entry,
+/// the config is written pointing to it, and only then are the entries it
+/// replaces deleted (failures are kept in `stale_key_accounts` and retried).
+/// If the config cannot be written, the saved config and its key stay as
+/// they were.
 pub fn save_config(
     dir: &Path,
     input: &RemoteConfigInput,
@@ -474,7 +555,7 @@ pub fn save_config(
 ) -> Result<RemoteConfig, UiError> {
     // An unreadable file is replaced; it cannot vouch for a stored key.
     let existing = load_config(dir, store).ok().flatten();
-    let previous_origin = existing.as_ref().and_then(|c| c.api_key_origin.clone());
+    let previous_account = existing.as_ref().and_then(|c| c.api_key_account.clone());
     let (mut config, action) = build_config(input, existing.as_ref())?;
     // A key kept from a file the store could not take yet must be stored now,
     // since the file never holds it again.
@@ -482,27 +563,32 @@ pub fn save_config(
         (KeyAction::Keep, Some(key)) if !key.is_empty() => KeyAction::Set(key.to_string()),
         _ => action,
     };
+    let mut staged = None;
     match &action {
         KeyAction::Set(key) => {
             let origin = config.api_key_origin.clone().unwrap_or_default();
+            let account = new_key_account(&origin);
             store
-                .set(&key_account(&origin), key)
+                .set(&account, key)
                 .map_err(|e| UiError::new("storeUnavailable").with("detail", e))?;
-            if let Some(previous) = previous_origin.filter(|p| *p != origin) {
-                config.stale_key_origins.push(previous);
-            }
+            config.api_key_account = Some(account.clone());
+            staged = Some(account);
+            config.stale_key_accounts.extend(previous_account);
         }
         KeyAction::Remove => {
-            if let Some(previous) = previous_origin.as_deref() {
-                store
-                    .delete(&key_account(previous))
-                    .map_err(|e| UiError::new("keyDeleteFailed").with("detail", e))?;
-            }
+            config.api_key_account = None;
+            config.stale_key_accounts.extend(previous_account);
         }
-        KeyAction::Keep => {}
+        KeyAction::Keep => config.api_key_account = previous_account,
     }
-    write_config(dir, &config)?;
-    if retry_stale_deletions(&mut config, store) {
+    if let Err(e) = write_config(dir, &config) {
+        // Nothing points to the staged entry: drop it.
+        if let Some(account) = staged {
+            let _ = store.delete(&account);
+        }
+        return Err(e);
+    }
+    if retry_stale_deletions(&mut config, store).changed {
         // Best effort: the list is retried on the next read if this fails.
         if let Err(e) = write_config(dir, &config) {
             log::warn!("could not record the deleted old API keys: {e}");
@@ -527,34 +613,43 @@ pub fn config_for_test(
     }
 }
 
-/// Delete the stored keys and `config.json`. A key the store refuses to
-/// delete fails without removing anything, so it can be retried. An
-/// unreadable file is removed (its key account cannot be known).
+/// Remove the remote engine. The config is first rewritten as disabled with
+/// every key pending deletion, so the engine is gone even if a key cannot be
+/// deleted; then the keys are deleted and the file removed. A key the store
+/// refuses leaves the disabled config in place and removing again finishes
+/// the job. An unreadable file is removed (its key accounts cannot be known).
 pub fn remove_all(dir: &Path, store: &dyn SecretStore) -> Result<bool, UiError> {
-    match read_config(dir) {
-        Ok(Some(config)) => {
-            let origins = config
-                .api_key_origin
-                .iter()
-                .chain(config.stale_key_origins.iter());
-            for origin in origins {
-                store
-                    .delete(&key_account(origin))
-                    .map_err(|e| UiError::new("keyDeleteFailed").with("detail", e))?;
-            }
+    let mut config = match read_config(dir) {
+        Ok(Some(config)) => config,
+        Ok(None) => return Ok(false),
+        Err(e) => {
+            log::warn!("removing an unreadable remote engine config: {e}");
+            return remove_config(dir);
         }
-        Ok(None) => {}
-        Err(e) => log::warn!("removing an unreadable remote engine config: {e}"),
+    };
+    let current = config.api_key_account.take();
+    config.stale_key_accounts.extend(current);
+    config.api_key = None;
+    config.api_key_origin = None;
+    config.disabled = true;
+    write_config(dir, &config)?;
+    let cleanup = retry_stale_deletions(&mut config, store);
+    if !config.stale_key_accounts.is_empty() {
+        write_config(dir, &config)?;
+        return Err(
+            UiError::new("keyDeleteFailed").with("detail", cleanup.error.unwrap_or_default())
+        );
     }
     remove_config(dir)
 }
 
-/// Whether `config.json` exists, parses and passes [`validate`].
+/// Whether `config.json` exists, is not disabled, parses and passes
+/// [`validate`].
 pub fn config_is_usable(dir: &Path) -> bool {
     read_config(dir)
         .ok()
         .flatten()
-        .is_some_and(|c| validate(&c).is_ok())
+        .is_some_and(|c| !c.disabled && validate(&c).is_ok())
 }
 
 #[cfg(test)]
@@ -573,8 +668,20 @@ pub(crate) mod tests {
     }
 
     impl MemoryStore {
+        /// The key stored for `origin`, whatever its account revision.
         pub fn key_for(&self, origin: &str) -> Option<String> {
-            self.keys.borrow().get(&key_account(origin)).cloned()
+            let prefix = key_account_prefix(origin);
+            let keys = self.keys.borrow();
+            let mut found = keys
+                .iter()
+                .filter(|(account, _)| account.starts_with(&prefix));
+            let first = found.next().map(|(_, key)| key.clone());
+            assert!(found.next().is_none(), "two keys stored for {origin}");
+            first
+        }
+
+        pub fn count(&self) -> usize {
+            self.keys.borrow().len()
         }
     }
 
@@ -626,7 +733,12 @@ pub(crate) mod tests {
                 .filter(|k| !k.is_empty())
                 .and_then(|_| reqwest::Url::parse(url).ok())
                 .map(|_| origin(url)),
-            stale_key_origins: Vec::new(),
+            api_key_account: key
+                .filter(|k| !k.is_empty())
+                .and_then(|_| reqwest::Url::parse(url).ok())
+                .map(|_| format!("{}test", key_account_prefix(&origin(url)))),
+            stale_key_accounts: Vec::new(),
+            disabled: false,
             extra: None,
             timeout_secs: 5,
         }
@@ -676,12 +788,17 @@ pub(crate) mod tests {
         assert_eq!(o("http://127.0.0.1:8765/v1"), "http://127.0.0.1:8765");
         assert_eq!(o("http://localhost/v1"), "http://localhost:80");
         assert_eq!(o("http://[::1]:9/v1"), "http://[::1]:9");
-        let a = key_account("https://a.example.com:443");
+        let a = key_account_prefix("https://a.example.com:443");
         assert!(a.starts_with("remote_engine_api_key:"), "{a}");
-        assert_eq!(a, key_account("https://a.example.com:443"));
-        assert_ne!(a, key_account("https://b.example.com:443"));
-        assert_ne!(a, key_account("https://a.example.com:8443"));
-        assert_ne!(a, key_account("http://a.example.com:443"));
+        assert_eq!(a, key_account_prefix("https://a.example.com:443"));
+        assert_ne!(a, key_account_prefix("https://b.example.com:443"));
+        assert_ne!(a, key_account_prefix("https://a.example.com:8443"));
+        assert_ne!(a, key_account_prefix("http://a.example.com:443"));
+        // Every saved key gets its own account under its origin's prefix.
+        let first = new_key_account("https://a.example.com:443");
+        let second = new_key_account("https://a.example.com:443");
+        assert!(first.starts_with(&a) && second.starts_with(&a));
+        assert_ne!(first, second);
     }
 
     #[test]
@@ -821,7 +938,7 @@ pub(crate) mod tests {
         assert!(!config("https://x/v1", None).view().has_api_key);
         assert_eq!(config("https://x/v1", None).view().extra_json, "");
         let mut stale = config("https://x/v1", None);
-        stale.stale_key_origins = vec!["https://y:443".into()];
+        stale.stale_key_accounts = vec!["https://y:443".into()];
         assert!(stale.view().key_cleanup_pending);
     }
 
@@ -855,8 +972,10 @@ pub(crate) mod tests {
         assert!(store.keys.borrow().is_empty());
     }
 
+    #[cfg(unix)]
     #[test]
-    fn moving_to_another_origin_keeps_each_key_with_its_origin() {
+    fn a_failed_save_never_changes_the_credentials_in_use() {
+        use std::os::unix::fs::PermissionsExt;
         let root = tempfile::tempdir().unwrap();
         let dir = root.path().join("openai-compatible");
         let store = MemoryStore::default();
@@ -867,35 +986,35 @@ pub(crate) mod tests {
             &store,
         )
         .unwrap();
-
-        // The config cannot be written: A stays usable with A's key, and B's
-        // key can never be read for A.
-        std::fs::remove_file(config_path(&dir)).unwrap();
-        std::fs::create_dir(config_path(&dir)).unwrap();
-        let blocked = save_config(
-            &dir,
-            &input("https://b.example.com/v1", Some("key-b")),
-            &store,
-        );
-        assert!(blocked.is_err());
-        assert_eq!(store.key_for(a).as_deref(), Some("key-a"));
-        let mut config_a = config("https://a.example.com/v1", None);
-        config_a.api_key_origin = Some(a.into());
-        assert_eq!(
-            with_stored_key(config_a, &store)
+        let in_use = || {
+            with_stored_key(read_config(&dir).unwrap().unwrap(), &store)
                 .unwrap()
                 .api_key
-                .as_deref(),
-            Some("key-a")
-        );
-        std::fs::remove_dir(config_path(&dir)).unwrap();
+        };
+        let set_mode =
+            |mode| std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(mode)).unwrap();
 
-        save_config(
-            &dir,
-            &input("https://a.example.com/v1", Some("key-a")),
-            &store,
-        )
-        .unwrap();
+        // config.json cannot be written: replacing (same or other origin) or
+        // removing the key leaves the saved config working with key-a.
+        set_mode(0o500);
+        let attempts = [
+            save_config(
+                &dir,
+                &input("https://a.example.com/v1", Some("key-a2")),
+                &store,
+            ),
+            save_config(
+                &dir,
+                &input("https://b.example.com/v1", Some("key-b")),
+                &store,
+            ),
+            save_config(&dir, &input("https://a.example.com/v1", Some("")), &store),
+        ];
+        set_mode(0o700);
+        assert!(attempts.iter().all(|r| r.is_err()));
+        assert_eq!(in_use().as_deref(), Some("key-a"));
+        assert_eq!(store.count(), 1, "staged keys of failed saves are dropped");
+
         save_config(
             &dir,
             &input("https://b.example.com/v1", Some("key-b")),
@@ -903,11 +1022,68 @@ pub(crate) mod tests {
         )
         .unwrap();
         assert_eq!(store.key_for(b).as_deref(), Some("key-b"));
+        assert_eq!(store.key_for(a), None, "old key deleted after the write");
+    }
+
+    #[test]
+    fn replacing_a_key_for_the_same_origin_uses_a_new_entry() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("openai-compatible");
+        let store = MemoryStore::default();
+        save_config(
+            &dir,
+            &input("https://a.example.com/v1", Some("key-a")),
+            &store,
+        )
+        .unwrap();
+        let first = read_config(&dir).unwrap().unwrap().api_key_account.unwrap();
+        save_config(
+            &dir,
+            &input("https://a.example.com/v1", Some("key-a2")),
+            &store,
+        )
+        .unwrap();
+        let second = read_config(&dir).unwrap().unwrap().api_key_account.unwrap();
+        assert_ne!(first, second);
+        assert_eq!(store.count(), 1);
         assert_eq!(
-            store.key_for(a),
-            None,
-            "old origin's key deleted after the write"
+            store.key_for("https://a.example.com:443").as_deref(),
+            Some("key-a2")
         );
+    }
+
+    #[test]
+    fn a_key_entry_of_another_origin_is_never_used() {
+        let mut tampered = config("https://a.example.com/v1", Some("k"));
+        tampered.api_key = None;
+        let other = format!("{}x", key_account_prefix("https://b.example.com:443"));
+        tampered.api_key_account = Some(other.clone());
+        let store = MemoryStore::default();
+        store.set(&other, "key-b").unwrap();
+        assert_eq!(code(with_stored_key(tampered, &store)), "keyOrigin");
+    }
+
+    #[test]
+    fn engine_load_is_read_only() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().to_path_buf();
+        let stale = format!("{}old", key_account_prefix("http://127.0.0.1:8765"));
+        let legacy = format!(
+            r#"{{"base_url":"http://127.0.0.1:8765/v1","model":"m","voice":"v","api_key":"sk-old","stale_key_accounts":["{stale}"]}}"#
+        );
+        std::fs::write(config_path(&dir), &legacy).unwrap();
+        let store = MemoryStore::default();
+        store.set(&stale, "old").unwrap();
+
+        let c = load_engine_config(&dir, &store).unwrap();
+        assert_eq!(c.api_key.as_deref(), Some("sk-old"));
+        assert_eq!(std::fs::read_to_string(config_path(&dir)).unwrap(), legacy);
+        assert_eq!(store.count(), 1, "no migration, no cleanup");
+
+        // A removed config stays removed.
+        std::fs::remove_file(config_path(&dir)).unwrap();
+        assert!(load_engine_config(&dir, &store).is_err());
+        assert!(!config_path(&dir).exists());
     }
 
     #[test]
@@ -953,7 +1129,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn removing_a_key_the_store_will_not_delete_changes_nothing() {
+    fn removing_a_key_commits_first_and_retries_the_delete() {
         let root = tempfile::tempdir().unwrap();
         let dir = root.path().join("openai-compatible");
         let store = MemoryStore::default();
@@ -964,22 +1140,80 @@ pub(crate) mod tests {
             &store,
         )
         .unwrap();
-        let before = std::fs::read_to_string(config_path(&dir)).unwrap();
         *store.fail_delete.borrow_mut() = true;
 
-        let err =
-            save_config(&dir, &input("https://a.example.com/v1", Some("")), &store).unwrap_err();
-        assert_eq!(err.code, "keyDeleteFailed");
-        assert_eq!(std::fs::read_to_string(config_path(&dir)).unwrap(), before);
-        assert_eq!(store.key_for(a).as_deref(), Some("key-a"));
+        let saved =
+            save_config(&dir, &input("https://a.example.com/v1", Some("")), &store).unwrap();
+        assert!(!saved.view().has_api_key);
+        assert!(saved.view().key_cleanup_pending);
+        assert_eq!(
+            store.key_for(a).as_deref(),
+            Some("key-a"),
+            "not deleted yet"
+        );
+
+        *store.fail_delete.borrow_mut() = false;
+        load_config(&dir, &store).unwrap();
+        assert_eq!(store.count(), 0);
+        assert!(
+            !read_config(&dir)
+                .unwrap()
+                .unwrap()
+                .view()
+                .key_cleanup_pending
+        );
+    }
+
+    #[test]
+    fn remove_all_disables_the_config_before_deleting_keys() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("openai-compatible");
+        let store = MemoryStore::default();
+        save_config(
+            &dir,
+            &input("https://a.example.com/v1", Some("key-a")),
+            &store,
+        )
+        .unwrap();
+        *store.fail_delete.borrow_mut() = true;
 
         assert_eq!(code(remove_all(&dir, &store)), "keyDeleteFailed");
-        assert!(config_path(&dir).exists(), "kept for a retry");
+        // The engine is gone and the half-done removal is recorded.
+        assert!(!config_is_usable(&dir));
+        assert!(load_engine_config(&dir, &store).is_err());
+        let view = read_config(&dir).unwrap().unwrap().view();
+        assert!(view.pending_removal);
+        assert!(view.key_cleanup_pending);
+        assert_eq!(store.count(), 1);
 
         *store.fail_delete.borrow_mut() = false;
         assert!(remove_all(&dir, &store).unwrap());
-        assert!(store.keys.borrow().is_empty());
+        assert_eq!(store.count(), 0);
         assert!(!config_path(&dir).exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn remove_all_that_cannot_write_keeps_the_config_working() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("openai-compatible");
+        let store = MemoryStore::default();
+        save_config(
+            &dir,
+            &input("https://a.example.com/v1", Some("key-a")),
+            &store,
+        )
+        .unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+        let result = remove_all(&dir, &store);
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(result.is_err());
+        assert!(config_is_usable(&dir));
+        assert_eq!(
+            load_engine_config(&dir, &store).unwrap().api_key.as_deref(),
+            Some("key-a")
+        );
     }
 
     #[test]
@@ -1145,7 +1379,7 @@ pub(crate) mod tests {
         write_config(&dir, &config("http://127.0.0.1:8765/v1", None)).unwrap();
         let raw = std::fs::read_to_string(config_path(&dir)).unwrap();
         assert!(!raw.contains("api_key"), "{raw}");
-        assert!(!raw.contains("stale_key_origins"), "{raw}");
+        assert!(!raw.contains("stale_key_accounts"), "{raw}");
         assert!(remove_config(&dir).unwrap());
         assert!(!dir.exists());
     }

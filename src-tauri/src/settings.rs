@@ -250,8 +250,6 @@ pub struct AppSettings {
     pub tts_speed: f32,
     #[serde(default = "default_tts_shorten_first_chunk")]
     pub tts_shorten_first_chunk: bool,
-    #[serde(default)]
-    pub pronunciation_rules: Vec<PronunciationRule>,
 }
 
 fn default_model() -> String {
@@ -389,7 +387,6 @@ pub fn get_default_settings() -> AppSettings {
         show_tray_icon: default_show_tray_icon(),
         tts_speed: default_tts_speed(),
         tts_shorten_first_chunk: default_tts_shorten_first_chunk(),
-        pronunciation_rules: Vec::new(),
         show_close_button: default_show_close_button(),
     }
 }
@@ -484,6 +481,45 @@ pub fn write_settings(app: &AppHandle, settings: AppSettings) {
         .expect("Failed to initialize store");
 
     store.set("settings", serde_json::to_value(&settings).unwrap());
+}
+
+/// Store key of the pronunciation dictionary, kept apart from the `settings`
+/// object so that settings writes never race with dictionary edits and a
+/// broken dictionary never resets the other settings.
+const PRONUNCIATION_RULES_KEY: &str = "pronunciation_rules";
+
+/// Serializes read-modify-write of the dictionary.
+static PRONUNCIATION_RULES_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+pub fn get_pronunciation_rules(app: &AppHandle) -> Vec<PronunciationRule> {
+    let store = app
+        .store(SETTINGS_STORE_PATH)
+        .expect("Failed to initialize store");
+    store
+        .get(PRONUNCIATION_RULES_KEY)
+        .map(crate::pronunciation::rules_from_json)
+        .unwrap_or_default()
+}
+
+/// Run `mutate` on the stored dictionary and save the result, atomically with
+/// respect to other dictionary mutations. Nothing is saved if `mutate` fails.
+pub fn mutate_pronunciation_rules<R>(
+    app: &AppHandle,
+    mutate: impl FnOnce(&mut Vec<PronunciationRule>) -> Result<R, String>,
+) -> Result<R, String> {
+    let _guard = PRONUNCIATION_RULES_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let mut rules = get_pronunciation_rules(app);
+    let result = mutate(&mut rules)?;
+    let store = app
+        .store(SETTINGS_STORE_PATH)
+        .expect("Failed to initialize store");
+    store.set(
+        PRONUNCIATION_RULES_KEY,
+        serde_json::to_value(&rules).map_err(|e| e.to_string())?,
+    );
+    Ok(result)
 }
 
 pub fn get_bindings(app: &AppHandle) -> HashMap<String, ShortcutBinding> {
@@ -584,28 +620,29 @@ mod tests {
     }
 
     #[test]
-    fn pronunciation_rules_default_to_empty_and_round_trip() {
-        let defaults = get_default_settings();
-        assert!(defaults.pronunciation_rules.is_empty());
+    fn malformed_pronunciation_rules_inside_settings_do_not_reset_them() {
+        // The dictionary lives under its own store key. A broken copy left
+        // inside the settings object must not make the settings fall back to
+        // defaults.
+        let stored = r#"{
+            "bindings": {},
+            "audio_feedback": true,
+            "tts_speed": 1.4,
+            "selected_kokoro_voice": "pf_dora",
+            "pronunciation_rules": null
+        }"#;
+        let parsed: AppSettings = serde_json::from_str(stored).unwrap();
+        assert!(parsed.audio_feedback);
+        assert_eq!(parsed.tts_speed, 1.4);
+        assert_eq!(parsed.selected_kokoro_voice.as_deref(), Some("pf_dora"));
 
-        let minimal = serde_json::json!({
-            "bindings": serde_json::to_value(&defaults.bindings).unwrap(),
-            "audio_feedback": false,
-        });
-        let parsed: AppSettings = serde_json::from_value(minimal).unwrap();
-        assert!(parsed.pronunciation_rules.is_empty());
-
-        let mut settings = get_default_settings();
-        settings.pronunciation_rules = vec![crate::pronunciation::PronunciationRule {
-            id: "1".to_string(),
-            term: "fazer.ai".to_string(),
-            replacement: "fazer ponto ai".to_string(),
-            case_sensitive: false,
-            enabled: true,
-        }];
-        let json = serde_json::to_value(&settings).unwrap();
-        let parsed: AppSettings = serde_json::from_value(json).unwrap();
-        assert_eq!(parsed.pronunciation_rules, settings.pronunciation_rules);
+        let stored = r#"{
+            "bindings": {},
+            "audio_feedback": true,
+            "pronunciation_rules": [{"id": "1", "term": "GitHub"}]
+        }"#;
+        let parsed: AppSettings = serde_json::from_str(stored).unwrap();
+        assert!(parsed.audio_feedback);
     }
 
     #[test]

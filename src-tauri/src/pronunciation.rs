@@ -7,6 +7,9 @@
 
 use serde::{Deserialize, Serialize};
 use specta::Type;
+use unicode_normalization::char::is_combining_mark;
+use unicode_normalization::UnicodeNormalization;
+use unicode_segmentation::UnicodeSegmentation;
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Type)]
 pub struct PronunciationRule {
@@ -26,54 +29,65 @@ fn default_enabled() -> bool {
 /// Apply every enabled rule to `text`.
 ///
 /// Matching rules:
+/// - Text and terms are compared in a canonical form: Unicode NFC (so "café"
+///   typed composed matches a decomposed copy), curly quotes and apostrophes
+///   folded to straight ones, "…" read as "...", and any run of whitespace
+///   read as one space. The output keeps the original text around matches.
+/// - A term matches whole user-perceived characters (graphemes), never part
+///   of one, so a base letter never matches without its combining marks.
 /// - A term matches as a whole word: where the term starts (or ends) with a
-///   letter, digit or `_`, the neighbouring character in the text must not be
-///   one. Accented letters, including decomposed ones, count as letters.
-///   Where the term starts (or ends) with punctuation, as in "C++", no
+///   letter, digit, mark or `_`, the neighbouring character in the text must
+///   not be one. Where it starts (or ends) with punctuation, as in "C++", no
 ///   boundary is required on that side.
 /// - Punctuation inside the term ("fazer.ai", "Node.js") must match exactly.
-///   Whitespace inside the term matches any run of whitespace.
 /// - Case is ignored unless the rule is case-sensitive.
-/// - Longer terms are placed first, so a longer term wins over any shorter
-///   term it overlaps. Between terms of the same length, the earlier rule wins.
+/// - Longer terms (by canonical length) are placed first, so a longer term
+///   wins over any shorter term it overlaps. Between terms of the same length,
+///   the earlier rule wins.
 /// - Every rule matches against the original text only, so a replacement is
 ///   never rewritten again by another rule (or by itself).
 pub fn apply(text: &str, rules: &[PronunciationRule]) -> String {
-    let mut prepared: Vec<(Vec<char>, &PronunciationRule)> = rules
+    let mut prepared: Vec<(TermKey, &PronunciationRule)> = rules
         .iter()
         .filter(|rule| rule.enabled)
-        .map(|rule| (rule.term.trim().chars().collect::<Vec<char>>(), rule))
-        .filter(|(term, _)| !term.is_empty())
+        .map(|rule| (TermKey::new(&rule.term, rule.case_sensitive), rule))
+        .filter(|(key, _)| !key.units.is_empty())
         .collect();
-    if prepared.is_empty() {
+    if prepared.is_empty() || text.is_empty() {
         return text.to_string();
     }
     // Stable sort: equal lengths keep the user's order.
-    prepared.sort_by_key(|(term, _)| std::cmp::Reverse(term.len()));
+    prepared.sort_by_key(|(key, _)| std::cmp::Reverse(key.units.len()));
 
-    let chars: Vec<char> = text.chars().collect();
-    let mut claimed = vec![false; chars.len()];
-    // (start, end, replacement), in char indices of `chars`.
+    let segments = segment(text);
+    let exact = View::new(&segments, false);
+    let folded = View::new(&segments, true);
+    let count = segments.len();
+    let mut claimed = vec![false; count];
+    // (start byte, end byte, replacement) in `text`.
     let mut matches: Vec<(usize, usize, &str)> = Vec::new();
 
-    for (term, rule) in &prepared {
-        let mut start = 0;
-        while start < chars.len() {
-            if claimed[start] {
-                start += 1;
+    for (key, rule) in &prepared {
+        let view = if rule.case_sensitive { &exact } else { &folded };
+        let mut c = 0;
+        while c < count {
+            if claimed[c] || (key.starts_word && c > 0 && segments[c - 1].is_word) {
+                c += 1;
                 continue;
             }
-            let Some(end) = match_at(&chars, start, term, rule.case_sensitive) else {
-                start += 1;
+            let Some(k) = view.match_at(c, &key.units) else {
+                c += 1;
                 continue;
             };
-            if claimed[start..end].iter().any(|c| *c) || !has_boundaries(&chars, start, end, term) {
-                start += 1;
+            if claimed[c..k].iter().any(|taken| *taken)
+                || (key.ends_word && k < count && segments[k].is_word)
+            {
+                c += 1;
                 continue;
             }
-            claimed[start..end].iter_mut().for_each(|c| *c = true);
-            matches.push((start, end, rule.replacement.as_str()));
-            start = end;
+            claimed[c..k].iter_mut().for_each(|taken| *taken = true);
+            matches.push((segments[c].start, segments[k - 1].end, &rule.replacement));
+            c = k;
         }
     }
 
@@ -85,11 +99,11 @@ pub fn apply(text: &str, rules: &[PronunciationRule]) -> String {
     let mut output = String::with_capacity(text.len());
     let mut cursor = 0;
     for (start, end, replacement) in matches {
-        output.extend(&chars[cursor..start]);
+        output.push_str(&text[cursor..start]);
         output.push_str(replacement);
         cursor = end;
     }
-    output.extend(&chars[cursor..]);
+    output.push_str(&text[cursor..]);
     output
 }
 
@@ -99,7 +113,6 @@ pub struct PronunciationRuleInput {
     pub term: String,
     pub replacement: String,
     pub case_sensitive: bool,
-    pub enabled: bool,
 }
 
 /// Validate `input` and append it to `rules` under `id`.
@@ -108,7 +121,7 @@ pub fn add_rule(
     id: String,
     input: PronunciationRuleInput,
 ) -> Result<PronunciationRule, String> {
-    let rule = validated_rule(rules, id, input)?;
+    let rule = validated_rule(rules, id, input, true)?;
     rules.push(rule.clone());
     Ok(rule)
 }
@@ -123,9 +136,35 @@ pub fn update_rule(
         .iter()
         .position(|rule| rule.id == id)
         .ok_or_else(|| format!("Pronunciation rule not found: {id}"))?;
-    let rule = validated_rule(rules, id.to_string(), input)?;
+    let rule = validated_rule(rules, id.to_string(), input, rules[index].enabled)?;
     rules[index] = rule.clone();
     Ok(rule)
+}
+
+/// Turn the rule with `id` on or off, leaving its other fields alone.
+pub fn set_rule_enabled(
+    rules: &mut [PronunciationRule],
+    id: &str,
+    enabled: bool,
+) -> Result<PronunciationRule, String> {
+    let rule = rules
+        .iter_mut()
+        .find(|rule| rule.id == id)
+        .ok_or_else(|| format!("Pronunciation rule not found: {id}"))?;
+    rule.enabled = enabled;
+    Ok(rule.clone())
+}
+
+/// Decode a stored dictionary, dropping entries that do not parse. Anything
+/// that is not a list (null included) is an empty dictionary.
+pub fn rules_from_json(value: serde_json::Value) -> Vec<PronunciationRule> {
+    match value {
+        serde_json::Value::Array(items) => items
+            .into_iter()
+            .filter_map(|item| serde_json::from_value(item).ok())
+            .collect(),
+        _ => Vec::new(),
+    }
 }
 
 /// Remove the rule with `id`.
@@ -144,16 +183,19 @@ fn validated_rule(
     rules: &[PronunciationRule],
     id: String,
     input: PronunciationRuleInput,
+    enabled: bool,
 ) -> Result<PronunciationRule, String> {
     let term = input.term.trim().to_string();
     if term.is_empty() {
         return Err("The term cannot be empty".to_string());
     }
+    let exact = TermKey::new(&term, true).units;
+    let folded = TermKey::new(&term, false).units;
     let duplicate = rules.iter().any(|other| {
         other.id != id
-            && (other.term.trim() == term
+            && (TermKey::new(&other.term, true).units == exact
                 || ((!other.case_sensitive || !input.case_sensitive)
-                    && other.term.trim().to_lowercase() == term.to_lowercase()))
+                    && TermKey::new(&other.term, false).units == folded))
     });
     if duplicate {
         return Err(format!("A rule for \"{term}\" already exists"));
@@ -163,15 +205,16 @@ fn validated_rule(
         term,
         replacement: input.replacement,
         case_sensitive: input.case_sensitive,
-        enabled: input.enabled,
+        enabled,
     })
 }
 
-/// Rules to use for one read instead of the saved dictionary. The settings
-/// screen uses it to preview a rule before it is saved. Holds a single entry:
-/// a newer preview replaces an older one that never reached synthesis.
+/// Final text to speak for one read, already rewritten by the dictionary.
+/// The settings screen uses it to preview a rule (saved or not) without the
+/// Markdown speech renderer touching the term. Holds a single entry: a newer
+/// preview replaces an older one that never reached synthesis.
 pub struct PreviewOverride {
-    slot: std::sync::Mutex<Option<(u64, Vec<PronunciationRule>)>>,
+    slot: std::sync::Mutex<Option<(u64, String)>>,
 }
 
 impl PreviewOverride {
@@ -181,15 +224,15 @@ impl PreviewOverride {
         }
     }
 
-    pub fn set(&self, request_id: u64, rules: Vec<PronunciationRule>) {
-        *self.slot.lock().unwrap_or_else(|e| e.into_inner()) = Some((request_id, rules));
+    pub fn set(&self, request_id: u64, text: String) {
+        *self.slot.lock().unwrap_or_else(|e| e.into_inner()) = Some((request_id, text));
     }
 
     /// Take the override registered for `request_id`, if any.
-    pub fn take(&self, request_id: u64) -> Option<Vec<PronunciationRule>> {
+    pub fn take(&self, request_id: u64) -> Option<String> {
         let mut slot = self.slot.lock().unwrap_or_else(|e| e.into_inner());
         match slot.take() {
-            Some((id, rules)) if id == request_id => Some(rules),
+            Some((id, text)) if id == request_id => Some(text),
             other => {
                 *slot = other;
                 None
@@ -201,12 +244,13 @@ impl PreviewOverride {
 /// Preview rules registered by the settings screen.
 pub static PREVIEW: PreviewOverride = PreviewOverride::new();
 
-/// Apply the dictionary to the text of read `request_id`: the preview rules
-/// registered for it, or else the saved rules.
+/// Apply the saved dictionary to the text of read `request_id`. A preview
+/// read gets its precomputed text instead.
 pub fn apply_for_request(app: &tauri::AppHandle, request_id: u64, text: &str) -> String {
-    let rules = PREVIEW
-        .take(request_id)
-        .unwrap_or_else(|| crate::settings::get_settings(app).pronunciation_rules);
+    if let Some(preview) = PREVIEW.take(request_id) {
+        return preview;
+    }
+    let rules = crate::settings::get_pronunciation_rules(app);
     let output = apply(text, &rules);
     if output != text {
         log::debug!(
@@ -218,60 +262,138 @@ pub fn apply_for_request(app: &tauri::AppHandle, request_id: u64, text: &str) ->
     output
 }
 
-/// Try to match `term` at `start`. Returns the exclusive end index on success.
-fn match_at(text: &[char], start: usize, term: &[char], case_sensitive: bool) -> Option<usize> {
-    let mut t = start;
-    let mut k = 0;
-    while k < term.len() {
-        if term[k].is_whitespace() {
-            // One or more whitespace characters in the text, however many
-            // the term has.
-            if !text.get(t)?.is_whitespace() {
-                return None;
+/// A piece of text in matching order: one grapheme, or a whole run of
+/// whitespace, with its byte span in the original string.
+struct Segment {
+    start: usize,
+    end: usize,
+    /// Canonical form: NFC with punctuation folded, or " " for whitespace.
+    canonical: String,
+    is_word: bool,
+}
+
+fn segment(text: &str) -> Vec<Segment> {
+    let mut segments: Vec<Segment> = Vec::new();
+    for (start, grapheme) in text.grapheme_indices(true) {
+        let end = start + grapheme.len();
+        if grapheme.chars().all(char::is_whitespace) {
+            if let Some(last) = segments.last_mut().filter(|s| s.canonical == " ") {
+                last.end = end;
+                continue;
             }
-            while text.get(t).is_some_and(|c| c.is_whitespace()) {
-                t += 1;
-            }
-            while term.get(k).is_some_and(|c| c.is_whitespace()) {
-                k += 1;
-            }
+            segments.push(Segment {
+                start,
+                end,
+                canonical: " ".to_string(),
+                is_word: false,
+            });
             continue;
         }
-        if !chars_match(*text.get(t)?, term[k], case_sensitive) {
-            return None;
-        }
-        t += 1;
-        k += 1;
+        segments.push(Segment {
+            start,
+            end,
+            canonical: canonical_grapheme(grapheme),
+            is_word: grapheme.chars().any(is_word_char),
+        });
     }
-    Some(t)
+    segments
 }
 
-fn chars_match(a: char, b: char, case_sensitive: bool) -> bool {
-    a == b || (!case_sensitive && a.to_lowercase().eq(b.to_lowercase()))
+fn canonical_grapheme(grapheme: &str) -> String {
+    let mut out = String::with_capacity(grapheme.len());
+    for c in grapheme.nfc() {
+        match c {
+            '\u{2018}' | '\u{2019}' | '\u{201B}' | '\u{02BC}' | '\u{2032}' => out.push('\''),
+            '\u{201C}' | '\u{201D}' | '\u{201E}' | '\u{201F}' | '\u{2033}' => out.push('"'),
+            '\u{2026}' => out.push_str("..."),
+            other => out.push(other),
+        }
+    }
+    out
 }
 
-fn has_boundaries(text: &[char], start: usize, end: usize, term: &[char]) -> bool {
-    let needs_left = term.first().is_some_and(|c| is_word_char(*c));
-    let needs_right = term.last().is_some_and(|c| is_word_char(*c));
-    let left_ok = !needs_left || start == 0 || !is_word_char(text[start - 1]);
-    let right_ok = !needs_right || text.get(end).is_none_or(|c| !is_word_char(*c));
-    left_ok && right_ok
+fn fold_case(canonical: &str) -> impl Iterator<Item = char> + '_ {
+    canonical
+        .chars()
+        .flat_map(char::to_lowercase)
+        .map(|c| if c == '\u{03C2}' { '\u{03C3}' } else { c })
 }
 
 fn is_word_char(c: char) -> bool {
     c.is_alphanumeric() || c == '_' || is_combining_mark(c)
 }
 
-/// Combining marks, so "cafe" followed by U+0301 reads as one word ("café").
-fn is_combining_mark(c: char) -> bool {
-    matches!(
-        c,
-        '\u{0300}'..='\u{036F}'
-            | '\u{1AB0}'..='\u{1AFF}'
-            | '\u{1DC0}'..='\u{1DFF}'
-            | '\u{20D0}'..='\u{20FF}'
-            | '\u{FE20}'..='\u{FE2F}'
-    )
+/// A term in the same canonical units as `View`.
+struct TermKey {
+    units: Vec<char>,
+    starts_word: bool,
+    ends_word: bool,
+}
+
+impl TermKey {
+    fn new(term: &str, case_sensitive: bool) -> Self {
+        let segments = segment(term.trim());
+        let mut units = Vec::new();
+        for s in &segments {
+            if case_sensitive {
+                units.extend(s.canonical.chars());
+            } else {
+                units.extend(fold_case(&s.canonical));
+            }
+        }
+        Self {
+            units,
+            starts_word: segments.first().is_some_and(|s| s.is_word),
+            ends_word: segments.last().is_some_and(|s| s.is_word),
+        }
+    }
+}
+
+/// The text as one sequence of canonical units, with the unit offset where
+/// each segment starts.
+struct View {
+    units: Vec<char>,
+    /// `first_unit[i]` is where segment `i` starts. Has one extra entry for
+    /// the end of the text.
+    first_unit: Vec<usize>,
+    /// Segment that starts at a given unit offset, if any.
+    segment_at_unit: Vec<Option<usize>>,
+}
+
+impl View {
+    fn new(segments: &[Segment], fold: bool) -> Self {
+        let mut units = Vec::new();
+        let mut first_unit = Vec::with_capacity(segments.len() + 1);
+        for s in segments {
+            first_unit.push(units.len());
+            if fold {
+                units.extend(fold_case(&s.canonical));
+            } else {
+                units.extend(s.canonical.chars());
+            }
+        }
+        first_unit.push(units.len());
+        let mut segment_at_unit = vec![None; units.len() + 1];
+        for (index, unit) in first_unit.iter().enumerate() {
+            segment_at_unit[*unit] = Some(index);
+        }
+        Self {
+            units,
+            first_unit,
+            segment_at_unit,
+        }
+    }
+
+    /// If `term` matches starting at segment `start` and ends on a segment
+    /// boundary, return the exclusive end segment.
+    fn match_at(&self, start: usize, term: &[char]) -> Option<usize> {
+        let from = self.first_unit[start];
+        let to = from + term.len();
+        if to > self.units.len() || self.units[from..to] != *term {
+            return None;
+        }
+        self.segment_at_unit[to]
+    }
 }
 
 #[cfg(test)]
@@ -541,7 +663,6 @@ mod tests {
             term: term.to_string(),
             replacement: replacement.to_string(),
             case_sensitive: false,
-            enabled: true,
         }
     }
 
@@ -591,12 +712,10 @@ mod tests {
     fn update_rule_replaces_fields_in_place() {
         let mut rules = vec![rule("A", "a"), rule("B", "b"), rule("C", "c")];
         let mut changed = input(" Bê ", "bê");
-        changed.enabled = false;
         changed.case_sensitive = true;
         let updated = update_rule(&mut rules, "B", changed).unwrap();
         assert_eq!(updated.id, "B");
         assert_eq!(updated.term, "Bê");
-        assert!(!updated.enabled);
         assert!(updated.case_sensitive);
         assert_eq!(rules[1], updated);
         assert_eq!(rules[0].term, "A");
@@ -636,19 +755,150 @@ mod tests {
     #[test]
     fn preview_override_is_taken_once_for_its_request() {
         let preview = PreviewOverride::new();
-        preview.set(7, vec![rule("A", "a")]);
+        preview.set(7, "a".to_string());
         assert_eq!(preview.take(6), None);
-        assert_eq!(preview.take(7), Some(vec![rule("A", "a")]));
+        assert_eq!(preview.take(7), Some("a".to_string()));
         assert_eq!(preview.take(7), None);
     }
 
     #[test]
     fn newer_preview_replaces_an_older_one() {
         let preview = PreviewOverride::new();
-        preview.set(1, vec![rule("A", "a")]);
-        preview.set(2, vec![rule("B", "b")]);
+        preview.set(1, "a".to_string());
+        preview.set(2, "b".to_string());
         assert_eq!(preview.take(1), None);
-        assert_eq!(preview.take(2), Some(vec![rule("B", "b")]));
+        assert_eq!(preview.take(2), Some("b".to_string()));
+    }
+
+    #[test]
+    fn update_rule_keeps_the_enabled_flag() {
+        let mut off = rule("A", "a");
+        off.enabled = false;
+        let mut rules = vec![off];
+        let updated = update_rule(&mut rules, "A", input("A", "á")).unwrap();
+        assert!(!updated.enabled);
+        assert!(!rules[0].enabled);
+    }
+
+    #[test]
+    fn set_rule_enabled_changes_only_the_flag() {
+        let mut rules = vec![rule("A", "a"), rule("B", "b")];
+        let updated = set_rule_enabled(&mut rules, "B", false).unwrap();
+        assert!(!updated.enabled);
+        assert_eq!(updated.term, "B");
+        assert_eq!(updated.replacement, "b");
+        assert!(rules[0].enabled);
+        assert!(!rules[1].enabled);
+        assert!(set_rule_enabled(&mut rules, "missing", true).is_err());
+    }
+
+    #[test]
+    fn rules_from_json_drops_invalid_entries_and_keeps_the_rest() {
+        let stored: serde_json::Value = serde_json::from_str(
+            r#"[
+                {"id": "1", "term": "GitHub", "replacement": "Guít-râb"},
+                {"id": "2", "term": "sem substituição"},
+                null,
+                "texto solto",
+                {"id": "3", "term": "fazer.ai", "replacement": "fazer ponto ai",
+                 "case_sensitive": true, "enabled": false}
+            ]"#,
+        )
+        .unwrap();
+        let rules = rules_from_json(stored);
+        assert_eq!(rules.len(), 2);
+        assert_eq!(rules[0].term, "GitHub");
+        assert!(rules[0].enabled);
+        assert_eq!(rules[1].term, "fazer.ai");
+        assert!(rules[1].case_sensitive);
+        assert!(!rules[1].enabled);
+    }
+
+    #[test]
+    fn rules_from_json_treats_non_lists_as_empty() {
+        assert!(rules_from_json(serde_json::Value::Null).is_empty());
+        assert!(rules_from_json(serde_json::json!({"id": "1"})).is_empty());
+        assert!(rules_from_json(serde_json::json!("x")).is_empty());
+    }
+
+    #[test]
+    fn straight_and_curly_apostrophes_match_each_other() {
+        let straight = [rule("don't", "dont")];
+        let curly = [rule("don’t", "dont")];
+        assert_eq!(apply("I don’t know", &straight), "I dont know");
+        assert_eq!(apply("I don't know", &curly), "I dont know");
+        assert_eq!(apply("“GitHub”", &[rule("\"GitHub\"", "X")]), "X");
+    }
+
+    #[test]
+    fn composed_term_matches_decomposed_text() {
+        let rules = [rule("café", "cafezinho")];
+        assert_eq!(
+            apply("um cafe\u{301} quente", &rules),
+            "um cafezinho quente"
+        );
+        assert_eq!(apply("CAFE\u{301}", &rules), "cafezinho");
+    }
+
+    #[test]
+    fn decomposed_term_matches_composed_text() {
+        let rules = [rule("cafe\u{301}", "cafezinho")];
+        assert_eq!(apply("um café quente", &rules), "um cafezinho quente");
+    }
+
+    #[test]
+    fn text_around_a_decomposed_match_is_preserved() {
+        let rules = [rule("GitHub", "Guít-râb")];
+        let text = "cafe\u{301} no GitHub, pa\u{303}o";
+        assert_eq!(apply(text, &rules), "cafe\u{301} no Guít-râb, pa\u{303}o");
+    }
+
+    #[test]
+    fn spacing_marks_are_part_of_the_word() {
+        // U+093F (vowel sign I) is a spacing mark outside the Latin ranges.
+        let rules = [rule("क", "ka")];
+        assert_eq!(apply("कि", &rules), "कि");
+        assert_eq!(apply("क कि", &rules), "ka कि");
+    }
+
+    #[test]
+    fn case_insensitive_matching_folds_greek_sigma() {
+        let rules = [rule("ΟΣ", "x")];
+        assert_eq!(apply("οσ ος", &rules), "x x");
+    }
+
+    #[test]
+    fn padded_whitespace_does_not_change_priority() {
+        // "A    B" is the same three-character term as "A B", so the longer
+        // "B C D" still wins.
+        let rules = [rule("A    B", "1"), rule("B C D", "2")];
+        assert_eq!(apply("A B C D", &rules), "A 2");
+    }
+
+    #[test]
+    fn duplicates_are_detected_on_canonical_terms() {
+        let mut rules = vec![rule("A B", "1")];
+        assert!(add_rule(&mut rules, "2".into(), input("A    B", "x")).is_err());
+        let mut rules = vec![rule("ΟΣ", "1")];
+        assert!(add_rule(&mut rules, "2".into(), input("οσ", "x")).is_err());
+        let mut rules = vec![rule("café", "1")];
+        assert!(add_rule(&mut rules, "2".into(), input("cafe\u{301}", "x")).is_err());
+        let mut rules = vec![rule("don't", "1")];
+        assert!(add_rule(&mut rules, "2".into(), input("don’t", "x")).is_err());
+    }
+
+    #[test]
+    fn long_near_match_inside_one_word_is_fast() {
+        let term = format!("{}b", "a".repeat(10_000));
+        let text = "a".repeat(100_000);
+        let rules = [rule(&term, "x")];
+        let started = std::time::Instant::now();
+        assert_eq!(apply(&text, &rules), text);
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(2),
+            "took {:?}",
+            started.elapsed()
+        );
     }
 
     #[test]

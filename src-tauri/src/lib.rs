@@ -355,6 +355,7 @@ pub fn run() {
         commands::pronunciation::get_pronunciation_rules,
         commands::pronunciation::add_pronunciation_rule,
         commands::pronunciation::update_pronunciation_rule,
+        commands::pronunciation::set_pronunciation_rule_enabled,
         commands::pronunciation::remove_pronunciation_rule,
         commands::pronunciation::preview_pronunciation,
         commands::resize_overlay,

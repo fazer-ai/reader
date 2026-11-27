@@ -43,9 +43,9 @@ pub fn init_shortcuts(app: &AppHandle) {
                 warn!("Falling back to Tauri global shortcut implementation and saving fallback to settings");
 
                 // Update settings to persist the fallback so we don't retry HandyKeys on next launch
-                let mut settings = settings::get_settings(app);
-                settings.keyboard_implementation = KeyboardImplementation::Tauri;
-                settings::write_settings(app, settings);
+                settings::update_settings(app, |s| {
+                    s.keyboard_implementation = KeyboardImplementation::Tauri
+                });
 
                 tauri_impl::init_shortcuts(app);
             }
@@ -125,7 +125,7 @@ pub fn change_binding(
         return Err("Binding cannot be empty".to_string());
     }
 
-    let mut settings = settings::get_settings(&app);
+    let settings = settings::get_settings(&app);
 
     // Get the binding to modify, or create it from defaults if it doesn't exist
     let binding_to_modify = match settings.bindings.get(&id) {
@@ -159,8 +159,9 @@ pub fn change_binding(
     if id == "play_pause" {
         if let Some(mut b) = settings.bindings.get(&id).cloned() {
             b.current_binding = binding;
-            settings.bindings.insert(id.clone(), b.clone());
-            settings::write_settings(&app, settings);
+            settings::update_settings(&app, |s| {
+                s.bindings.insert(id.clone(), b.clone());
+            });
             return Ok(BindingResponse {
                 success: true,
                 binding: Some(b.clone()),
@@ -198,10 +199,9 @@ pub fn change_binding(
     }
 
     // Update the binding in the settings
-    settings.bindings.insert(id, updated_binding.clone());
-
-    // Save the settings
-    settings::write_settings(&app, settings);
+    settings::update_settings(&app, |s| {
+        s.bindings.insert(id, updated_binding.clone());
+    });
 
     // Return the updated binding
     Ok(BindingResponse {
@@ -288,9 +288,7 @@ pub fn change_keyboard_implementation_setting(
     unregister_all_shortcuts(&app, current_impl);
 
     // Update the setting
-    let mut settings = settings::get_settings(&app);
-    settings.keyboard_implementation = new_impl;
-    settings::write_settings(&app, settings);
+    settings::update_settings(&app, |s| s.keyboard_implementation = new_impl);
 
     // Initialize new implementation if needed (HandyKeys needs state)
     if new_impl == KeyboardImplementation::HandyKeys && initialize_handy_keys_with_rollback(&app)? {
@@ -394,7 +392,8 @@ fn register_all_shortcuts_for_implementation(
 ) -> Vec<String> {
     let mut reset_bindings = Vec::new();
     let default_bindings = settings::get_default_settings().bindings;
-    let mut current_settings = settings::get_settings(app);
+    let current_settings = settings::get_settings(app);
+    let mut reset_to_default = Vec::new();
 
     for (id, default_binding) in &default_bindings {
         // Skip dynamically-managed shortcuts
@@ -419,9 +418,7 @@ fn register_all_shortcuts_for_implementation(
 
             // Reset to default
             binding.current_binding = default_binding.current_binding.clone();
-            current_settings
-                .bindings
-                .insert(id.clone(), binding.clone());
+            reset_to_default.push((id.clone(), binding.clone()));
             reset_bindings.push(id.clone());
         }
 
@@ -440,8 +437,12 @@ fn register_all_shortcuts_for_implementation(
     }
 
     // Save settings if any bindings were reset
-    if !reset_bindings.is_empty() {
-        settings::write_settings(app, current_settings);
+    if !reset_to_default.is_empty() {
+        settings::update_settings(app, |s| {
+            for (id, binding) in reset_to_default {
+                s.bindings.insert(id, binding);
+            }
+        });
     }
 
     reset_bindings
@@ -456,9 +457,9 @@ fn initialize_handy_keys_with_rollback(app: &AppHandle) -> Result<bool, String> 
     if let Err(e) = handy_keys::init_shortcuts(app) {
         error!("Failed to initialize HandyKeys: {}", e);
         // Rollback to Tauri
-        let mut settings = settings::get_settings(app);
-        settings.keyboard_implementation = KeyboardImplementation::Tauri;
-        settings::write_settings(app, settings);
+        settings::update_settings(app, |s| {
+            s.keyboard_implementation = KeyboardImplementation::Tauri
+        });
         tauri_impl::init_shortcuts(app);
         return Err(format!(
             "Failed to initialize HandyKeys: {}. Reverted to Tauri.",
@@ -477,9 +478,7 @@ fn initialize_handy_keys_with_rollback(app: &AppHandle) -> Result<bool, String> 
 #[tauri::command]
 #[specta::specta]
 pub fn change_show_close_button_setting(app: AppHandle, enabled: bool) -> Result<(), String> {
-    let mut settings = settings::get_settings(&app);
-    settings.show_close_button = enabled;
-    settings::write_settings(&app, settings);
+    settings::update_settings(&app, |s| s.show_close_button = enabled);
 
     // Notify frontend
     let _ = app.emit(
@@ -496,25 +495,20 @@ pub fn change_show_close_button_setting(app: AppHandle, enabled: bool) -> Result
 #[tauri::command]
 #[specta::specta]
 pub fn change_audio_feedback_setting(app: AppHandle, enabled: bool) -> Result<(), String> {
-    let mut settings = settings::get_settings(&app);
-    settings.audio_feedback = enabled;
-    settings::write_settings(&app, settings);
+    settings::update_settings(&app, |s| s.audio_feedback = enabled);
     Ok(())
 }
 
 #[tauri::command]
 #[specta::specta]
 pub fn change_audio_feedback_volume_setting(app: AppHandle, volume: f32) -> Result<(), String> {
-    let mut settings = settings::get_settings(&app);
-    settings.audio_feedback_volume = volume;
-    settings::write_settings(&app, settings);
+    settings::update_settings(&app, |s| s.audio_feedback_volume = volume);
     Ok(())
 }
 
 #[tauri::command]
 #[specta::specta]
 pub fn change_sound_theme_setting(app: AppHandle, theme: String) -> Result<(), String> {
-    let mut settings = settings::get_settings(&app);
     let parsed = match theme.as_str() {
         "marimba" => SoundTheme::Marimba,
         "pop" => SoundTheme::Pop,
@@ -524,35 +518,30 @@ pub fn change_sound_theme_setting(app: AppHandle, theme: String) -> Result<(), S
             SoundTheme::Marimba
         }
     };
-    settings.sound_theme = parsed;
-    settings::write_settings(&app, settings);
+    settings::update_settings(&app, |s| s.sound_theme = parsed);
     Ok(())
 }
 
 #[tauri::command]
 #[specta::specta]
 pub fn change_selected_language_setting(app: AppHandle, language: String) -> Result<(), String> {
-    let mut settings = settings::get_settings(&app);
-    settings.selected_language = language;
-    settings::write_settings(&app, settings);
+    settings::update_settings(&app, |s| s.selected_language = language);
     Ok(())
 }
 
 #[tauri::command]
 #[specta::specta]
 pub fn change_kokoro_voice_setting(app: AppHandle, voice: Option<String>) -> Result<(), String> {
-    let mut settings = settings::get_settings(&app);
-    settings.selected_kokoro_voice = voice
+    let voice = voice
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty());
-    settings::write_settings(&app, settings);
+    settings::update_settings(&app, |s| s.selected_kokoro_voice = voice);
     Ok(())
 }
 
 #[tauri::command]
 #[specta::specta]
 pub fn change_overlay_position_setting(app: AppHandle, position: String) -> Result<(), String> {
-    let mut settings = settings::get_settings(&app);
     let parsed = match position.as_str() {
         "none" => OverlayPosition::None,
         "top" => OverlayPosition::Top,
@@ -562,8 +551,7 @@ pub fn change_overlay_position_setting(app: AppHandle, position: String) -> Resu
             OverlayPosition::Bottom
         }
     };
-    settings.overlay_position = parsed;
-    settings::write_settings(&app, settings);
+    settings::update_settings(&app, |s| s.overlay_position = parsed);
 
     // Update overlay position without recreating window
     crate::utils::update_overlay_position(&app);
@@ -574,18 +562,15 @@ pub fn change_overlay_position_setting(app: AppHandle, position: String) -> Resu
 #[tauri::command]
 #[specta::specta]
 pub fn change_model_unload_timeout_setting(app: AppHandle, timeout: String) -> Result<(), String> {
-    let mut settings = settings::get_settings(&app);
-    settings.model_unload_timeout = ModelUnloadTimeout::from_setting_value(&timeout)?;
-    settings::write_settings(&app, settings);
+    let timeout = ModelUnloadTimeout::from_setting_value(&timeout)?;
+    settings::update_settings(&app, |s| s.model_unload_timeout = timeout);
     Ok(())
 }
 
 #[tauri::command]
 #[specta::specta]
 pub fn change_debug_mode_setting(app: AppHandle, enabled: bool) -> Result<(), String> {
-    let mut settings = settings::get_settings(&app);
-    settings.debug_mode = enabled;
-    settings::write_settings(&app, settings);
+    settings::update_settings(&app, |s| s.debug_mode = enabled);
 
     // Emit event to notify frontend of debug mode change
     let _ = app.emit(
@@ -602,9 +587,7 @@ pub fn change_debug_mode_setting(app: AppHandle, enabled: bool) -> Result<(), St
 #[tauri::command]
 #[specta::specta]
 pub fn change_start_hidden_setting(app: AppHandle, enabled: bool) -> Result<(), String> {
-    let mut settings = settings::get_settings(&app);
-    settings.start_hidden = enabled;
-    settings::write_settings(&app, settings);
+    settings::update_settings(&app, |s| s.start_hidden = enabled);
 
     // Notify frontend
     let _ = app.emit(
@@ -621,9 +604,7 @@ pub fn change_start_hidden_setting(app: AppHandle, enabled: bool) -> Result<(), 
 #[tauri::command]
 #[specta::specta]
 pub fn change_autostart_setting(app: AppHandle, enabled: bool) -> Result<(), String> {
-    let mut settings = settings::get_settings(&app);
-    settings.autostart_enabled = enabled;
-    settings::write_settings(&app, settings);
+    settings::update_settings(&app, |s| s.autostart_enabled = enabled);
 
     // Apply the autostart setting immediately
     let autostart_manager = app.autolaunch();
@@ -648,9 +629,7 @@ pub fn change_autostart_setting(app: AppHandle, enabled: bool) -> Result<(), Str
 #[tauri::command]
 #[specta::specta]
 pub fn change_update_checks_setting(app: AppHandle, enabled: bool) -> Result<(), String> {
-    let mut settings = settings::get_settings(&app);
-    settings.update_checks_enabled = enabled;
-    settings::write_settings(&app, settings);
+    settings::update_settings(&app, |s| s.update_checks_enabled = enabled);
 
     let _ = app.emit(
         "settings-changed",
@@ -666,9 +645,7 @@ pub fn change_update_checks_setting(app: AppHandle, enabled: bool) -> Result<(),
 #[tauri::command]
 #[specta::specta]
 pub fn change_app_language_setting(app: AppHandle, language: String) -> Result<(), String> {
-    let mut settings = settings::get_settings(&app);
-    settings.app_language = language.clone();
-    settings::write_settings(&app, settings);
+    settings::update_settings(&app, |s| s.app_language = language.clone());
 
     // Refresh the tray menu with the new language
     tray::update_tray_menu(&app, Some(&language));
@@ -679,9 +656,7 @@ pub fn change_app_language_setting(app: AppHandle, language: String) -> Result<(
 #[tauri::command]
 #[specta::specta]
 pub fn change_show_tray_icon_setting(app: AppHandle, enabled: bool) -> Result<(), String> {
-    let mut settings = settings::get_settings(&app);
-    settings.show_tray_icon = enabled;
-    settings::write_settings(&app, settings);
+    settings::update_settings(&app, |s| s.show_tray_icon = enabled);
 
     // Apply change immediately
     tray::set_tray_visibility(&app, enabled);
@@ -692,17 +667,13 @@ pub fn change_show_tray_icon_setting(app: AppHandle, enabled: bool) -> Result<()
 #[tauri::command]
 #[specta::specta]
 pub fn change_tts_speed_setting(app: AppHandle, speed: f32) -> Result<(), String> {
-    let mut settings = settings::get_settings(&app);
-    settings.tts_speed = speed.clamp(0.5, 2.0);
-    settings::write_settings(&app, settings);
+    settings::update_settings(&app, |s| s.tts_speed = speed.clamp(0.5, 2.0));
     Ok(())
 }
 
 #[tauri::command]
 #[specta::specta]
 pub fn change_tts_shorten_first_chunk_setting(app: AppHandle, enabled: bool) -> Result<(), String> {
-    let mut settings = settings::get_settings(&app);
-    settings.tts_shorten_first_chunk = enabled;
-    settings::write_settings(&app, settings);
+    settings::update_settings(&app, |s| s.tts_shorten_first_chunk = enabled);
     Ok(())
 }

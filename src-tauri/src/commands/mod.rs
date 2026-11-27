@@ -6,7 +6,7 @@ pub mod preprocess;
 use crate::managers::history::HistoryManager;
 use crate::managers::model::ModelManager;
 use crate::managers::tts::{TTSManager, MODEL_ID as TTS_MODEL_ID};
-use crate::settings::{get_settings, write_settings, AppSettings, LogLevel};
+use crate::settings::{get_settings, update_settings, AppSettings, LogLevel};
 use crate::utils::cancel_current_operation;
 use serde::Serialize;
 use specta::Type;
@@ -66,9 +66,7 @@ pub fn set_log_level(app: AppHandle, level: LogLevel) -> Result<(), String> {
         std::sync::atomic::Ordering::Relaxed,
     );
 
-    let mut settings = get_settings(&app);
-    settings.log_level = level;
-    write_settings(&app, settings);
+    update_settings(&app, |s| s.log_level = level);
 
     Ok(())
 }

@@ -2,7 +2,7 @@
 
 use crate::preprocess::llm::validate_settings;
 use crate::preprocess::DEFAULT_SYSTEM_PROMPT;
-use crate::settings::{get_settings, write_settings, LlmPreprocessSettings};
+use crate::settings::{get_settings, update_settings, LlmPreprocessSettings};
 use tauri::AppHandle;
 
 #[tauri::command]
@@ -21,9 +21,7 @@ pub fn set_llm_preprocess_settings(
     settings: LlmPreprocessSettings,
 ) -> Result<(), String> {
     validate_settings(&settings)?;
-    let mut app_settings = get_settings(&app);
-    app_settings.llm_preprocess = settings;
-    write_settings(&app, app_settings);
+    update_settings(&app, |s| s.llm_preprocess = settings);
     Ok(())
 }
 

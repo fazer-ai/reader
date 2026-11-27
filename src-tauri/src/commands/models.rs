@@ -1,6 +1,6 @@
 use crate::managers::model::{EngineType, ModelInfo, ModelManager};
 use crate::managers::tts::TTSManager;
-use crate::settings::{get_settings, write_settings};
+use crate::settings::{get_settings, update_settings};
 use std::sync::Arc;
 use tauri::{AppHandle, State};
 
@@ -61,13 +61,13 @@ pub async fn delete_model(
     }
 
     // If deleting the active model, clear the setting
-    let settings = get_settings(&app_handle);
-    let was_selected = settings.selected_model == model_id;
-    if was_selected {
-        let mut settings = get_settings(&app_handle);
-        settings.selected_model = String::new();
-        write_settings(&app_handle, settings);
-    }
+    let was_selected = update_settings(&app_handle, |s| {
+        let selected = s.selected_model == model_id;
+        if selected {
+            s.selected_model.clear();
+        }
+        selected
+    });
 
     // Unload the deleted model. When it was the selection, also cancel the
     // active read and discard a load of it still in flight.
@@ -101,9 +101,7 @@ pub async fn set_active_model(
     }
 
     // Persist the selection
-    let mut settings = get_settings(&app_handle);
-    settings.selected_model = model_id.clone();
-    write_settings(&app_handle, settings);
+    update_settings(&app_handle, |s| s.selected_model = model_id.clone());
 
     // Swap engines if another model is (or was being) used, then preload in
     // the background. `switch_model` cancels the active read and bumps the

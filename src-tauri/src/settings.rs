@@ -3,6 +3,7 @@ use serde::de::{self, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 use specta::Type;
 use std::collections::HashMap;
+use std::sync::Mutex;
 use tauri::AppHandle;
 use tauri_plugin_store::StoreExt;
 
@@ -426,6 +427,9 @@ pub fn get_default_settings() -> AppSettings {
 }
 
 pub fn load_or_create_app_settings(app: &AppHandle) -> AppSettings {
+    let _guard = SETTINGS_WRITE_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
     // Initialize store
     let store = app
         .store(SETTINGS_STORE_PATH)
@@ -474,21 +478,17 @@ pub fn load_or_create_app_settings(app: &AppHandle) -> AppSettings {
     settings
 }
 
-pub fn get_settings(app: &AppHandle) -> AppSettings {
+/// Reads settings and applies in-memory migrations. Returns whether a
+/// migration changed them (the caller persists that under the write lock).
+fn load_settings(app: &AppHandle) -> (AppSettings, bool) {
     let store = app
         .store(SETTINGS_STORE_PATH)
         .expect("Failed to initialize store");
 
-    let mut settings = if let Some(settings_value) = store.get("settings") {
-        serde_json::from_value::<AppSettings>(settings_value).unwrap_or_else(|_| {
-            let default_settings = get_default_settings();
-            store.set("settings", serde_json::to_value(&default_settings).unwrap());
-            default_settings
-        })
-    } else {
-        let default_settings = get_default_settings();
-        store.set("settings", serde_json::to_value(&default_settings).unwrap());
-        default_settings
+    let mut settings = match store.get("settings") {
+        Some(settings_value) => serde_json::from_value::<AppSettings>(settings_value)
+            .unwrap_or_else(|_| get_default_settings()),
+        None => get_default_settings(),
     };
 
     let mut dirty = false;
@@ -502,19 +502,53 @@ pub fn get_settings(app: &AppHandle) -> AppSettings {
         dirty = true;
     }
 
-    if dirty {
-        store.set("settings", serde_json::to_value(&settings).unwrap());
-    }
+    (settings, dirty)
+}
 
+pub fn get_settings(app: &AppHandle) -> AppSettings {
+    let (settings, dirty) = load_settings(app);
+    if dirty {
+        update_settings(app, |_| ());
+    }
     settings
 }
 
-pub fn write_settings(app: &AppHandle, settings: AppSettings) {
+/// Serializes every settings write. Writers never save a whole snapshot
+/// they read earlier: a concurrent change to another field would be undone.
+static SETTINGS_WRITE_LOCK: Mutex<()> = Mutex::new(());
+
+fn save_settings(app: &AppHandle, settings: &AppSettings) {
     let store = app
         .store(SETTINGS_STORE_PATH)
         .expect("Failed to initialize store");
 
-    store.set("settings", serde_json::to_value(&settings).unwrap());
+    store.set("settings", serde_json::to_value(settings).unwrap());
+}
+
+/// Transactional settings change: read, apply `change`, write, all under one
+/// global lock. The only way to write settings.
+pub fn update_settings<R>(app: &AppHandle, change: impl FnOnce(&mut AppSettings) -> R) -> R {
+    update_with(
+        &SETTINGS_WRITE_LOCK,
+        || load_settings(app).0,
+        |settings| save_settings(app, settings),
+        change,
+    )
+}
+
+/// Read-modify-write core of [`update_settings`], generic over the store so
+/// the locking is unit-tested.
+fn update_with<S, R>(
+    lock: &Mutex<()>,
+    load: impl FnOnce() -> S,
+    save: impl FnOnce(&S),
+    change: impl FnOnce(&mut S) -> R,
+) -> R {
+    let _guard = lock.lock().unwrap_or_else(|p| p.into_inner());
+    let mut settings = load();
+    let result = change(&mut settings);
+    save(&settings);
+    result
 }
 
 pub fn get_bindings(app: &AppHandle) -> HashMap<String, ShortcutBinding> {
@@ -663,6 +697,40 @@ mod tests {
         assert_eq!(json["model_unload_timeout"], "min_5");
         let parsed: AppSettings = serde_json::from_value(json).unwrap();
         assert_eq!(parsed.model_unload_timeout, ModelUnloadTimeout::Min5);
+    }
+
+    #[test]
+    fn concurrent_updates_of_different_fields_both_persist() {
+        use std::sync::Arc;
+        use std::thread;
+        use std::time::Duration;
+
+        let lock = Arc::new(Mutex::new(()));
+        let store = Arc::new(Mutex::new(get_default_settings()));
+        let update = |change: fn(&mut AppSettings)| {
+            let lock = Arc::clone(&lock);
+            let store = Arc::clone(&store);
+            thread::spawn(move || {
+                update_with(
+                    &lock,
+                    || {
+                        let snapshot = store.lock().unwrap().clone();
+                        // Both writers read before either saves, without the lock.
+                        thread::sleep(Duration::from_millis(50));
+                        snapshot
+                    },
+                    |s| *store.lock().unwrap() = s.clone(),
+                    change,
+                )
+            })
+        };
+        let a = update(|s| s.selected_model = "remote".into());
+        let b = update(|s| s.llm_preprocess.enabled = true);
+        a.join().unwrap();
+        b.join().unwrap();
+        let saved = store.lock().unwrap().clone();
+        assert_eq!(saved.selected_model, "remote");
+        assert!(saved.llm_preprocess.enabled);
     }
 
     #[test]

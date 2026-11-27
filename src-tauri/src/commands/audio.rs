@@ -1,6 +1,6 @@
 use crate::audio_feedback;
 use crate::audio_toolkit::audio::list_output_devices;
-use crate::settings::{get_settings, write_settings};
+use crate::settings::{get_settings, update_settings};
 use log::warn;
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -61,13 +61,12 @@ pub fn get_available_output_devices() -> Result<Vec<AudioDevice>, String> {
 #[tauri::command]
 #[specta::specta]
 pub fn set_selected_output_device(app: AppHandle, device_name: String) -> Result<(), String> {
-    let mut settings = get_settings(&app);
-    settings.selected_output_device = if device_name == "default" {
+    let device = if device_name == "default" {
         None
     } else {
         Some(device_name)
     };
-    write_settings(&app, settings);
+    update_settings(&app, |s| s.selected_output_device = device);
     Ok(())
 }
 

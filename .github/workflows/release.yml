@@ -22,6 +22,12 @@ permissions: {}
 # request dispatched from main can write to main's cache scope.
 cache-mode: none
 
+# Shared with "Publish release": a build rerun cannot change the draft while
+# it is being checked and published.
+concurrency:
+  group: release-${{ github.repository }}
+  cancel-in-progress: false
+
 jobs:
   prepare:
     runs-on: ubuntu-latest

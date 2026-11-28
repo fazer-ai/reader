@@ -1,11 +1,17 @@
 # escopo: repo github.com/fazer-ai/reader
-# anterior: nenhuma
-# github.com/fazer-ai/reader (fork do Parrot): exemplos fictícios do pré-processamento de texto em pt-BR
-# Valores em R$, CNPJ 12.345.678/0001-90 da "Acme S.A.", telefone (34) 99999-1234 e endereços genéricos
-# são casos de teste e exemplos do prompt padrão (ler dinheiro, CNPJ, telefone e endereço por extenso).
+# anterior: 801a9fa014b3e2c4ec5b0357b8ed52abde4ba815ac4769c3791cd2198ea8b830
+# github.com/fazer-ai/reader (fork do Parrot): exemplos fictícios do pré-processamento de texto em pt-BR.
+# Valores em reais, CNPJ, telefone e endereços genéricos são casos de teste e exemplos do prompt padrão.
+# Acréscimo de 28/11/2026:
+# - normalizador pt-BR determinístico: testes com valores fictícios em reais, inclusive valores enormes para testar overflow.
+# - avisos de terceiros: o ThirdPartyNotices.txt oficial do ONNX Runtime 1.23.2, copiado sem alteração, traz os e-mails dos autores nos textos de licença, e o Cargo.toml herdado do Parrot traz o e-mail do autor original no campo authors.
 src-tauri/src/preprocess/llm.rs [valor]
 src-tauri/src/preprocess/pipeline.rs [valor]
 src-tauri/src/preprocess/pipeline.rs [endereco]
 src-tauri/src/preprocess/cache.rs [valor]
 src-tauri/src/pronunciation.rs [valor]
 src-tauri/src/text_rules.rs [valor]
+src-tauri/src/pt_br_normalizer.rs [valor]
+src-tauri/src/managers/tts.rs [valor]
+licenses/onnxruntime/1.23.2/ThirdPartyNotices.txt [email]
+src-tauri/Cargo.toml [email]

@@ -1,9 +1,11 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { assetName, uploadAssets } from "../../scripts/release/upload-assets";
 
+const sha = (s: string) => createHash("sha256").update(s).digest("hex");
 const dirs: string[] = [];
 afterEach(() => {
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true });
@@ -16,14 +18,22 @@ interface Call {
 }
 
 function fakeGitHub(
-  existing: Array<{ id: number; name: string; state?: string }>,
+  existing: Array<{
+    id: number;
+    name: string;
+    state?: string;
+    digest?: string;
+  }>,
   uploadedSize?: number,
+  draft = true,
 ) {
   const calls: Call[] = [];
   const fetcher = async (url: string | URL | Request, init?: RequestInit) => {
     const method = init?.method ?? "GET";
     const body = init?.body as Uint8Array | undefined;
     calls.push({ method, url: String(url), body: body?.byteLength });
+    if (method === "GET" && /\/releases\/\d+$/.test(String(url)))
+      return Response.json({ id: 1, draft });
     if (method === "GET") return Response.json(existing);
     if (method === "DELETE") return new Response(null, { status: 204 });
     return Response.json(
@@ -57,6 +67,11 @@ describe("upload-assets", () => {
       fetch: gh.fetcher,
     });
     expect(gh.calls).toEqual([
+      {
+        method: "GET",
+        url: "https://api.github.com/repos/fazer-ai/reader/releases/123",
+        body: undefined,
+      },
       {
         method: "GET",
         url: "https://api.github.com/repos/fazer-ai/reader/releases/123/assets?per_page=100",
@@ -105,9 +120,11 @@ describe("upload-assets", () => {
     dirs.push(dir);
     const deb = join(dir, "a.deb");
     writeFileSync(deb, "x");
-    const fetcher = (async (_url: unknown, init?: RequestInit) =>
+    const fetcher = (async (url: unknown, init?: RequestInit) =>
       (init?.method ?? "GET") === "GET"
-        ? Response.json([])
+        ? Response.json(
+            /\/releases\/\d+$/.test(String(url)) ? { draft: true } : [],
+          )
         : new Response("boom", { status: 422 })) as typeof fetch;
     await expect(
       uploadAssets({
@@ -128,7 +145,12 @@ describe("upload-assets", () => {
     writeFileSync(tar, "tar");
     writeFileSync(other, "other");
     const gh = fakeGitHub([
-      { id: 7, name: "x_gpl-sources-aaaaaaaaaaaa.tar", state: "uploaded" },
+      {
+        id: 7,
+        name: "x_gpl-sources-aaaaaaaaaaaa.tar",
+        state: "uploaded",
+        digest: `sha256:${sha("tar")}`,
+      },
       { id: 8, name: "x_appimage-sources-bbbbbbbbbbbb.tar", state: "starter" },
     ]);
     await uploadAssets({
@@ -139,14 +161,63 @@ describe("upload-assets", () => {
       immutable: true,
       fetch: gh.fetcher,
     });
-    // The complete one stays, the half-uploaded one is replaced.
+    // The identical one stays, the half-uploaded one is replaced.
     expect(
       gh.calls.map((c) => `${c.method} ${c.url.split("/").pop()}`),
     ).toEqual([
+      "GET 1",
       "GET assets?per_page=100",
       "DELETE 8",
       "POST assets?name=x_appimage-sources-bbbbbbbbbbbb.tar",
     ]);
+  });
+
+  test("an immutable asset with other bytes under its name stops the upload", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "upload-"));
+    dirs.push(dir);
+    const tar = join(dir, "x_gpl-sources-aaaaaaaaaaaa.tar");
+    writeFileSync(tar, "tar");
+    const gh = fakeGitHub([
+      {
+        id: 7,
+        name: "x_gpl-sources-aaaaaaaaaaaa.tar",
+        state: "uploaded",
+        digest: `sha256:${sha("another build")}`,
+      },
+    ]);
+    await expect(
+      uploadAssets({
+        repo: "fazer-ai/reader",
+        releaseId: "1",
+        files: [tar],
+        token: "t",
+        immutable: true,
+        fetch: gh.fetcher,
+      }),
+    ).rejects.toThrow(/other bytes/);
+    expect(gh.calls.filter((c) => c.method !== "GET")).toEqual([]);
+  });
+
+  test("a published release is never changed", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "upload-"));
+    dirs.push(dir);
+    const deb = join(dir, "a.deb");
+    writeFileSync(deb, "x");
+    const gh = fakeGitHub(
+      [{ id: 7, name: "a.deb", state: "uploaded" }],
+      undefined,
+      false,
+    );
+    await expect(
+      uploadAssets({
+        repo: "fazer-ai/reader",
+        releaseId: "1",
+        files: [deb],
+        token: "t",
+        fetch: gh.fetcher,
+      }),
+    ).rejects.toThrow(/not a draft/);
+    expect(gh.calls.filter((c) => c.method !== "GET")).toEqual([]);
   });
 
   test("an upload GitHub does not confirm complete fails", async () => {

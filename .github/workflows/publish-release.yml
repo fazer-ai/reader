@@ -22,8 +22,10 @@ permissions: {}
 
 cache-mode: none
 
+# One group per repository for building and publishing a release: a build
+# rerun cannot change the draft while it is being checked and published.
 concurrency:
-  group: publish-release
+  group: release-${{ github.repository }}
   cancel-in-progress: false
 
 jobs:

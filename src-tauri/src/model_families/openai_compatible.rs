@@ -1750,7 +1750,7 @@ mod tests {
         let (url, served) = scripted_server(vec![
             Scripted::ok(
                 "audio/L16; rate=48000; channels=2",
-                vec![(Duration::ZERO, vec![0x12, 0x34, 0x56, 0x78].repeat(600))],
+                vec![(Duration::ZERO, [0x12, 0x34, 0x56, 0x78].repeat(600))],
             ),
             Scripted::ok("audio/wav", vec![(Duration::ZERO, silence_wav())]),
         ]);

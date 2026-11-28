@@ -16,6 +16,7 @@ use tauri::{AppHandle, Emitter, Manager};
 
 use crate::audio_feedback;
 use crate::managers::chunk_timing::{format_chunk_playback, format_chunk_timing, ChunkTiming};
+use crate::managers::continuation::{self, SelectionSource};
 use crate::managers::engine_slot::{CheckedOut, Checkout, EngineSlot, LoadWait};
 use crate::managers::history::HistoryManager;
 use crate::managers::model::{EngineType, ModelManager};
@@ -654,6 +655,7 @@ impl TTSManager {
 
         let slot = Arc::clone(&self.slot);
         let read_cancel = self.read_cancel_token(request_id);
+        let read_cancel_slot = Arc::clone(&self.read_cancel);
         let requests = Arc::clone(&self.requests);
         let generation = Arc::clone(&self.generation);
         let active_request = Arc::clone(&self.active_request);
@@ -663,6 +665,9 @@ impl TTSManager {
 
         thread::spawn(move || {
             let started_at = Instant::now();
+            // A continuation replaces the text, its chunks and their source
+            // (see `continuation`).
+            let mut text = text;
 
             // A panic anywhere in this read (e.g. inside an engine) must not
             // leave the request active and the overlay up.
@@ -772,7 +777,7 @@ impl TTSManager {
             // renderer and the preprocessing, so the term arrives as typed.
             let preview_rules = crate::pronunciation::PREVIEW.take(request_id);
             let is_preview = preview_rules.is_some();
-            let normalized_text = if is_preview {
+            let mut normalized_text = if is_preview {
                 text.trim().to_string()
             } else {
                 normalize_text_for_tts(&text)
@@ -815,7 +820,7 @@ impl TTSManager {
             // (cancelled by stop and switch, and when this thread ends)
             // aborts a request in flight. Without a preprocessor, chunks are
             // prepared inline.
-            let chunks = Arc::new(chunks);
+            let mut chunks = Arc::new(chunks);
             let preprocessor = if is_preview {
                 None
             } else {
@@ -827,6 +832,8 @@ impl TTSManager {
                 text_rules,
                 read_cancel.clone(),
             );
+            let selection_source: Arc<dyn SelectionSource> =
+                Arc::new(crate::actions::PlatformSelection::new(&app_handle));
 
             let _stream = match open_output_stream(&app_handle) {
                 Ok(s) => s,
@@ -877,9 +884,9 @@ impl TTSManager {
                 return;
             }
 
-            let total_chunks = chunks.len();
+            let mut total_chunks = chunks.len();
             let total_chars: usize = chunks.iter().map(|c| c.len()).sum();
-            let shared_style_index = estimate_kokoro_style_index(chunks.as_ref());
+            let mut shared_style_index = estimate_kokoro_style_index(chunks.as_ref());
             let resolved_language: Option<String> = if tts_settings.selected_language == "auto" {
                 tauri_plugin_os::locale().map(|l| l.replace('_', "-"))
             } else {
@@ -906,10 +913,137 @@ impl TTSManager {
             let mut crossfade_tail: Option<Vec<f32>> = None;
             // Channel for sending (chunk_index, duration_secs) to the overlay
             // text updater thread as chunks are appended to the audio sink.
-            let (chunk_dur_tx, chunk_dur_rx) = mpsc::channel::<(usize, f32)>();
+            let (mut chunk_dur_tx, chunk_dur_rx) = mpsc::channel::<(usize, f32)>();
             let mut chunk_dur_rx = Some(chunk_dur_rx);
+            let mut overlay_updater: Option<thread::JoinHandle<()>> = None;
 
-            for chunk_index in 0..total_chunks {
+            let mut next_chunk = 0;
+            loop {
+                if next_chunk == total_chunks {
+                    if !started_playback {
+                        break;
+                    }
+                    // Every chunk is queued. Once the last one plays, the
+                    // read may go on with the text selected meanwhile.
+                    let is_active = || request_is_active(&generation, &active_request, request_id);
+                    let end = continuation::end_segment(
+                        shared_sink.as_ref(),
+                        || {
+                            !is_preview
+                                && crate::actions::clean_selection_supported()
+                                && get_settings(&app_handle).tts_continue_with_selection
+                                // Never on into another engine: a switch
+                                // stops the read, this covers an unload.
+                                && slot.is_current(read_generation)
+                                && read_model_id == selected_model_id(&app_handle)
+                        },
+                        continuation::Lookup {
+                            source: &selection_source,
+                            current_normalized: &normalized_text,
+                            normalize: &normalize_text_for_tts,
+                            deadline: continuation::SELECTION_READ_DEADLINE,
+                        },
+                        || {
+                            if let Some(tail) = crossfade_tail.take() {
+                                shared_sink.append(SamplesBuffer::new(
+                                    NonZero::new(1u16).unwrap(),
+                                    NonZero::new(collected_sample_rate).unwrap(),
+                                    tail,
+                                ));
+                            }
+                        },
+                        &is_active,
+                        Duration::from_millis(10),
+                    );
+                    let next = match end {
+                        continuation::SegmentEnd::Finished => break,
+                        continuation::SegmentEnd::Cancelled => {
+                            shared_sink.stop();
+                            clear_active_request_if_owned(&active_request, request_id);
+                            clear_sink_if_owned_by_request(&current_sink, request_id);
+                            return;
+                        }
+                        continuation::SegmentEnd::Continue(next) => next,
+                    };
+                    let Some(next_cancel) =
+                        continuation::renew_read_token(&requests, &read_cancel_slot, request_id)
+                    else {
+                        shared_sink.stop();
+                        clear_sink_if_owned_by_request(&current_sink, request_id);
+                        return;
+                    };
+                    info!(
+                        "Continuing read {} with the new selection ({} chars)",
+                        request_id,
+                        next.text.len()
+                    );
+                    let _ = app_handle.emit("tts-continuation", true);
+                    // The finished text goes to history as its own entry.
+                    save_history(
+                        &app_handle,
+                        std::mem::take(&mut collected_samples),
+                        std::mem::replace(&mut text, next.text),
+                        collected_sample_rate,
+                    );
+                    normalized_text = next.normalized;
+                    let (next_chunks, next_source) = prepare_continuation(
+                        &app_handle,
+                        request_id,
+                        &normalized_text,
+                        shorten_first_chunk,
+                        &next_cancel,
+                    );
+                    if next_chunks.is_empty() {
+                        // Not expected: the text was checked non-empty.
+                        let _ = app_handle.emit("tts-continuation", false);
+                        if let Some(tail) = crossfade_tail.take() {
+                            shared_sink.append(SamplesBuffer::new(
+                                NonZero::new(1u16).unwrap(),
+                                NonZero::new(collected_sample_rate).unwrap(),
+                                tail,
+                            ));
+                        }
+                        break;
+                    }
+                    chunks = next_chunks;
+                    chunk_source = next_source;
+                    total_chunks = chunks.len();
+                    shared_style_index = estimate_kokoro_style_index(chunks.as_ref());
+                    next_chunk = 0;
+                    // The overlay follows the new chunks once the previous
+                    // updater has shown the last one.
+                    let (tx, rx) = mpsc::channel::<(usize, f32)>();
+                    chunk_dur_tx = tx;
+                    let previous_updater = overlay_updater.take();
+                    let overlay_chunks = Arc::clone(&chunks);
+                    let overlay_lifecycle = Arc::clone(&lifecycle_state);
+                    let overlay_generation = Arc::clone(&generation);
+                    let overlay_app = app_handle.clone();
+                    overlay_updater = Some(thread::spawn(move || {
+                        if let Some(previous) = previous_updater {
+                            let _ = previous.join();
+                        }
+                        if overlay_generation.load(Ordering::SeqCst) != request_id {
+                            return;
+                        }
+                        let _ = overlay_app.emit("tts-continuation", false);
+                        if let Some(first) = overlay_chunks.first() {
+                            let _ = overlay_app.emit("overlay-text", first.as_str());
+                        }
+                        overlay_text_updater(
+                            rx,
+                            &overlay_chunks,
+                            &overlay_lifecycle,
+                            &overlay_generation,
+                            request_id,
+                            &overlay_app,
+                            started_at,
+                        );
+                    }));
+                }
+                let chunk_index = next_chunk;
+                next_chunk += 1;
+
                 if !request_is_active(&generation, &active_request, request_id) {
                     shared_sink.stop();
                     clear_active_request_if_owned(&active_request, request_id);
@@ -1154,7 +1288,7 @@ impl TTSManager {
                         let overlay_lifecycle = Arc::clone(&lifecycle_state);
                         let overlay_generation = Arc::clone(&generation);
                         let overlay_app = app_handle.clone();
-                        thread::spawn(move || {
+                        overlay_updater = Some(thread::spawn(move || {
                             overlay_text_updater(
                                 rx,
                                 &overlay_chunks,
@@ -1164,7 +1298,7 @@ impl TTSManager {
                                 &overlay_app,
                                 started_at,
                             );
-                        });
+                        }));
                     }
 
                     let overall_rtf = total_synth_secs / buffered_seconds.max(0.001);
@@ -1247,17 +1381,12 @@ impl TTSManager {
                     total_audio_seconds
                 );
 
-                // Save to history
-                if !collected_samples.is_empty() {
-                    let history_manager = app_handle.state::<Arc<HistoryManager>>();
-                    if let Err(e) = history_manager.save_synthesis(
-                        collected_samples,
-                        text.clone(),
-                        collected_sample_rate,
-                    ) {
-                        error!("Failed to save TTS history entry: {}", e);
-                    }
-                }
+                save_history(
+                    &app_handle,
+                    collected_samples,
+                    text.clone(),
+                    collected_sample_rate,
+                );
 
                 if let Some(manager) = app_handle.try_state::<Arc<TTSManager>>() {
                     manager.unload_immediately_after(request_id);
@@ -1518,6 +1647,46 @@ fn build_preprocessor(
             warn!("LLM preprocessing skipped for this read: {}", e);
             None
         }
+    }
+}
+
+/// The chunks of a continuation's text and their source, prepared like a
+/// read's (dictionary, chunking, LLM preprocessing per the settings) with
+/// the continuation's own cancel token. `normalized` is already normalized.
+fn prepare_continuation(
+    app_handle: &AppHandle,
+    request_id: u64,
+    normalized: &str,
+    shorten_first_chunk: bool,
+    cancel: &CancelToken,
+) -> (Arc<Vec<String>>, ChunkSource) {
+    let text_rules = Arc::new(TextRules::new(
+        request_id,
+        crate::settings::get_pronunciation_rules(app_handle),
+    ));
+    let chunks = Arc::new(split_text_for_playback_protecting(
+        normalized,
+        shorten_first_chunk,
+        text_rules.dictionary(),
+    ));
+    let preprocessor = build_preprocessor(app_handle, cancel);
+    let source = ChunkSource::new(
+        Arc::clone(&chunks),
+        preprocessor,
+        text_rules,
+        cancel.clone(),
+    );
+    (chunks, source)
+}
+
+/// Saves a finished text and its audio as a history entry.
+fn save_history(app_handle: &AppHandle, samples: Vec<f32>, text: String, sample_rate: u32) {
+    if samples.is_empty() {
+        return;
+    }
+    let history_manager = app_handle.state::<Arc<HistoryManager>>();
+    if let Err(e) = history_manager.save_synthesis(samples, text, sample_rate) {
+        error!("Failed to save TTS history entry: {}", e);
     }
 }
 

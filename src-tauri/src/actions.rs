@@ -1,3 +1,4 @@
+use crate::managers::continuation::SelectionSource;
 use crate::managers::tts::TTSManager;
 use log::{debug, info};
 use once_cell::sync::Lazy;
@@ -61,9 +62,10 @@ struct SpeakAction;
 
 /// Read the currently selected text using the macOS Accessibility API.
 /// Does not touch the clipboard. Returns `None` when nothing is selected or
-/// accessibility is unavailable.
+/// accessibility is unavailable. `timeout_secs` bounds the wait on the
+/// focused app (the system default is several seconds).
 #[cfg(target_os = "macos")]
-fn get_selected_text() -> Option<String> {
+fn get_selected_text(timeout_secs: Option<f32>) -> Option<String> {
     use std::ffi::{c_char, c_void, CStr};
     use std::ptr;
 
@@ -74,6 +76,7 @@ fn get_selected_text() -> Option<String> {
     extern "C" {
         fn AXUIElementCreateSystemWide() -> Ptr;
         fn AXUIElementCopyAttributeValue(element: Ptr, attribute: Ptr, value: *mut Ptr) -> i32;
+        fn AXUIElementSetMessagingTimeout(element: Ptr, timeout_secs: f32) -> i32;
     }
 
     #[link(name = "CoreFoundation", kind = "framework")]
@@ -127,6 +130,11 @@ fn get_selected_text() -> Option<String> {
             return None;
         }
 
+        if let Some(timeout) = timeout_secs {
+            // Per element: the global timeout of the shortcut's reads stays.
+            AXUIElementSetMessagingTimeout(focused, timeout);
+        }
+
         let text_attr = cf_str(b"AXSelectedText");
         let mut value: Ptr = ptr::null_mut();
         let err = AXUIElementCopyAttributeValue(focused, text_attr, &mut value);
@@ -140,20 +148,26 @@ fn get_selected_text() -> Option<String> {
     }
 }
 
+/// The selection for the speak shortcut: a clean read first where there is
+/// one, then the copy fallback (and on Wayland the PRIMARY selection).
 #[cfg(target_os = "macos")]
-fn get_selected_text_with_fallback(app: &AppHandle) -> Option<String> {
+pub fn selection_for_shortcut(source: &dyn SelectionSource) -> Option<String> {
     // Retry AX selection reads because some apps only expose selection once the
     // shortcut state has settled.
     for delay_ms in [0_u64, 40, 90] {
         if delay_ms > 0 {
             std::thread::sleep(std::time::Duration::from_millis(delay_ms));
         }
-        if let Some(text) = get_selected_text() {
+        if let Some(text) = source.clean_selection() {
             return Some(text);
         }
     }
+    source.clipboard_selection()
+}
 
-    // Fallback: trigger Cmd+C and read clipboard while restoring original content.
+/// Fallback: trigger Cmd+C and read clipboard while restoring original content.
+#[cfg(target_os = "macos")]
+fn copy_selection_with_cmd_c(app: &AppHandle) -> Option<String> {
     let clipboard = app.clipboard();
     let previous_clipboard = clipboard.read_text().ok();
     let restore_clipboard = |value: Option<String>| {
@@ -247,18 +261,85 @@ fn read_primary_selection() -> Option<String> {
         .ok()
 }
 
+/// The PRIMARY selection on X11 and Wayland alike, for the continuation,
+/// which never copies. Unlike the shortcut's fallback it is read on X11 too:
+/// there the copy is what the shortcut tries first.
+#[cfg(target_os = "linux")]
+fn read_primary_selection_any_session() -> Option<String> {
+    use arboard::{Clipboard, GetExtLinux, LinuxClipboardKind};
+
+    let mut clipboard = Clipboard::new().ok()?;
+    clipboard
+        .get()
+        .clipboard(LinuxClipboardKind::Primary)
+        .text()
+        .ok()
+        .filter(|text| !text.trim().is_empty())
+}
+
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
 fn read_primary_selection() -> Option<String> {
     None
 }
 
 #[cfg(not(target_os = "macos"))]
-fn get_selected_text_with_fallback(app: &AppHandle) -> Option<String> {
-    let copied = copy_selection_with_ctrl_c(app);
+pub fn selection_for_shortcut(source: &dyn SelectionSource) -> Option<String> {
+    let copied = source.clipboard_selection();
     if copied.is_none() {
         debug!("Ctrl+C produced no selection; trying the PRIMARY selection");
     }
     prefer_copied_then_primary(copied, read_primary_selection)
+}
+
+/// Whether this platform can read the selection without the clipboard
+/// (what the continuation needs). Windows has no such read here: UI
+/// Automation's TextPattern would need new bindings, so the continuation
+/// is off there.
+pub fn clean_selection_supported() -> bool {
+    cfg!(any(target_os = "macos", target_os = "linux"))
+}
+
+/// Deadline the continuation gives the focused app to answer the AX query.
+#[cfg(target_os = "macos")]
+const CONTINUATION_AX_TIMEOUT_SECS: f32 = 0.25;
+
+/// The selection of the app in front.
+pub struct PlatformSelection {
+    app: AppHandle,
+}
+
+impl PlatformSelection {
+    pub fn new(app: &AppHandle) -> Self {
+        Self { app: app.clone() }
+    }
+}
+
+impl SelectionSource for PlatformSelection {
+    fn clean_selection(&self) -> Option<String> {
+        #[cfg(target_os = "macos")]
+        {
+            get_selected_text(Some(CONTINUATION_AX_TIMEOUT_SECS))
+        }
+        #[cfg(target_os = "linux")]
+        {
+            read_primary_selection_any_session()
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        {
+            None
+        }
+    }
+
+    fn clipboard_selection(&self) -> Option<String> {
+        #[cfg(target_os = "macos")]
+        {
+            copy_selection_with_cmd_c(&self.app)
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            copy_selection_with_ctrl_c(&self.app)
+        }
+    }
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -311,7 +392,7 @@ impl ShortcutAction for SpeakAction {
         std::thread::spawn(move || {
             std::thread::sleep(std::time::Duration::from_millis(SHORTCUT_SETTLE_DELAY_MS));
 
-            match get_selected_text_with_fallback(&app_handle) {
+            match selection_for_shortcut(&PlatformSelection::new(&app_handle)) {
                 Some(text) => {
                     // Show overlay only after grabbing text — showing it before
                     // the copy causes WM_ACTIVATE to steal focus from the source

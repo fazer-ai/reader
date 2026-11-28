@@ -19,6 +19,9 @@ const {
   savePreprocessDraft,
   usePreprocessStore,
 } = await import("../../src/components/settings/preprocess/preprocessStore");
+const { removeKey } = await import(
+  "../../src/components/settings/preprocess/preprocessForm"
+);
 
 const saved = {
   enabled: true,
@@ -120,5 +123,31 @@ describe("saving", () => {
       kind: "error",
       key: "settings.preprocess.saveFailed",
     });
+  });
+
+  test("a saved removal drops the key kept for undo", async () => {
+    handlers.get_llm_preprocess_settings = () => ({
+      settings: saved,
+      has_api_key: true,
+    });
+    usePreprocessStore.setState({ draft: null });
+    await loadPreprocessDraft();
+    editPreprocessDraft((d) => ({
+      ...d,
+      key: removeKey({
+        mode: "replace",
+        value: "sk-secret",
+        origin: "https://llm.example.com",
+      }),
+    }));
+    const readBack = deferred<unknown>();
+    handlers.get_llm_preprocess_settings = () => readBack.promise;
+    const saving = savePreprocessDraft();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(JSON.stringify(usePreprocessStore.getState())).not.toContain(
+      "sk-secret",
+    );
+    readBack.resolve({ settings: saved, has_api_key: false });
+    await saving;
   });
 });

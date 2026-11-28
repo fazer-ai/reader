@@ -20,6 +20,8 @@ import {
   typedKeyOriginChanged,
   typeKey,
   confirmKeyOrigin,
+  removeKey,
+  undoRemove,
 } from "./preprocessForm";
 import {
   editPreprocessDraft,
@@ -158,7 +160,9 @@ export const PreprocessSettings: React.FC = () => {
           <Button
             variant="secondary"
             size="sm"
-            onClick={() => editKey({ mode: "keep" })}
+            onClick={() =>
+              editPreprocessDraft((d) => ({ ...d, key: undoRemove(d.key) }))
+            }
             disabled={disabled}
           >
             {t(`${P}.apiKeyUndo`)}
@@ -186,7 +190,7 @@ export const PreprocessSettings: React.FC = () => {
               variant="secondary"
               size="sm"
               onClick={() =>
-                editKey({ mode: "remove", value: "", origin: null })
+                editPreprocessDraft((d) => ({ ...d, key: removeKey(d.key) }))
               }
               disabled={disabled}
             >
@@ -214,7 +218,9 @@ export const PreprocessSettings: React.FC = () => {
           <Button
             variant="danger-ghost"
             size="sm"
-            onClick={() => editKey({ mode: "remove" })}
+            onClick={() =>
+              editPreprocessDraft((d) => ({ ...d, key: removeKey(d.key) }))
+            }
             disabled={disabled}
           >
             {t(`${P}.apiKeyRemove`)}

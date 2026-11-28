@@ -20,6 +20,8 @@ import {
   typedKeyOriginChanged,
   typeKey,
   confirmKeyOrigin,
+  removeKey,
+  undoRemove,
   validateForm,
   validateTimeout,
 } from "../../src/components/settings/preprocess/preprocessForm";
@@ -215,6 +217,29 @@ describe("a typed key is bound to the origin it was typed for", () => {
     expect(typeKey(key("keep", "", null), "sk-c", B).origin).toBe(B);
     // A blank value counts as empty.
     expect(typeKey(key("replace", "  ", A), "sk-d", B).origin).toBe(B);
+  });
+
+  test("undoing a removal restores the typed key with its origin", () => {
+    const typed = key("replace", "sk-b", B);
+    const removing = removeKey(typed);
+    expect(removing.mode).toBe("remove");
+    expect(removing.value).toBe("");
+    // Nothing typed is sent while removing.
+    expect(
+      apiKeyPayload(keyAction(form({ baseUrl: `${B}/v1` }), A, removing)),
+    ).toBe("");
+    expect(undoRemove(removing)).toEqual(typed);
+    // A moved key keeps its original origin through remove and undo.
+    const moved = key("replace", "sk-a", A);
+    expect(undoRemove(removeKey(moved))).toEqual(moved);
+  });
+
+  test("undoing a removal of the saved key goes back to keeping it", () => {
+    expect(undoRemove(removeKey(key("keep", "", null)))).toEqual(
+      key("keep", "", null),
+    );
+    // Without anything to restore, undo keeps the saved key.
+    expect(undoRemove(key("remove", "", null))).toEqual(key("keep", "", null));
   });
 
   test("confirming binds it to the current origin", () => {

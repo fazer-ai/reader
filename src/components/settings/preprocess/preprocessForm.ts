@@ -99,6 +99,8 @@ export interface KeyDraft {
   mode: ApiKeyMode;
   value: string;
   origin: string | null;
+  /** While removing: the draft to restore on "Undo". */
+  undo?: KeyDraft;
 }
 
 /**
@@ -119,6 +121,20 @@ export const typeKey = (
     origin: wasEmpty ? currentOrigin : draft.origin,
   };
 };
+
+/**
+ * Chooses to go without a key. The previous draft (a typed key and the
+ * origin it is bound to) is kept aside until the removal is saved, so
+ * "Undo" can bring it back.
+ */
+export const removeKey = (draft: KeyDraft): KeyDraft => {
+  const { undo: _ignored, ...previous } = draft;
+  return { mode: "remove", value: "", origin: null, undo: previous };
+};
+
+/** Undoes `removeKey`. With nothing kept aside, keeps the saved key. */
+export const undoRemove = (draft: KeyDraft): KeyDraft =>
+  draft.undo ?? { mode: "keep", value: "", origin: null };
 
 /** The person confirmed the typed key for the current origin. */
 export const confirmKeyOrigin = (

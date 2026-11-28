@@ -151,7 +151,8 @@ export const savePreprocessDraft = async (): Promise<void> => {
   }
   // Saved: the typed key leaves memory now, whatever the read back does.
   usePreprocessStore.setState({
-    draft: { ...draft, key: { ...key, value: "" } },
+    // (the copy kept for "Undo" too).
+    draft: { ...draft, key: { mode: key.mode, value: "", origin: key.origin } },
   });
   try {
     const view = await commands.getLlmPreprocessSettings();

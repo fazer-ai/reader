@@ -36,6 +36,13 @@ pub struct OpenAiCompatible;
 
 /// Upper bound on a response body (about 10 minutes of 24 kHz 32-bit audio).
 const MAX_RESPONSE_BYTES: u64 = 64 * 1024 * 1024;
+/// Most samples a WAV body may decode to (all channels), checked from its
+/// header before decoding: 64 MiB of f32, about 11 minutes at 24 kHz. A
+/// small-sample WAV (8-bit) within the body cap would otherwise decode to
+/// four times its size.
+const MAX_WAV_SAMPLES: u32 = 16 * 1024 * 1024;
+/// Body cap of a settings test: a test phrase is a few seconds of audio.
+const MAX_TEST_RESPONSE_BYTES: u64 = 16 * 1024 * 1024;
 
 /// Parses an OpenAI-compatible base URL, refusing to send a key over plain
 /// http to anything but loopback. Shared by every client that talks to a
@@ -626,7 +633,7 @@ pub async fn test_synthesis(config: &RemoteConfig, text: &str) -> Result<Synthes
                 config,
                 text,
                 1.0,
-                MAX_RESPONSE_BYTES,
+                MAX_TEST_RESPONSE_BYTES,
                 &mut collect,
                 &|| true,
             ),
@@ -762,6 +769,12 @@ pub fn decode_wav(bytes: &[u8]) -> Result<SynthesisResult, String> {
         return Err(format!(
             "unsupported WAV sample width ({} bits)",
             spec.bits_per_sample
+        ));
+    }
+    if reader.len() > MAX_WAV_SAMPLES {
+        return Err(format!(
+            "WAV body too long ({} samples, at most {MAX_WAV_SAMPLES})",
+            reader.len()
         ));
     }
     let channels = spec.channels as usize;
@@ -1409,6 +1422,31 @@ mod tests {
         result.unwrap();
         assert!(got[0].0 >= room_at, "no audio before there was room");
         assert_eq!(got.iter().map(|p| p.1.len()).sum::<usize>(), 720);
+    }
+
+    #[test]
+    fn a_wav_that_would_decode_too_large_is_refused_before_decoding() {
+        // 8-bit samples: a body within the byte cap decodes to 4x its size.
+        let (rate, channels, bits) = (8_000_u32, 1_u16, 8_u16);
+        let samples = MAX_WAV_SAMPLES + 1;
+        let mut wav = Vec::new();
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&(36 + samples).to_le_bytes());
+        wav.extend_from_slice(b"WAVEfmt ");
+        wav.extend_from_slice(&16_u32.to_le_bytes());
+        wav.extend_from_slice(&1_u16.to_le_bytes());
+        wav.extend_from_slice(&channels.to_le_bytes());
+        wav.extend_from_slice(&rate.to_le_bytes());
+        wav.extend_from_slice(&rate.to_le_bytes());
+        wav.extend_from_slice(&1_u16.to_le_bytes());
+        wav.extend_from_slice(&bits.to_le_bytes());
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&samples.to_le_bytes());
+        wav.resize(wav.len() + samples as usize, 128);
+        let Err(err) = decode_wav(&wav) else {
+            panic!("must be refused");
+        };
+        assert!(err.contains("too long"), "{err}");
     }
 
     #[test]

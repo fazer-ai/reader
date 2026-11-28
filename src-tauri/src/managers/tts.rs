@@ -1790,6 +1790,14 @@ fn play_read(ctx: ReadContext, first: Segment, host: Arc<dyn ReadHost>) {
         if budget_hit || !started_playback {
             break;
         }
+        // A continuation that brought nothing to play: its "Up next" goes,
+        // and the read drains what is queued and ends, without looking at
+        // the selection again (nothing of this text will ever play to
+        // tell when its end is reached).
+        if last_chunk_start.is_none() && segment_number > 0 {
+            up_next.started(segment_number, host);
+            break;
+        }
         // A last chunk shorter than the crossfade is held back whole: none
         // of it reached the player, which would stop at its start and
         // never play it. It goes out now (without a crossfade into what

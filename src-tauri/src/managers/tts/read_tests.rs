@@ -263,16 +263,22 @@ impl Drop for Device {
 
 /// The selection in the app in front, changed by the test.
 #[derive(Default)]
-struct FakeSelection(Mutex<Option<String>>);
+struct FakeSelection(Mutex<Option<String>>, AtomicUsize);
 
 impl FakeSelection {
     fn select(&self, text: &str) {
         *self.0.lock().unwrap() = Some(text.to_string());
     }
+
+    /// How many times the selection was looked at.
+    fn lookups(&self) -> usize {
+        self.1.load(Ordering::SeqCst)
+    }
 }
 
 impl SelectionSource for FakeSelection {
     fn clean_selection(&self) -> continuation::SelectionRead {
+        self.1.fetch_add(1, Ordering::SeqCst);
         self.0.lock().unwrap().clone().map_or(
             continuation::SelectionRead::Empty,
             continuation::SelectionRead::Text,
@@ -1040,6 +1046,24 @@ fn run_chunk_case(texts: &[Vec<ChunkSpec>], continue_on: bool) -> Result<(), Str
     if events.iter().any(|e| e.starts_with("error")) {
         return Err(format!("errors: {events:?}"));
     }
+    if read_texts == 2 {
+        // A continuation that brought nothing to play: its "Up next" goes
+        // and the selection is not looked at again. One that plays is
+        // looked past once more, at its end.
+        let continued_empty = expected[1].is_empty();
+        let want_lookups = if continued_empty { 1 } else { 2 };
+        if h.selection.lookups() != want_lookups {
+            return Err(format!(
+                "{} selection lookups, expected {want_lookups}; events: {events:?}",
+                h.selection.lookups()
+            ));
+        }
+        let up_next = events.iter().rposition(|e| e == "continuation: true");
+        let cleared = events.iter().rposition(|e| e == "continuation: false");
+        if continued_empty && !matches!((up_next, cleared), (Some(u), Some(c)) if c > u) {
+            return Err(format!("\"Up next\" left up: {events:?}"));
+        }
+    }
     let wanted: Vec<(String, Vec<f32>)> = full_texts
         .iter()
         .zip(expected)
@@ -1097,6 +1121,13 @@ fn every_read_ends_and_keeps_each_texts_audio_whatever_its_chunks() {
         // the end of the previous chunk's tail.
         (
             vec![vec![(2400, 24_000), (100, 24_000)], vec![(2400, 24_000)]],
+            true,
+        ),
+        // Continuations with nothing to play: no audio, or audio that
+        // resamples to nothing.
+        (vec![vec![(2400, 24_000)], vec![(0, 24_000)]], true),
+        (
+            vec![vec![(2400, 24_000)], vec![(1, 96_000), (0, 16_000)]],
             true,
         ),
     ];

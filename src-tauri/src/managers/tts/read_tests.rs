@@ -299,7 +299,11 @@ struct FakeHost {
     history: Option<Arc<RecordingHistory>>,
     /// Texts split into these chunks instead of the read's splitter.
     chunking: Mutex<Vec<(String, Vec<String>)>>,
+    /// Runs once every chunk of a text was synthesized, with its number.
+    on_segment_synthesized: Mutex<Option<SegmentHook>>,
 }
+
+type SegmentHook = Box<dyn Fn(usize) + Send>;
 
 impl FakeHost {
     fn new(preprocessor: Option<Arc<dyn TextPreprocessor>>) -> Self {
@@ -310,6 +314,7 @@ impl FakeHost {
             preprocessor,
             history: None,
             chunking: Mutex::default(),
+            on_segment_synthesized: Mutex::default(),
         }
     }
 
@@ -403,6 +408,12 @@ impl ReadHost for FakeHost {
 
     fn unload_after(&self, _request_id: u64) {
         self.push("unload".into());
+    }
+
+    fn segment_synthesized(&self, segment: usize) {
+        if let Some(hook) = self.on_segment_synthesized.lock().unwrap().as_ref() {
+            hook(segment);
+        }
     }
 }
 
@@ -1169,7 +1180,11 @@ fn every_read_ends_and_keeps_each_texts_audio_whatever_its_chunks() {
 #[test]
 fn up_next_goes_away_only_when_its_own_continuation_starts() {
     let host = FakeHost::new(None);
-    let up_next = UpNext::default();
+    let requests = Arc::new(RequestState::new());
+    let up_next = UpNext::new(ReadOwner {
+        request_id: requests.begin(),
+        requests: Arc::clone(&requests),
+    });
     // B is found, then starts.
     up_next.announce(1, &host);
     up_next.started(1, &host);
@@ -1193,4 +1208,73 @@ fn up_next_goes_away_only_when_its_own_continuation_starts() {
         Some("continuation: false")
     );
     assert_eq!(host.events().len(), 4);
+    // Once a newer read owns the request, this one emits nothing.
+    up_next.announce(3, &host);
+    requests.stop(|_| {});
+    requests.begin();
+    up_next.started(3, &host);
+    up_next.announce(4, &host);
+    assert_eq!(host.events().len(), 5, "{:?}", host.events());
+}
+
+#[test]
+fn a_read_stopped_after_an_empty_continuation_leaves_a_newer_reads_overlay_alone() {
+    let h = Arc::new(Harness::new(None));
+    let first = normalize_text_for_tts(FIRST);
+    let second = normalize_text_for_tts(SECOND);
+    h.host.chunking.lock().unwrap().extend([
+        (first.clone(), vec![first.clone()]),
+        (second.clone(), vec![second.clone()]),
+    ]);
+    // The continuation's audio resamples to no sample at all.
+    h.server
+        .voicing
+        .lock()
+        .unwrap()
+        .exact
+        .push((second.clone(), 1, 96_000));
+    // Between the continuation's synthesis and the read's cleanup of it,
+    // the read is stopped and a newer one takes the request.
+    {
+        let requests = Arc::clone(&h.requests);
+        let read_cancel = Arc::clone(&h.read_cancel);
+        let lifecycle = Arc::clone(&h.lifecycle);
+        let current_sink = Arc::clone(&h.current_sink);
+        let host = Arc::downgrade(&h.host);
+        *h.host.on_segment_synthesized.lock().unwrap() = Some(Box::new(move |segment| {
+            if segment != 1 {
+                return;
+            }
+            requests.stop(|_| {
+                if let Some((_, token)) = read_cancel.lock().unwrap().take() {
+                    token.cancel();
+                }
+                lifecycle.store(TtsLifecycleState::Idle as u8, Ordering::SeqCst);
+                if let Some(active) = current_sink.lock().unwrap().take() {
+                    active.sink.stop();
+                }
+            });
+            requests.begin();
+            if let Some(host) = host.upgrade() {
+                host.push("newer read".into());
+            }
+        }));
+    }
+    let read = h.start(FIRST);
+    h.selection.select(SECOND);
+    h.join(read);
+
+    let events = h.host.events();
+    let newer = h
+        .host
+        .position("newer read")
+        .unwrap_or_else(|| panic!("the newer read started; events: {events:?}"));
+    let late: Vec<&String> = events[newer + 1..]
+        .iter()
+        .filter(|e| *e != "unload")
+        .collect();
+    assert!(
+        late.is_empty(),
+        "the stopped read touched the newer read's overlay: {late:?}; events: {events:?}"
+    );
 }

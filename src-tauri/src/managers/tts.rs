@@ -1009,6 +1009,10 @@ trait ReadHost: Send + Sync {
     ) -> (Arc<Vec<String>>, ChunkSource);
     fn history(&self) -> Option<Arc<dyn HistoryStore>>;
     fn unload_after(&self, request_id: u64);
+    /// Test seam: every chunk of text `segment` was synthesized (and the
+    /// read's last ownership check for it passed).
+    #[cfg(test)]
+    fn segment_synthesized(&self, _segment: usize) {}
 }
 
 impl ReadHost for AppHandle {
@@ -1277,7 +1281,11 @@ fn play_read(ctx: ReadContext, first: Segment, host: Arc<dyn ReadHost>) {
     let mut total_audio_seconds = 0.0_f32;
     let overlay_texts: OverlayTexts = Arc::new(Mutex::new(overlay_chunks(&chunks, 0)));
     // Which continuation the "Up next" label is for.
-    let up_next = Arc::new(UpNext::default());
+    let owner = ReadOwner {
+        requests: Arc::clone(&requests),
+        request_id,
+    };
+    let up_next = Arc::new(UpNext::new(owner.clone()));
     // Index of the current segment's first chunk among all the read's.
     let mut chunk_base = 0usize;
     let mut segment_number = 0usize;
@@ -1375,6 +1383,7 @@ fn play_read(ctx: ReadContext, first: Segment, host: Arc<dyn ReadHost>) {
             if let Some(rx) = chunk_audio_rx.take() {
                 let overlay_texts = Arc::clone(&overlay_texts);
                 let overlay_up_next = Arc::clone(&up_next);
+                let overlay_owner = owner.clone();
                 let overlay_lifecycle = Arc::clone(&lifecycle_state);
                 let overlay_generation = Arc::clone(&generation);
                 let overlay_host = Arc::clone(&host_arc);
@@ -1387,9 +1396,9 @@ fn play_read(ctx: ReadContext, first: Segment, host: Arc<dyn ReadHost>) {
                         },
                         &overlay_texts,
                         &overlay_up_next,
+                        &overlay_owner,
                         &overlay_lifecycle,
                         &overlay_generation,
-                        request_id,
                         overlay_host.as_ref(),
                         started_at,
                     );
@@ -1787,6 +1796,8 @@ fn play_read(ctx: ReadContext, first: Segment, host: Arc<dyn ReadHost>) {
             }
         }
 
+        #[cfg(test)]
+        host.segment_synthesized(segment_number);
         if budget_hit || !started_playback {
             break;
         }
@@ -2014,21 +2025,49 @@ fn player_starved(entries: &[OverlayEntry], played: u64) -> bool {
         .is_some_and(|end| played >= end)
 }
 
+/// The read that owns what it shows on the overlay. The overlay events
+/// (`overlay-text`, `tts-continuation`) are global, so a read emits them
+/// only while it owns the request, under the request lock, like showing
+/// and hiding the overlay: a stop either lands before (and nothing is
+/// emitted) or after (and its cleanup, or the newer read's show, comes
+/// later).
+#[derive(Clone)]
+struct ReadOwner {
+    requests: Arc<RequestState>,
+    request_id: u64,
+}
+
+impl ReadOwner {
+    /// Runs `emit` only while this read owns the request. Returns whether
+    /// it ran.
+    fn emit(&self, emit: impl FnOnce()) -> bool {
+        self.requests.with_owned(self.request_id, emit).is_some()
+    }
+}
+
 /// The continuation the overlay's "Up next" label stands for. Found ones
 /// are announced by the read, and the label goes away only when that
 /// continuation (or a later one) starts playing: a late overlay update
-/// about an earlier text never clears the label of the next.
-#[derive(Default)]
+/// about an earlier text never clears the label of the next. Nothing is
+/// emitted once the read no longer owns the request.
 struct UpNext {
+    owner: ReadOwner,
     pending: Mutex<Option<usize>>,
 }
 
 impl UpNext {
+    fn new(owner: ReadOwner) -> Self {
+        Self {
+            owner,
+            pending: Mutex::new(None),
+        }
+    }
+
     /// Continuation `segment` was found: show "Up next".
     fn announce(&self, segment: usize, host: &dyn ReadHost) {
         let mut pending = self.pending.lock().unwrap_or_else(|p| p.into_inner());
         *pending = Some(segment);
-        host.emit_continuation(true);
+        self.owner.emit(|| host.emit_continuation(true));
     }
 
     /// Text `segment` started playing (or was given up): the label goes
@@ -2037,7 +2076,7 @@ impl UpNext {
         let mut pending = self.pending.lock().unwrap_or_else(|p| p.into_inner());
         if pending.is_some_and(|p| p <= segment) {
             *pending = None;
-            host.emit_continuation(false);
+            self.owner.emit(|| host.emit_continuation(false));
         }
     }
 }
@@ -2052,9 +2091,9 @@ fn overlay_text_updater(
     feed: OverlayFeed,
     texts: &Mutex<Vec<OverlayChunk>>,
     up_next: &UpNext,
+    owner: &ReadOwner,
     lifecycle_state: &AtomicU8,
     generation: &AtomicU64,
-    request_id: u64,
     host: &dyn ReadHost,
     read_started_at: Instant,
 ) {
@@ -2068,7 +2107,7 @@ fn overlay_text_updater(
     let mut disconnected = false;
 
     loop {
-        if generation.load(Ordering::SeqCst) != request_id {
+        if generation.load(Ordering::SeqCst) != owner.request_id {
             return;
         }
         let state = lifecycle_state.load(Ordering::SeqCst);
@@ -2100,7 +2139,9 @@ fn overlay_text_updater(
                 // A continuation's text starts with its first chunk's
                 // audio, and its "Up next" label goes away then.
                 up_next.started(chunk.segment, host);
-                host.emit_overlay_text(&chunk.text);
+                if !owner.emit(|| host.emit_overlay_text(&chunk.text)) {
+                    return;
+                }
                 let gap_ms = starved_since
                     .take()
                     .map(|since| since.elapsed().as_millis() as u64)

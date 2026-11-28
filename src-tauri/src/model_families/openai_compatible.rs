@@ -530,9 +530,7 @@ async fn stream_pcm<F: FnMut(Vec<f32>, u32) + ?Sized, H: Fn() -> bool + ?Sized>(
         // Backpressure: while the player is far ahead, the body is not
         // read. The wait is asynchronous, so the request's deadline and a
         // stop still end it.
-        while !has_room() {
-            tokio::time::sleep(CANCEL_POLL).await;
-        }
+        wait_for_room(has_room).await;
         let chunk = match body.next().await {
             Some(chunk) => chunk.map_err(network_error)?,
             None => break,
@@ -563,9 +561,7 @@ async fn stream_pcm<F: FnMut(Vec<f32>, u32) + ?Sized, H: Fn() -> bool + ?Sized>(
             if pending.len() < ready {
                 break;
             }
-            while !has_room() {
-                tokio::time::sleep(CANCEL_POLL).await;
-            }
+            wait_for_room(has_room).await;
             let take = (pending.len() & !1).min(batch_bytes);
             on_audio(pcm16_to_f32(&pending[..take]), sample_rate);
             pending.drain(..take);
@@ -578,12 +574,33 @@ async fn stream_pcm<F: FnMut(Vec<f32>, u32) + ?Sized, H: Fn() -> bool + ?Sized>(
         ));
     }
     for batch in pending.chunks(batch_bytes) {
-        while !has_room() {
-            tokio::time::sleep(CANCEL_POLL).await;
-        }
+        wait_for_room(has_room).await;
         on_audio(pcm16_to_f32(batch), sample_rate);
     }
     Ok(Fetched::Streamed)
+}
+
+/// Waits, asynchronously (the deadline and a stop still end it), while
+/// the player is far ahead.
+async fn wait_for_room<H: Fn() -> bool + ?Sized>(has_room: &H) {
+    while !has_room() {
+        tokio::time::sleep(CANCEL_POLL).await;
+    }
+}
+
+/// Hands decoded audio to `on_audio` in batches of [`PCM_BATCH_MS`], with
+/// room awaited before each, as streamed PCM is.
+async fn hand_over_in_batches<F: FnMut(Vec<f32>, u32) + ?Sized, H: Fn() -> bool + ?Sized>(
+    samples: &[f32],
+    sample_rate: u32,
+    on_audio: &mut F,
+    has_room: &H,
+) {
+    let batch = ((u64::from(sample_rate) * PCM_BATCH_MS / 1000).max(1)) as usize;
+    for piece in samples.chunks(batch) {
+        wait_for_room(has_room).await;
+        on_audio(piece.to_vec(), sample_rate);
+    }
 }
 
 /// Appends the rest of `body` to `bytes`, within `max_bytes`.
@@ -742,32 +759,42 @@ impl SpeechEngine for RemoteEngine {
             }
         }
         let deadline = Duration::from_secs(self.config.timeout_secs);
-        let fetched = tauri::async_runtime::block_on(bounded(
-            fetch_audio(
-                &self.client,
-                &self.config,
-                text,
-                speed,
-                streams_pcm(&self.config),
-                self.max_response_bytes,
-                on_audio,
-                control.has_room,
-            ),
+        let config = &self.config;
+        let client = &self.client;
+        let max_bytes = self.max_response_bytes;
+        let has_room = control.has_room;
+        // One deadline and one stop for the whole chunk: the request, the
+        // body and the handover of a WAV's audio, which goes to the player
+        // in batches like PCM, waiting for room between them.
+        tauri::async_runtime::block_on(bounded(
+            async move {
+                let fetched = fetch_audio(
+                    client,
+                    config,
+                    text,
+                    speed,
+                    streams_pcm(config),
+                    max_bytes,
+                    on_audio,
+                    has_room,
+                )
+                .await?;
+                if let Fetched::Wav { bytes, from_pcm } = fetched {
+                    let result = decode_wav(&bytes).map_err(FetchError::BadAudio)?;
+                    // Only a WAV that decodes says the server does not
+                    // stream PCM.
+                    if from_pcm {
+                        remember_pcm_unsupported(config);
+                    }
+                    hand_over_in_batches(&result.samples, result.sample_rate, on_audio, has_room)
+                        .await;
+                }
+                Ok(())
+            },
             deadline,
             control.keep_going,
         ))
-        .map_err(|e| e.into_engine_error(self.config.timeout_secs))?;
-        if let Fetched::Wav { bytes, from_pcm } = fetched {
-            let result = decode_wav(&bytes)?;
-            // Only a WAV that decodes says the server does not stream PCM.
-            if from_pcm {
-                remember_pcm_unsupported(&self.config);
-            }
-            if !result.samples.is_empty() {
-                on_audio(result.samples, result.sample_rate);
-            }
-        }
-        Ok(())
+        .map_err(|e| e.into_engine_error(self.config.timeout_secs))
     }
 }
 
@@ -1352,6 +1379,10 @@ mod tests {
     /// arrived and the samples.
     type Piece = (std::time::Instant, Vec<f32>, u32);
 
+    fn total_samples(pieces: &[Piece]) -> usize {
+        pieces.iter().map(|p| p.1.len()).sum()
+    }
+
     fn stream_with(
         engine: &mut RemoteEngine,
         keep_going: &dyn Fn() -> bool,
@@ -1377,6 +1408,80 @@ mod tests {
             },
         );
         (result, pieces)
+    }
+
+    /// A WAV of `secs` seconds of silence at 24 kHz.
+    fn long_wav(secs: usize) -> Vec<u8> {
+        wav_bytes(
+            hound::WavSpec {
+                channels: 1,
+                sample_rate: 24000,
+                bits_per_sample: 16,
+                sample_format: hound::SampleFormat::Int,
+            },
+            |w| {
+                for _ in 0..24000 * secs {
+                    w.write_sample(0_i16).unwrap();
+                }
+            },
+        )
+    }
+
+    #[test]
+    fn a_decoded_wav_goes_out_in_batches_with_room_awaited_before_each() {
+        let (url, _served) = scripted_server(vec![Scripted::ok(
+            "audio/wav",
+            vec![(Duration::ZERO, long_wav(2))],
+        )]);
+        let mut engine = engine_for(&url);
+        let asked = std::sync::atomic::AtomicUsize::new(0);
+        let (result, pieces) = stream_with_room(&mut engine, &|| true, &|| {
+            asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            true
+        });
+        result.unwrap();
+        assert_eq!(total_samples(&pieces), 48000);
+        assert!(pieces.iter().all(|p| p.1.len() <= 960), "40 ms batches");
+        assert!(asked.load(std::sync::atomic::Ordering::SeqCst) >= pieces.len());
+    }
+
+    #[test]
+    fn a_decoded_wav_waiting_for_room_still_ends_at_the_deadline_or_a_stop() {
+        for stop in [false, true] {
+            let (url, _served) = scripted_server(vec![Scripted::ok(
+                "audio/wav",
+                vec![(Duration::ZERO, long_wav(4))],
+            )]);
+            let mut c = config(&url, None);
+            c.timeout_secs = 1;
+            let mut engine = RemoteEngine::new(c, None).unwrap();
+            let started = std::time::Instant::now();
+            let handed = std::sync::atomic::AtomicUsize::new(0);
+            // The player is full after the first batch (a paused read).
+            let has_room = || handed.load(std::sync::atomic::Ordering::SeqCst) == 0;
+            let keep_going = || !stop || started.elapsed() < Duration::from_millis(300);
+            let result = engine.synthesize_streaming(
+                "Olá.",
+                "v",
+                0,
+                1.0,
+                &mut |_, _| {
+                    handed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                },
+                &StreamControl {
+                    keep_going: &keep_going,
+                    has_room: &has_room,
+                },
+            );
+            let err = result.unwrap_err();
+            if stop {
+                assert!(started.elapsed() < Duration::from_millis(900), "{err}");
+            } else {
+                assert!(err.contains("timed out"), "{err}");
+                assert!(started.elapsed() < Duration::from_secs(3));
+            }
+            assert_eq!(handed.load(std::sync::atomic::Ordering::SeqCst), 1);
+        }
     }
 
     #[test]
@@ -1758,8 +1863,9 @@ mod tests {
         let mut engine = engine_for(&url);
         let (result, pieces) = stream_with(&mut engine, &|| true);
         result.unwrap();
-        assert_eq!(pieces.len(), 1, "decoded as one WAV, not played as PCM");
-        assert_eq!(pieces[0].1.len(), 2400);
+        // Its header played as PCM would add samples, and not silent ones.
+        assert_eq!(total_samples(&pieces), 2400, "decoded as a WAV");
+        assert!(pieces.iter().all(|p| p.1.iter().all(|s| *s == 0.0)));
     }
 
     #[test]
@@ -1804,7 +1910,7 @@ mod tests {
         let mut engine = engine_for(&url);
         let (result, pieces) = stream_with(&mut engine, &|| true);
         result.unwrap();
-        assert_eq!(pieces[0].1.len(), 2400);
+        assert_eq!(total_samples(&pieces), 2400);
         assert_eq!(requested_format(&served.recv().unwrap()), "pcm");
         assert_eq!(requested_format(&served.recv().unwrap()), "wav");
         assert!(!engine.streams());
@@ -1823,8 +1929,13 @@ mod tests {
         let mut engine = engine_for(&url);
         let (result, pieces) = stream_with(&mut engine, &|| true);
         result.unwrap();
-        assert_eq!(pieces.len(), 1, "only the WAV reaches the player");
-        assert_eq!(pieces[0].1.len(), 2400);
+        // The L16 body read as PCM would be 1200 loud samples.
+        assert_eq!(
+            total_samples(&pieces),
+            2400,
+            "only the WAV reaches the player"
+        );
+        assert!(pieces.iter().all(|p| p.1.iter().all(|s| *s == 0.0)));
         assert_eq!(requested_format(&served.recv().unwrap()), "pcm");
         assert_eq!(requested_format(&served.recv().unwrap()), "wav");
         assert!(!engine.streams());

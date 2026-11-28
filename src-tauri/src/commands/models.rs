@@ -138,21 +138,31 @@ pub async fn set_active_model(
 pub async fn get_current_model(
     app_handle: AppHandle,
     model_manager: State<'_, Arc<ModelManager>>,
-    tts_manager: State<'_, Arc<TTSManager>>,
 ) -> Result<ModelSelection, String> {
     let (selected_model, revision) = selection_snapshot(&app_handle);
-    let model_id = if let Some(runtime_model) = tts_manager.get_current_model() {
-        runtime_model
-    } else if selected_model.is_empty()
-        || !model_manager
-            .get_model_info(&selected_model)
+    Ok(current_model_selection(selected_model, revision, |id| {
+        model_manager
+            .get_model_info(id)
             .is_some_and(|model| model.is_downloaded)
-    {
+    }))
+}
+
+/// The persisted selection (none when it is not downloaded) with the
+/// revision read along with it. Never the loaded engine: a switch saves
+/// the new selection, bumping the revision, before it drops the old
+/// engine, so the engine could pair the old model with the new revision.
+/// The engine's state is `get_tts_model_status`.
+fn current_model_selection(
+    selected_model: String,
+    revision: u64,
+    is_downloaded: impl Fn(&str) -> bool,
+) -> ModelSelection {
+    let model_id = if selected_model.is_empty() || !is_downloaded(&selected_model) {
         String::new()
     } else {
         selected_model
     };
-    Ok(ModelSelection { model_id, revision })
+    ModelSelection { model_id, revision }
 }
 
 #[tauri::command]
@@ -221,7 +231,31 @@ fn needs_engine_swap(loaded: Option<&str>, stored_selection: &str, selected: &st
 
 #[cfg(test)]
 mod engine_swap_tests {
-    use super::needs_engine_swap;
+    use super::{current_model_selection, needs_engine_swap, ModelSelection};
+
+    #[test]
+    fn the_current_model_is_the_persisted_selection_with_its_revision() {
+        // Switching from A to B: B is saved (revision 4) before A's engine
+        // is dropped. A read in between answers B, never A with B's
+        // revision: the loaded engine is not an input.
+        let read = current_model_selection("b".into(), 4, |_| true);
+        assert_eq!(
+            read,
+            ModelSelection {
+                model_id: "b".into(),
+                revision: 4
+            }
+        );
+        // A selection that is not downloaded (or none) reads as none.
+        assert_eq!(
+            current_model_selection("b".into(), 5, |_| false).model_id,
+            ""
+        );
+        assert_eq!(
+            current_model_selection(String::new(), 6, |_| true).model_id,
+            ""
+        );
+    }
 
     #[test]
     fn swaps_unless_the_selected_model_is_loaded_and_stored() {

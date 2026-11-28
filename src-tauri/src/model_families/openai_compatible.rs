@@ -445,9 +445,10 @@ async fn read_whole(response: reqwest::Response, max_bytes: u64) -> Result<Vec<u
 
 /// 16-bit little-endian PCM to f32 samples. `bytes` has an even length.
 fn pcm16_to_f32(bytes: &[u8]) -> Vec<f32> {
-    bytes
-        .chunks_exact(2)
-        .map(|pair| f32::from(i16::from_le_bytes([pair[0], pair[1]])) / 32768.0)
+    let (pairs, _) = bytes.as_chunks::<2>();
+    pairs
+        .iter()
+        .map(|pair| f32::from(i16::from_le_bytes(*pair)) / 32768.0)
         .collect()
 }
 
@@ -502,7 +503,7 @@ async fn stream_pcm<F: FnMut(Vec<f32>, u32) + ?Sized>(
     if !sniffed && pending.starts_with(b"RIF") {
         return Err(FetchError::BadAudio("truncated audio".into()));
     }
-    if pending.len() % 2 != 0 {
+    if !pending.len().is_multiple_of(2) {
         return Err(FetchError::BadAudio(
             "PCM body has an odd number of bytes".into(),
         ));
@@ -525,7 +526,7 @@ async fn read_whole_stream<B: AsRef<[u8]>>(
         if (bytes.len() + chunk.len()) as u64 > max_bytes {
             return Err(FetchError::TooLarge);
         }
-        bytes.extend_from_slice(&chunk);
+        bytes.extend_from_slice(chunk);
     }
     Ok(bytes)
 }

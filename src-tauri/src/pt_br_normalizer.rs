@@ -20,23 +20,165 @@
 //! - Acronyms are spelled with the pt-BR letter names ("cê pê efe") unless
 //!   they read as a word (ONU, FIFA, NASA). espeak would otherwise read
 //!   IBGE as the word "íbji".
+//!
+//! Amounts are exact: money is computed in integers (no float), a sign is
+//! read ("R$ -10,50" is "menos dez reais e cinquenta centavos"), and a value
+//! too big to say (above 999 trilhões) or not valid pt-BR notation is left
+//! exactly as written, symbol and digits together. Dollar amounts may also
+//! use the US decimal point with exactly two decimals ("US$ 12.50" is "doze
+//! dólares e cinquenta centavos"), the way Brazilian texts quote prices in
+//! dollars. With three digits after the point it is the pt-BR thousands
+//! separator ("US$ 1.500" is "mil e quinhentos dólares").
 
 use once_cell::sync::Lazy;
 use regex::{Captures, Regex};
 
 /// Returns `text` with the pt-BR forms spelled out.
 pub fn normalize(text: &str) -> String {
+    normalize_shielded(text, &[])
+}
+
+/// [`normalize`] with the byte spans in `protected` left exactly as they
+/// are. The rules still see them as the words around a match (the "às" that
+/// makes "14h30" a clock time), but never rewrite inside them.
+pub fn normalize_shielded(text: &str, protected: &[(usize, usize)]) -> String {
     if !text
         .chars()
         .any(|c| c.is_ascii_digit() || c.is_ascii_uppercase() || "$€%&+=@.ºª°".contains(c))
     {
         return text.to_string();
     }
+    let Some(shield) = Shield::install(text) else {
+        // The text holds the placeholder markers: protected spans are
+        // normalized around, without context, and nothing else is shielded.
+        let mut out = String::with_capacity(text.len());
+        let mut last = 0;
+        for &(start, end) in protected {
+            let (Some(before), Some(term)) = (text.get(last..start), text.get(start..end)) else {
+                continue;
+            };
+            out.push_str(&run_passes(before));
+            out.push_str(term);
+            last = end;
+        }
+        out.push_str(&run_passes(text.get(last..).unwrap_or("")));
+        return out;
+    };
+    let mut s = String::with_capacity(text.len());
+    let mut last = 0;
+    for &(start, end) in protected {
+        let (Some(before), Some(term)) = (text.get(last..start), text.get(start..end)) else {
+            continue;
+        };
+        s.push_str(before);
+        s.push_str(&protect(term));
+        last = end;
+    }
+    s.push_str(text.get(last..).unwrap_or(""));
+    shield.restore(&run_passes(&s))
+}
+
+fn run_passes(text: &str) -> String {
     let mut s = text.to_string();
     for pass in PASSES {
         s = pass(&s);
     }
     s
+}
+
+// ---------------------------------------------------------------- shield
+
+/// Text the passes must not rewrite (a dictionary term, an amount too big
+/// to read, a version) is swapped for a placeholder word while they run:
+/// lowercase letters no rule acts on, between markers that do not occur in
+/// the text. The originals are put back at the end.
+const SHIELD_OPEN: &str = "qzxv";
+const SHIELD_CLOSE: &str = "vxzq";
+
+thread_local! {
+    static SHIELDED: std::cell::RefCell<Option<Vec<String>>> = const { std::cell::RefCell::new(None) };
+}
+
+struct Shield;
+
+impl Shield {
+    /// Starts shielding for one normalization. `None` when `text` already
+    /// holds a marker, or a normalization is running on this thread.
+    fn install(text: &str) -> Option<Shield> {
+        if text.contains(SHIELD_OPEN) || text.contains(SHIELD_CLOSE) {
+            return None;
+        }
+        SHIELDED.with(|cell| {
+            let mut slot = cell.borrow_mut();
+            if slot.is_some() {
+                return None;
+            }
+            *slot = Some(Vec::new());
+            Some(Shield)
+        })
+    }
+
+    fn restore(self, text: &str) -> String {
+        static PLACEHOLDER: Lazy<Regex> =
+            Lazy::new(|| re(&format!("{SHIELD_OPEN}([a-j]+){SHIELD_CLOSE}")));
+        let originals = SHIELDED.with(|cell| cell.borrow().clone().unwrap_or_default());
+        let mut out = text.to_string();
+        // An original can hold a placeholder of its own (a dictionary term
+        // inside an amount kept as written): a few rounds unwrap them all.
+        for _ in 0..4 {
+            if !PLACEHOLDER.is_match(&out) {
+                break;
+            }
+            out = PLACEHOLDER
+                .replace_all(&out, |c: &Captures| {
+                    placeholder_index(&c[1])
+                        .and_then(|i| originals.get(i).cloned())
+                        .unwrap_or_else(|| c[0].to_string())
+                })
+                .into_owned();
+        }
+        out
+    }
+}
+
+impl Drop for Shield {
+    fn drop(&mut self) {
+        SHIELDED.with(|cell| *cell.borrow_mut() = None);
+    }
+}
+
+fn placeholder_index(letters: &str) -> Option<usize> {
+    letters.chars().try_fold(0usize, |acc, c| {
+        let digit = (c as usize).checked_sub('a' as usize)?;
+        acc.checked_mul(10)?.checked_add(digit)
+    })
+}
+
+/// `text` kept exactly as written by every later pass. Without a shield
+/// installed it is returned as is.
+fn protect(text: &str) -> String {
+    SHIELDED.with(|cell| match cell.borrow_mut().as_mut() {
+        Some(originals) => {
+            originals.push(text.to_string());
+            let letters: String = (originals.len() - 1)
+                .to_string()
+                .chars()
+                .map(|d| (b'a' + d.to_digit(10).unwrap_or(0) as u8) as char)
+                .collect();
+            format!("{SHIELD_OPEN}{letters}{SHIELD_CLOSE}")
+        }
+        None => text.to_string(),
+    })
+}
+
+/// The original text of a placeholder word, lowercased, or the word itself.
+fn unshield_word(word: &str) -> String {
+    let original = word
+        .strip_prefix(SHIELD_OPEN)
+        .and_then(|w| w.strip_suffix(SHIELD_CLOSE))
+        .and_then(placeholder_index)
+        .and_then(|i| SHIELDED.with(|cell| cell.borrow().as_ref()?.get(i).cloned()));
+    original.unwrap_or_else(|| word.to_string()).to_lowercase()
 }
 
 type Pass = fn(&str) -> String;
@@ -71,13 +213,19 @@ fn re(pattern: &str) -> Regex {
 
 /// Text before byte `at`, for rules that look at the previous word.
 fn previous_word(text: &str, at: usize) -> String {
-    text.get(..at)
+    let word = text
+        .get(..at)
         .unwrap_or("")
         .trim_end()
         .rsplit(|c: char| !c.is_alphanumeric())
         .next()
+        .unwrap_or("");
+    let original = unshield_word(word);
+    original
+        .rsplit(|c: char| !c.is_alphanumeric())
+        .next()
         .unwrap_or("")
-        .to_lowercase()
+        .to_string()
 }
 
 fn char_before(text: &str, at: usize) -> Option<char> {
@@ -201,6 +349,10 @@ fn unit_word(n: u64, fem: bool) -> String {
     }
 }
 
+/// Largest number [`cardinal`] writes out (999 trilhões and the rest).
+/// Anything bigger is left as written.
+const MAX_CARDINAL: u128 = 999_999_999_999_999;
+
 /// Cardinal number in words. `fem` agrees the units and hundreds below a
 /// million ("duzentas e uma pessoas"); millions are masculine nouns.
 pub fn cardinal(n: u64, fem: bool) -> String {
@@ -286,7 +438,8 @@ fn fraction_words(frac: &str) -> String {
 }
 
 /// A number as written in pt-BR ("1.234,5", "2026", "007") in words.
-fn number_words(raw: &str, fem: bool) -> String {
+/// `None` when it is too big to say as a number (it is then left as written).
+fn number_words(raw: &str, fem: bool) -> Option<String> {
     let (int_part, frac) = match raw.split_once(',') {
         Some((i, f)) => (i, Some(f)),
         None => (raw, None),
@@ -299,23 +452,22 @@ fn number_words(raw: &str, fem: bool) -> String {
     let int_words = if !grouped && id_like {
         digits(&int_digits)
     } else {
-        match int_digits.parse::<u64>() {
-            Ok(n) => cardinal(n, fem && frac.is_none()),
-            Err(_) => digits(&int_digits),
-        }
+        cardinal(fitting(&int_digits)?, fem && frac.is_none())
     };
-    match frac {
+    Some(match frac {
         Some(f) if !f.is_empty() => format!("{int_words} vírgula {}", fraction_words(f)),
         _ => int_words,
-    }
+    })
 }
 
-fn parse_int(raw: &str) -> u64 {
-    raw.chars()
-        .filter(|c| c.is_ascii_digit())
-        .collect::<String>()
-        .parse()
-        .unwrap_or(0)
+/// The ASCII digits of `raw` as a number [`cardinal`] can write out.
+fn fitting(raw: &str) -> Option<u64> {
+    let digits: String = raw.chars().filter(|c| c.is_ascii_digit()).collect();
+    let n: u128 = digits.parse().ok()?;
+    if n > MAX_CARDINAL {
+        return None;
+    }
+    u64::try_from(n).ok()
 }
 
 /// A pt-BR number: "1.234.567,89", "2026", "3,5".
@@ -359,15 +511,19 @@ const FEMININE_NOUNS: &[&str] = &[
 ];
 
 fn next_word_is_feminine(text: &str, end: usize) -> bool {
-    let next: String = text
+    let word: String = text
         .get(end..)
         .unwrap_or("")
         .trim_start()
         .chars()
         .take_while(|c| c.is_alphanumeric())
-        .collect::<String>()
-        .to_lowercase();
-    FEMININE_NOUNS.contains(&next.as_str())
+        .collect();
+    let original = unshield_word(&word);
+    let next = original
+        .split(|c: char| !c.is_alphanumeric())
+        .next()
+        .unwrap_or("");
+    FEMININE_NOUNS.contains(&next)
 }
 
 fn numbers(text: &str) -> String {
@@ -403,13 +559,12 @@ fn numbers(text: &str) -> String {
         }
         // A minus sign only after a space or at the start: "a-1" is not "a menos um".
         let minus = minus && before.is_none_or(|c| c.is_whitespace() || c == '(');
+        let Some(words) = number_words(raw, next_word_is_feminine(text, m.end())) else {
+            return Some(protect(s));
+        };
         if s.starts_with('-') && !minus {
-            return Some(format!(
-                "-{}",
-                number_words(raw, next_word_is_feminine(text, m.end()))
-            ));
+            return Some(format!("-{words}"));
         }
-        let words = number_words(raw, next_word_is_feminine(text, m.end()));
         Some(if minus {
             format!("menos {words}")
         } else {
@@ -610,18 +765,48 @@ fn roman_numerals(text: &str) -> String {
 
 fn money(text: &str) -> String {
     static AMOUNT: Lazy<Regex> = Lazy::new(|| {
-        re(&format!(
-            r"(R\$|US\$|U\$|€|\$)\s?({NUM})(?:\s?(mi|milhão|milhões|milhao|milhoes|bi|bilhão|bilhões|bilhao|bilhoes|tri|trilhão|trilhões|mil)\b)?"
-        ))
+        re(
+            r"(-\s?)?(R\$|US\$|U\$|€|\$)\s?(-\s?)?(\d[\d.,]*\d|\d)(?:\s?(mi|milhão|milhões|milhao|milhoes|bi|bilhão|bilhões|bilhao|bilhoes|tri|trilhão|trilhões|mil)\b)?",
+        )
     });
     static BARE: Lazy<Regex> =
         Lazy::new(|| re(r"(R\$|US\$|U\$|€)\s?(mil|milhões|milhão|bilhões|bilhão)?\b"));
     let text = replace_caps(text, &AMOUNT, |text, c| {
-        let start = c.get(0)?.start();
-        if &c[1] == "$" && char_before(text, start).is_some_and(|ch| ch.is_alphanumeric()) {
-            return None;
+        let m = c.get(0)?;
+        let symbol = c.get(2)?;
+        let before = char_before(text, m.start());
+        // Glued to the word before ("abc$5", "1000US$5"): not an amount, and
+        // kept whole so no later rule reads it apart.
+        if before.is_some_and(|ch| ch.is_alphanumeric() || ch == '@')
+            || char_before(text, symbol.start()).is_some_and(|ch| ch.is_alphanumeric())
+            || dotted_token(text, m.start(), m.start())
+        {
+            return Some(protect(&c[0]));
         }
-        Some(money_words(&c[1], &c[2], c.get(3).map(|m| m.as_str())))
+        let amount = c.get(4)?;
+        let scale = c.get(5).map(|s| s.as_str());
+        let end = c.get(5).map_or(amount.end(), |s| s.end());
+        if scale.is_none()
+            && char_after(text, end).is_some_and(|ch| ch.is_alphanumeric() || ch == '@')
+        {
+            // "U$1000m²": not an amount, and no later rule reads it apart.
+            return Some(protect(&c[0]));
+        }
+        // "-R$ 10" and "R$ -10" are negative. A dash glued to a word ("a-R$ 5")
+        // stays a dash.
+        let leading = c.get(1).is_some();
+        let minus = c.get(3).is_some()
+            || leading && before.is_none_or(|ch| ch.is_whitespace() || ch == '(');
+        let dash = if leading && !minus { "-" } else { "" };
+        match money_words(&c[2], amount.as_str(), scale) {
+            Some(words) => Some(format!(
+                "{dash}{}{words}",
+                if minus { "menos " } else { "" }
+            )),
+            // Not a valid amount, or too big to say: kept whole, so no later
+            // rule reads the symbol and the digits apart.
+            None => Some(protect(&c[0])),
+        }
     });
     replace_caps(&text, &BARE, |text, c| {
         let m = c.get(0)?;
@@ -648,16 +833,56 @@ fn currency(symbol: &str) -> (&'static str, &'static str) {
     }
 }
 
-fn money_words(symbol: &str, amount: &str, scale: Option<&str>) -> String {
-    let (one, many) = currency(symbol);
-    let (int_raw, frac) = match amount.split_once(',') {
-        Some((i, f)) => (i, f),
-        None => (amount, ""),
+/// An amount split into its integer and decimal digits. pt-BR notation
+/// ("1.234,56") for every currency. A dollar amount may also use the US
+/// decimal point with exactly two decimals ("US$ 12.50", "US$ 1,234.56").
+/// Anything else is not an amount.
+fn parse_amount(symbol: &str, raw: &str) -> Option<(String, String)> {
+    static PT_BR: Lazy<Regex> = Lazy::new(|| re(r"^(?:\d{1,3}(?:\.\d{3})+|\d+)(?:,(\d+))?$"));
+    static US: Lazy<Regex> = Lazy::new(|| re(r"^(?:\d{1,3}(?:,\d{3})+|\d+)\.(\d{2})$"));
+    let dollar = matches!(symbol, "US$" | "U$" | "$");
+    let (int_part, frac) = if let Some(c) = PT_BR.captures(raw) {
+        let frac = c.get(1).map_or("", |f| f.as_str());
+        (raw.split(',').next().unwrap_or(""), frac)
+    } else {
+        let c = US.captures(raw).filter(|_| dollar)?;
+        (
+            raw.split('.').next().unwrap_or(""),
+            c.get(1).map_or("", |f| f.as_str()),
+        )
     };
-    let int = parse_int(int_raw);
+    let int: String = int_part.chars().filter(|c| c.is_ascii_digit()).collect();
+    Some((int, frac.to_string()))
+}
+
+/// Exact value of `int,frac` times `factor`, as whole units and centavos.
+/// `None` when it overflows or has a fraction of a centavo.
+fn scaled_cents(int: &str, frac: &str, factor: u128) -> Option<(u128, u128)> {
+    let places = u32::try_from(frac.len()).ok()?;
+    let denominator = 10u128.checked_pow(places)?;
+    let mantissa: u128 = format!("{int}{frac}").parse().ok()?;
+    let value = mantissa.checked_mul(factor)?;
+    let units = value / denominator;
+    let rest = value % denominator;
+    let cents_scaled = rest.checked_mul(100)?;
+    if cents_scaled % denominator != 0 {
+        return None;
+    }
+    Some((units, cents_scaled / denominator))
+}
+
+fn money_words(symbol: &str, amount: &str, scale: Option<&str>) -> Option<String> {
+    let (_, many) = currency(symbol);
+    let (int_raw, frac) = parse_amount(symbol, amount)?;
+    let frac = frac.as_str();
+    let pt_br_amount = if frac.is_empty() {
+        int_raw.clone()
+    } else {
+        format!("{int_raw},{frac}")
+    };
     if let Some(scale) = scale {
         let (scale_one, scale_many, factor) = match scale {
-            "mil" => ("mil", "mil", 1_000u64),
+            "mil" => ("mil", "mil", 1_000u128),
             "mi" | "milhão" | "milhões" | "milhao" | "milhoes" => {
                 ("milhão", "milhões", 1_000_000)
             }
@@ -668,16 +893,17 @@ fn money_words(symbol: &str, amount: &str, scale: Option<&str>) -> String {
         };
         if factor == 1_000 {
             // "R$ 1,5 mil" is a plain amount: "mil e quinhentos reais".
-            let frac_value = if frac.is_empty() {
-                0
-            } else {
-                let padded: String = format!("{frac:0<3}").chars().take(3).collect();
-                padded.parse::<u64>().unwrap_or(0)
+            return match scaled_cents(&int_raw, frac, factor) {
+                Some((units, cents)) => whole_amount(symbol, units, cents),
+                None => Some(format!(
+                    "{} mil {many}",
+                    number_words(&pt_br_amount, false)?
+                )),
             };
-            return format!("{} {many}", cardinal(int * 1000 + frac_value, false));
         }
+        let int = fitting(&int_raw)?;
         let scale_word = if int == 1 { scale_one } else { scale_many };
-        return match frac {
+        return Some(match frac {
             "" => format!("{} {scale_word} de {many}", cardinal(int, false)),
             "5" | "50" => format!("{} {scale_word} e meio de {many}", cardinal(int, false)),
             f => format!(
@@ -685,10 +911,23 @@ fn money_words(symbol: &str, amount: &str, scale: Option<&str>) -> String {
                 cardinal(int, false),
                 fraction_words(f)
             ),
-        };
+        });
     }
-    let cents_digits: String = format!("{frac:0<2}").chars().take(2).collect();
-    let cents = cents_digits.parse::<u64>().unwrap_or(0);
+    match scaled_cents(&int_raw, frac, 1) {
+        Some((units, cents)) => whole_amount(symbol, units, cents),
+        // A fraction of a centavo ("R$ 1,234") is read as written.
+        None => Some(format!("{} {many}", number_words(&pt_br_amount, false)?)),
+    }
+}
+
+/// `units` and `cents` of a currency in words: "dez reais e cinco centavos".
+fn whole_amount(symbol: &str, units: u128, cents: u128) -> Option<String> {
+    let (one, many) = currency(symbol);
+    if units > MAX_CARDINAL || cents > 99 {
+        return None;
+    }
+    let int = u64::try_from(units).ok()?;
+    let cents = u64::try_from(cents).ok()?;
     let cents_words = |n: u64| {
         format!(
             "{} {}",
@@ -697,13 +936,13 @@ fn money_words(symbol: &str, amount: &str, scale: Option<&str>) -> String {
         )
     };
     if int == 0 {
-        return if cents == 0 {
+        return Some(if cents == 0 {
             format!("zero {many}")
         } else if symbol == "R$" {
             cents_words(cents)
         } else {
             format!("{} de {one}", cents_words(cents))
-        };
+        });
     }
     let unit = if int == 1 { one } else { many };
     // "um milhão de reais", but "um milhão e quinhentos mil reais".
@@ -713,11 +952,11 @@ fn money_words(symbol: &str, amount: &str, scale: Option<&str>) -> String {
         ""
     };
     let main = format!("{} {of}{unit}", cardinal(int, false));
-    if cents == 0 {
+    Some(if cents == 0 {
         main
     } else {
         format!("{main} e {}", cents_words(cents))
-    }
+    })
 }
 
 // ---------------------------------------------------------------- percent, units
@@ -731,7 +970,10 @@ fn percent(text: &str) -> String {
         {
             return None;
         }
-        Some(format!("{} por cento", number_words(&c[1], false)))
+        match number_words(&c[1], false) {
+            Some(words) => Some(format!("{words} por cento")),
+            None => Some(protect(&c[0])),
+        }
     })
 }
 
@@ -803,7 +1045,10 @@ fn units(text: &str) -> String {
         } else {
             ""
         };
-        Some(format!("{sign}{} {name}", number_words(raw, false)))
+        match number_words(raw, false) {
+            Some(words) => Some(format!("{sign}{words} {name}")),
+            None => Some(protect(&c[0])),
+        }
     })
 }
 
@@ -826,11 +1071,10 @@ fn dimensions(text: &str) -> String {
             Some(u) => format!(" {}", unit_names(u.as_str())?.1),
             None => String::new(),
         };
-        Some(format!(
-            "{} por {}{unit}",
-            number_words(&c[1], false),
-            number_words(&c[2], false)
-        ))
+        match (number_words(&c[1], false), number_words(&c[2], false)) {
+            (Some(a), Some(b)) => Some(format!("{a} por {b}{unit}")),
+            _ => Some(protect(&c[0])),
+        }
     })
 }
 
@@ -1080,6 +1324,17 @@ fn abbreviations(text: &str) -> String {
     s
 }
 
+/// Whether a number starts at byte `at` and is not glued to a letter at
+/// its end ("2", "20%", "1.500", but not "100das").
+fn standalone_number_at(text: &str, at: usize) -> bool {
+    let rest = text.get(at..).unwrap_or("");
+    if !rest.starts_with(|c: char| c.is_ascii_digit()) {
+        return false;
+    }
+    let after = rest.trim_start_matches(|c: char| c.is_ascii_digit() || c == '.' || c == ',');
+    !after.starts_with(|c: char| c.is_alphanumeric() || c == '_')
+}
+
 fn symbols(text: &str) -> String {
     static SYMBOL: Lazy<Regex> = Lazy::new(|| re(r"[&+=]"));
     static PER: Lazy<Regex> =
@@ -1094,9 +1349,8 @@ fn symbols(text: &str) -> String {
             "&" if spaced_before && spaced_after && before.is_some() => Some("e".into()),
             "=" if spaced_before && spaced_after && before.is_some() => Some("igual a".into()),
             "+" if spaced_before && spaced_after => Some("mais".into()),
-            "+" if spaced_before && after.is_some_and(|c| c.is_ascii_digit()) => {
-                Some("mais ".into())
-            }
+            // "+20%", "+2": a sign before a number standing on its own.
+            "+" if spaced_before && standalone_number_at(text, m.end()) => Some("mais ".into()),
             _ => None,
         }
     });
@@ -1139,11 +1393,33 @@ fn domain_words(domain: &str) -> String {
             if i > 0 && (i == last || TLDS.split('|').any(|t| t.eq_ignore_ascii_case(label))) {
                 tld_words(label)
             } else {
-                label.replace('-', " traço ")
+                // Each piece is read now, on its own ("123", "2kg", "4x5"),
+                // so the domain comes out final and a second pass finds
+                // nothing left to read in it.
+                label
+                    .split('-')
+                    .map(run_passes)
+                    .collect::<Vec<_>>()
+                    .join(" traço ")
             }
         })
         .collect::<Vec<_>>()
         .join(" ponto ")
+}
+
+/// A host name: labels of letters, digits and dashes, ending in a TLD of
+/// letters ("www.exemplo.com.br"), and more than "www." alone.
+fn valid_host(host: &str) -> bool {
+    let host = host.trim_end_matches('.');
+    let host = host.strip_prefix("www.").unwrap_or(host);
+    let labels: Vec<&str> = host.split('.').collect();
+    labels.len() >= 2
+        && labels
+            .iter()
+            .all(|l| !l.is_empty() && l.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'))
+        && labels
+            .last()
+            .is_some_and(|tld| tld.len() >= 2 && tld.chars().all(|c| c.is_ascii_alphabetic()))
 }
 
 fn urls_and_emails(text: &str) -> String {
@@ -1159,7 +1435,7 @@ fn urls_and_emails(text: &str) -> String {
             .split(['/', '?', '#', ':'])
             .next()
             .unwrap_or(without_scheme);
-        if !host.contains('.') {
+        if !valid_host(host) {
             return None;
         }
         Some(format!("{}{tail}", domain_words(host)))
@@ -1361,6 +1637,33 @@ mod tests {
         ("US$ 0,99", "noventa e nove centavos de dólar"),
         ("€ 1,50", "um euro e cinquenta centavos"),
         ("Receita (R$ mil): 4.210", "Receita (mil reais): quatro mil duzentos e dez"),
+        // Signs and exact decimals.
+        ("R$ -10,50", "menos dez reais e cinquenta centavos"),
+        ("Saldo: -R$ 10,50", "Saldo: menos dez reais e cinquenta centavos"),
+        (
+            "R$ 1,2345 mil",
+            "mil duzentos e trinta e quatro reais e cinquenta centavos",
+        ),
+        ("R$ 1,500", "um real e cinquenta centavos"),
+        ("R$ 1,234", "um vírgula duzentos e trinta e quatro reais"),
+        // A dollar amount may use the US decimal point with two decimals.
+        ("US$ 12.50", "doze dólares e cinquenta centavos"),
+        (
+            "US$ 1,234.56",
+            "mil duzentos e trinta e quatro dólares e cinquenta e seis centavos",
+        ),
+        ("US$ 1.500", "mil e quinhentos dólares"),
+        // Not an amount in pt-BR notation, or too big to say: as written.
+        ("R$ 12.50", "R$ 12.50"),
+        ("R$ 18446744073709551616", "R$ 18446744073709551616"),
+        ("R$ 18446744073709552 mil", "R$ 18446744073709552 mil"),
+        ("R$ 1.000.000.000.000.000", "R$ 1.000.000.000.000.000"),
+        (
+            "R$ 999.999.999.999.999",
+            "novecentos e noventa e nove trilhões novecentos e noventa e nove bilhões novecentos e noventa e nove milhões novecentos e noventa e nove mil novecentos e noventa e nove reais",
+        ),
+        ("1.000.000.000.000.000.000 pessoas", "1.000.000.000.000.000.000 pessoas"),
+        ("1.000.000.000.000.000.000 kg", "1.000.000.000.000.000.000 kg"),
         // Percent.
         (
             "A inflação acumulada ficou em 4,62% e o desemprego caiu para 6,8%, segundo o IBGE.", // b4
@@ -1579,7 +1882,19 @@ mod tests {
     /// ones, amounts too big for any integer.
     #[test]
     fn never_panics_on_reported_inputs() {
-        for input in ["1,١", "R$ 1,0١", "R$ 1,١", "3,٣%", "2ª١"] {
+        for input in [
+            "1,١",
+            "R$ 1,0١",
+            "R$ 1,١",
+            "3,٣%",
+            "2ª١",
+            "R$ 18446744073709551616",
+            "R$ 18446744073709552 mil",
+            "R$ 99999999999999999999999999999999999999999 mil",
+            "1,00000000000000000000000000000000000000001",
+            "99999999999999999999999 kg",
+            "R$ 1,000000000000000000000000000000000000000001 mil",
+        ] {
             let once = normalize(input);
             assert_eq!(normalize(&once), once, "from {input}");
         }
@@ -1606,12 +1921,87 @@ mod tests {
     #[test]
     fn random_text_never_panics_and_is_idempotent() {
         const PIECES: &[&str] = &[
-            "R$", "US$", "U$", "€", "$", "%", "º", "ª", "°", "°C", "h", ":", "/", "-", ".", ",",
-            " ", " ", " ", "às", "das", "versão", "Version", "mil", "mi", "bi", "kg", "km/h", "m²",
-            "x", "GB", "ago", "mais", "de", "CPF", "IBGE", "fazer.ai", "www.", "@", "+", "=", "&",
-            "_", "SKU", "XIV", "Dom", "século", "pessoas", "doses", "0", "1", "2", "5", "9", "00",
-            "12", "31", "59", "99", "100", "1000", "2026", "1.234", "1.234,56", "0,5", "١", "٣",
-            "۵", "१", "１", "\u{0301}", "é", "ç", "Ä", "🎉", "\u{200d}", "ß", "İ",
+            "R$",
+            "US$",
+            "U$",
+            "€",
+            "$",
+            "%",
+            "º",
+            "ª",
+            "°",
+            "°C",
+            "h",
+            ":",
+            "/",
+            "-",
+            ".",
+            ",",
+            " ",
+            " ",
+            " ",
+            "às",
+            "das",
+            "versão",
+            "Version",
+            "mil",
+            "mi",
+            "bi",
+            "kg",
+            "km/h",
+            "m²",
+            "x",
+            "GB",
+            "ago",
+            "mais",
+            "de",
+            "CPF",
+            "IBGE",
+            "fazer.ai",
+            "www.",
+            "@",
+            "+",
+            "=",
+            "&",
+            "_",
+            "SKU",
+            "XIV",
+            "Dom",
+            "século",
+            "pessoas",
+            "doses",
+            "0",
+            "1",
+            "2",
+            "5",
+            "9",
+            "00",
+            "12",
+            "31",
+            "59",
+            "99",
+            "100",
+            "1000",
+            "2026",
+            "1.234",
+            "1.234,56",
+            "0,5",
+            "12.50",
+            "18446744073709551616",
+            "99999999999999999999999",
+            "١",
+            "٣",
+            "۵",
+            "१",
+            "１",
+            "\u{0301}",
+            "é",
+            "ç",
+            "Ä",
+            "🎉",
+            "\u{200d}",
+            "ß",
+            "İ",
         ];
         for seed in 1..=20000u64 {
             let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);

@@ -438,6 +438,8 @@ pub fn load_config(dir: &Path, store: &dyn SecretStore) -> Result<Option<RemoteC
         return Ok(None);
     };
     let mut rewrite = false;
+    // The key and the account it moved to in this call, if any.
+    let mut moved: Option<(String, String)> = None;
     match config.api_key.clone().filter(|k| !k.is_empty()) {
         None => config.api_key = None,
         Some(key) => {
@@ -448,7 +450,8 @@ pub fn load_config(dir: &Path, store: &dyn SecretStore) -> Result<Option<RemoteC
                     // The key is never serialized: the rewrite drops it.
                     config.api_key = None;
                     config.api_key_origin = Some(origin);
-                    config.api_key_account = Some(account);
+                    config.api_key_account = Some(account.clone());
+                    moved = Some((key, account));
                     rewrite = true;
                     log::info!("Moved the remote engine API key to the system credential store");
                 }
@@ -466,7 +469,22 @@ pub fn load_config(dir: &Path, store: &dyn SecretStore) -> Result<Option<RemoteC
         return Ok(None);
     }
     if rewrite {
-        write_config(dir, &config)?;
+        if let Err(e) = write_config(dir, &config) {
+            let Some((key, account)) = moved else {
+                return Err(e);
+            };
+            // The file still holds the key and will move it again on the
+            // next load, to a new account: take this one back, so failed
+            // rewrites leave no orphan in the store, and keep the engine
+            // working with the key from the file.
+            log::warn!("API key left in config.json, the config could not be rewritten: {e:?}");
+            if let Err(e) = store.delete(&account) {
+                log::warn!("could not delete the remote engine API key just stored: {e}");
+            }
+            config.api_key = Some(key);
+            config.api_key_account = None;
+            return Ok(Some(config));
+        }
     }
     Ok(Some(config))
 }
@@ -1335,6 +1353,46 @@ pub(crate) mod tests {
         );
         let raw = std::fs::read_to_string(config_path(&dir)).unwrap();
         assert!(!raw.contains("sk-old"), "{raw}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_legacy_key_moved_but_not_written_leaves_no_orphan_in_the_store() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("remote");
+        std::fs::create_dir(&dir).unwrap();
+        let legacy =
+            r#"{"base_url":"http://127.0.0.1:8765/v1","model":"m","voice":"v","api_key":"sk-old"}"#;
+        std::fs::write(config_path(&dir), legacy).unwrap();
+        // Writable again when the test ends, even on a failure, so the temp
+        // dir can be removed.
+        struct Writable<'a>(&'a std::path::Path);
+        impl Drop for Writable<'_> {
+            fn drop(&mut self) {
+                let _ = std::fs::set_permissions(self.0, std::fs::Permissions::from_mode(0o700));
+            }
+        }
+        // The config cannot be rewritten: every load moves the key again.
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+        let writable = Writable(&dir);
+        let store = MemoryStore::default();
+        for _ in 0..3 {
+            let c = load_config(&dir, &store).unwrap().unwrap();
+            assert_eq!(c.api_key.as_deref(), Some("sk-old"), "still usable");
+        }
+        drop(writable);
+        assert_eq!(
+            store.count(),
+            0,
+            "keys left behind: {:?}",
+            store.keys.borrow()
+        );
+        assert_eq!(std::fs::read_to_string(config_path(&dir)).unwrap(), legacy);
+        // Once the file can be written, the key moves for good.
+        let c = load_config(&dir, &store).unwrap().unwrap();
+        assert!(c.view().has_api_key);
+        assert_eq!(store.count(), 1);
     }
 
     #[test]

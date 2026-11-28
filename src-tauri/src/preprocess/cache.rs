@@ -181,6 +181,7 @@ impl PreprocessCache {
     }
 
     fn sweep_expired(&self) {
+        self.remove_stale_temp_files();
         for file in self.scan() {
             self.remove_if(&file.path, |path| {
                 read_created(path).is_none_or(|created| self.expired(created))
@@ -360,20 +361,30 @@ impl PreprocessCache {
         total
     }
 
+    /// Deletes temp files a write left behind (it crashed before the
+    /// rename): another process's (an earlier run of the app) right away,
+    /// this process's once older than [`STALE_TMP_AGE`]. Runs with every
+    /// expiry sweep (at start and hourly) and before eviction.
     fn remove_stale_temp_files(&self) {
         let Ok(dir) = fs::read_dir(&self.dir) else {
             return;
         };
+        let ours = format!(".{}.", std::process::id());
         for entry in dir.filter_map(Result::ok) {
             let path = entry.path();
-            let is_tmp = path.extension().is_some_and(|ext| ext == TMP_EXT);
-            let stale = entry
+            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            if !name.ends_with(&format!(".{TMP_EXT}")) {
+                continue;
+            }
+            let old = entry
                 .metadata()
                 .and_then(|m| m.modified())
                 .ok()
                 .and_then(|modified| modified.elapsed().ok())
                 .is_some_and(|age| age > STALE_TMP_AGE);
-            if is_tmp && stale {
+            if old || !name.contains(&ours) {
                 let _ = fs::remove_file(&path);
             }
         }
@@ -664,6 +675,47 @@ mod tests {
         rewrite_during_removal("get-race", |cache, key| {
             assert_eq!(cache.get(key), None);
         });
+    }
+
+    #[test]
+    fn temp_files_left_by_a_crash_are_removed_at_start_and_by_sweeps() {
+        let dir = temp_dir("tmp-sweep");
+        fs::create_dir_all(&dir).unwrap();
+        let key = cache_key("texto", &parts("p", "m", ORIGIN));
+        // A crashed earlier run, a minute ago: well under the cache limit.
+        let earlier_run = dir.join(format!("{key}.1.0.{TMP_EXT}"));
+        fs::write(&earlier_run, "texto reescrito").unwrap();
+        // A write of this process in flight.
+        let in_flight = dir.join(format!("{key}.{}.9.{TMP_EXT}", std::process::id()));
+        fs::write(&in_flight, "em andamento").unwrap();
+        // This process's, but older than an hour.
+        let old_ours = dir.join(format!("{key}.{}.8.{TMP_EXT}", std::process::id()));
+        fs::write(&old_ours, "velho").unwrap();
+        let two_hours_ago = SystemTime::now() - Duration::from_secs(2 * 60 * 60);
+        fs::File::options()
+            .append(true)
+            .open(&old_ours)
+            .unwrap()
+            .set_modified(two_hours_ago)
+            .unwrap();
+
+        // App start: the first use sweeps.
+        let cache = PreprocessCache::new(dir.clone());
+        cache.sweep_if_due();
+        assert!(!earlier_run.exists());
+        assert!(!old_ours.exists());
+        assert!(in_flight.exists());
+
+        // An hourly sweep catches it once it is old.
+        fs::File::options()
+            .append(true)
+            .open(&in_flight)
+            .unwrap()
+            .set_modified(two_hours_ago)
+            .unwrap();
+        cache.sweep_expired();
+        assert!(!in_flight.exists());
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

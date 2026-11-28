@@ -267,7 +267,12 @@
       "loadError": "Could not load the dictionary.",
       "saveError": "Could not save the rule.",
       "removeError": "Could not remove the rule.",
-      "listenError": "Could not read the example."
+      "listenError": "Could not read the example.",
+      "ptBr": {
+        "group": "브라질 포르투갈어 읽기",
+        "title": "읽기용으로 풀어 쓰기",
+        "description": "브라질 포르투갈어 음성이 읽기 전에 금액, 숫자, 날짜, 시간, 단위, 약어, 주소를 말하는 방식대로 풀어 씁니다. LLM 키 없이 작동합니다."
+      }
     },
     "preprocess": {
       "title": "LLM preprocessing",

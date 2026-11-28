@@ -89,6 +89,8 @@ const settingUpdaters: {
     commands.changeTtsShortenFirstChunkSetting(value as boolean),
   tts_continue_with_selection: (value) =>
     commands.changeTtsContinueWithSelectionSetting(value as boolean),
+  pt_br_normalizer_enabled: (value) =>
+    commands.changePtBrNormalizerSetting(value as boolean),
   show_close_button: (value) =>
     commands.changeShowCloseButtonSetting(value as boolean),
 };

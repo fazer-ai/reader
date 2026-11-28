@@ -267,7 +267,12 @@
       "loadError": "Could not load the dictionary.",
       "saveError": "Could not save the rule.",
       "removeError": "Could not remove the rule.",
-      "listenError": "Could not read the example."
+      "listenError": "Could not read the example.",
+      "ptBr": {
+        "group": "القراءة بالبرتغالية البرازيلية",
+        "title": "الكتابة بصيغة النطق",
+        "description": "قبل أن يقرأ صوت بالبرتغالية البرازيلية، يكتب المبالغ والأرقام والتواريخ والأوقات والوحدات والاختصارات والعناوين كما تُنطق. يعمل دون مفتاح LLM."
+      }
     },
     "preprocess": {
       "title": "LLM preprocessing",

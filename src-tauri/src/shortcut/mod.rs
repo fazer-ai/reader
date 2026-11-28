@@ -680,6 +680,13 @@ pub fn change_tts_shorten_first_chunk_setting(app: AppHandle, enabled: bool) -> 
 
 #[tauri::command]
 #[specta::specta]
+pub fn change_pt_br_normalizer_setting(app: AppHandle, enabled: bool) -> Result<(), String> {
+    settings::update_settings(&app, |s| s.pt_br_normalizer_enabled = enabled);
+    Ok(())
+}
+
+#[tauri::command]
+#[specta::specta]
 pub fn change_tts_continue_with_selection_setting(
     app: AppHandle,
     enabled: bool,

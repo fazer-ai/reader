@@ -267,7 +267,12 @@
       "loadError": "Não foi possível carregar o dicionário.",
       "saveError": "Não foi possível salvar a regra.",
       "removeError": "Não foi possível remover a regra.",
-      "listenError": "Não foi possível ler o exemplo."
+      "listenError": "Não foi possível ler o exemplo.",
+      "ptBr": {
+        "group": "Leitura em português",
+        "title": "Escrever por extenso",
+        "description": "Antes de uma voz em português do Brasil ler, troca valores, números, datas, horas, unidades, siglas e endereços pelo jeito que se fala. Funciona sem chave de LLM."
+      }
     },
     "preprocess": {
       "title": "Pré-processamento com LLM",

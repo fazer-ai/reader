@@ -267,7 +267,12 @@
       "loadError": "Could not load the dictionary.",
       "saveError": "Could not save the rule.",
       "removeError": "Could not remove the rule.",
-      "listenError": "Could not read the example."
+      "listenError": "Could not read the example.",
+      "ptBr": {
+        "group": "Czytanie po portugalsku (Brazylia)",
+        "title": "Rozpisuj do czytania",
+        "description": "Zanim głos w brazylijskim portugalskim zacznie czytać, zapisuje kwoty, liczby, daty, godziny, jednostki, skróty i adresy tak, jak się je wymawia. Działa bez klucza LLM."
+      }
     },
     "preprocess": {
       "title": "LLM preprocessing",

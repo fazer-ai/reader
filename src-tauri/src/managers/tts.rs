@@ -918,6 +918,20 @@ impl TTSManager {
             } else {
                 BUFFERED_CHUNK_LIMITS
             };
+            let resolved_language: Option<String> = if tts_settings.selected_language == "auto" {
+                tauri_plugin_os::locale().map(|l| l.replace('_', "-"))
+            } else {
+                Some(tts_settings.selected_language.clone())
+            };
+            let selected_voice_override = tts_settings.selected_kokoro_voice.as_deref();
+            let available_voices = collect_available_voices(&slot);
+            let selected_voice = select_kokoro_voice_for_text(
+                resolved_language.as_deref(),
+                selected_voice_override,
+                &available_voices,
+            );
+            let pt_br = tts_settings.pt_br_normalizer_enabled
+                && speaks_pt_br(&selected_voice, resolved_language.as_deref());
             let (chunks, chunk_source) = prepare_segment(
                 &app_handle,
                 request_id,
@@ -926,6 +940,7 @@ impl TTSManager {
                 limits,
                 &read_cancel,
                 preview_rules,
+                pt_br,
             );
             if chunks.is_empty() {
                 let message = "No readable text found for TTS.";
@@ -994,24 +1009,13 @@ impl TTSManager {
 
             let total_chars: usize = chunks.iter().map(|c| c.len()).sum();
             let style_index = estimate_kokoro_style_index(chunks.as_ref());
-            let resolved_language: Option<String> = if tts_settings.selected_language == "auto" {
-                tauri_plugin_os::locale().map(|l| l.replace('_', "-"))
-            } else {
-                Some(tts_settings.selected_language.clone())
-            };
-            let selected_voice_override = tts_settings.selected_kokoro_voice.as_deref();
-            let available_voices = collect_available_voices(&slot);
-            let selected_voice = select_kokoro_voice_for_text(
-                resolved_language.as_deref(),
-                selected_voice_override,
-                &available_voices,
-            );
             debug!(
-                "TTS split into {} chunks ({} chars) (style_index={}, voice={})",
+                "TTS split into {} chunks ({} chars) (style_index={}, voice={}, pt-BR normalizer={})",
                 chunks.len(),
                 total_chars,
                 style_index,
-                selected_voice
+                selected_voice,
+                pt_br
             );
 
             play_read(
@@ -1034,6 +1038,7 @@ impl TTSManager {
                     voice: selected_voice,
                     style_index,
                     shorten_first_chunk,
+                    pt_br,
                     is_preview,
                     selection: selection_source,
                     baseline,
@@ -1102,6 +1107,7 @@ trait ReadHost: Send + Sync {
         shorten_first_chunk: bool,
         limits: ChunkLimits,
         cancel: &CancelToken,
+        pt_br: bool,
     ) -> (Arc<Vec<String>>, ChunkSource);
     fn history(&self) -> Option<Arc<dyn HistoryStore>>;
     fn unload_after(&self, request_id: u64);
@@ -1160,6 +1166,7 @@ impl ReadHost for AppHandle {
         shorten_first_chunk: bool,
         limits: ChunkLimits,
         cancel: &CancelToken,
+        pt_br: bool,
     ) -> (Arc<Vec<String>>, ChunkSource) {
         prepare_segment(
             self,
@@ -1169,6 +1176,7 @@ impl ReadHost for AppHandle {
             limits,
             cancel,
             None,
+            pt_br,
         )
     }
 
@@ -1188,6 +1196,7 @@ impl ReadHost for AppHandle {
 /// LLM preprocessing and its local cache per the settings), for the text a
 /// read starts with and for each continuation. `normalized` is already
 /// normalized. A preview brings its own rules and skips the preprocessing.
+#[allow(clippy::too_many_arguments)]
 fn prepare_segment(
     app_handle: &AppHandle,
     request_id: u64,
@@ -1196,16 +1205,16 @@ fn prepare_segment(
     limits: ChunkLimits,
     cancel: &CancelToken,
     preview_rules: Option<Vec<crate::pronunciation::PronunciationRule>>,
+    pt_br: bool,
 ) -> (Arc<Vec<String>>, ChunkSource) {
     let is_preview = preview_rules.is_some();
     let rules =
         preview_rules.unwrap_or_else(|| crate::settings::get_pronunciation_rules(app_handle));
     segment_source(
-        request_id,
+        TextRules::new(request_id, rules).normalizing_pt_br(pt_br),
         normalized,
         shorten_first_chunk,
         limits,
-        rules,
         cancel,
         |cancel| {
             if is_preview {
@@ -1220,15 +1229,14 @@ fn prepare_segment(
 /// [`prepare_segment`] with the dictionary and the preprocessor given:
 /// `preprocessor` is asked only when there is text to read.
 fn segment_source(
-    request_id: u64,
+    text_rules: TextRules,
     normalized: &str,
     shorten_first_chunk: bool,
     limits: ChunkLimits,
-    rules: Vec<crate::pronunciation::PronunciationRule>,
     cancel: &CancelToken,
     preprocessor: impl FnOnce(&CancelToken) -> Option<Arc<dyn TextPreprocessor>>,
 ) -> (Arc<Vec<String>>, ChunkSource) {
-    let text_rules = Arc::new(TextRules::new(request_id, rules));
+    let text_rules = Arc::new(text_rules);
     let chunks = Arc::new(split_text_with_limits(
         normalized,
         shorten_first_chunk,
@@ -1283,6 +1291,8 @@ struct ReadContext {
     voice: String,
     style_index: usize,
     shorten_first_chunk: bool,
+    /// The pt-BR normalizer runs on every chunk of the read.
+    pt_br: bool,
     is_preview: bool,
     selection: Arc<dyn SelectionSource>,
     baseline: continuation::Baseline,
@@ -1358,6 +1368,7 @@ fn play_read(ctx: ReadContext, first: Segment, host: Arc<dyn ReadHost>) {
         voice: selected_voice,
         style_index,
         shorten_first_chunk,
+        pt_br,
         is_preview,
         selection,
         mut baseline,
@@ -1975,6 +1986,7 @@ fn play_read(ctx: ReadContext, first: Segment, host: Arc<dyn ReadHost>) {
             shorten_first_chunk,
             limits,
             &next_cancel,
+            pt_br,
         );
         if next_chunks.is_empty() {
             // Not expected: the text was checked non-empty.
@@ -3252,6 +3264,21 @@ fn estimate_kokoro_style_index(chunks: &[String]) -> usize {
         .map(|chunk| chunk.chars().filter(|ch| !ch.is_whitespace()).count())
         .sum::<usize>()
         .max(1)
+}
+
+/// Whether a read speaks pt-BR: a Kokoro voice says it by its prefix
+/// ("pf_", "pm_"), any other engine by the configured language.
+fn speaks_pt_br(voice: &str, language: Option<&str>) -> bool {
+    let bytes = voice.as_bytes();
+    let kokoro_voice = bytes.len() > 3
+        && bytes[0].is_ascii_lowercase()
+        && (bytes[1] == b'f' || bytes[1] == b'm')
+        && bytes[2] == b'_';
+    if kokoro_voice {
+        voice.starts_with("pf_") || voice.starts_with("pm_")
+    } else {
+        normalize_kokoro_language_code(language) == Some("pt-br")
+    }
 }
 
 fn select_kokoro_voice_for_text(
@@ -4936,6 +4963,20 @@ Finally, the third paragraph closes the test. If you can hear this sentence, pla
         assert!(select_voice_for_language("ja", &voices).starts_with("jf_"));
         assert!(select_voice_for_language("pt-br", &voices).starts_with("pf_"));
         assert!(select_voice_for_language("cmn", &voices).starts_with("zf_"));
+    }
+
+    #[test]
+    fn a_read_speaks_pt_br_by_its_kokoro_voice_or_its_language() {
+        use super::speaks_pt_br;
+        assert!(speaks_pt_br("pf_dora", Some("en-US")));
+        assert!(speaks_pt_br("pm_alex", None));
+        assert!(!speaks_pt_br("af_heart", Some("pt-BR")));
+        assert!(!speaks_pt_br("ef_dora", Some("pt-BR")));
+        // A remote engine's voice says nothing: the language decides.
+        assert!(speaks_pt_br("alloy", Some("pt-BR")));
+        assert!(speaks_pt_br("alloy", Some("pt")));
+        assert!(!speaks_pt_br("alloy", Some("en-US")));
+        assert!(!speaks_pt_br("alloy", None));
     }
 
     #[test]

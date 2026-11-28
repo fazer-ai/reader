@@ -267,7 +267,12 @@
       "loadError": "Could not load the dictionary.",
       "saveError": "Could not save the rule.",
       "removeError": "Could not remove the rule.",
-      "listenError": "Could not read the example."
+      "listenError": "Could not read the example.",
+      "ptBr": {
+        "group": "Lecture en portugais du Brésil",
+        "title": "Écrire en toutes lettres",
+        "description": "Avant qu'une voix en portugais du Brésil ne lise, écrit les montants, nombres, dates, heures, unités, sigles et adresses comme on les prononce. Fonctionne sans clé de LLM."
+      }
     },
     "preprocess": {
       "title": "LLM preprocessing",

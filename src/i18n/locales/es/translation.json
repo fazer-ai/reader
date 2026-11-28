@@ -267,7 +267,12 @@
       "loadError": "Could not load the dictionary.",
       "saveError": "Could not save the rule.",
       "removeError": "Could not remove the rule.",
-      "listenError": "Could not read the example."
+      "listenError": "Could not read the example.",
+      "ptBr": {
+        "group": "Lectura en portugués de Brasil",
+        "title": "Escribir para la lectura",
+        "description": "Antes de que una voz en portugués de Brasil lea, escribe cantidades, números, fechas, horas, unidades, siglas y direcciones como se dicen. Funciona sin clave de LLM."
+      }
     },
     "preprocess": {
       "title": "LLM preprocessing",

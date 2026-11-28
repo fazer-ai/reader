@@ -11,6 +11,7 @@ mod model_families;
 mod overlay;
 mod preprocess;
 mod pronunciation;
+mod pt_br_normalizer;
 mod secrets;
 mod settings;
 mod shortcut;
@@ -324,6 +325,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
         shortcut::change_tts_speed_setting,
         shortcut::change_tts_shorten_first_chunk_setting,
         shortcut::change_tts_continue_with_selection_setting,
+        shortcut::change_pt_br_normalizer_setting,
         shortcut::handy_keys::start_handy_keys_recording,
         shortcut::handy_keys::stop_handy_keys_recording,
         trigger_update_check,

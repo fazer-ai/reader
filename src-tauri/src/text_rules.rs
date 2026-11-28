@@ -14,6 +14,8 @@ use crate::pronunciation::{self, PronunciationRule};
 pub struct TextRules {
     request_id: u64,
     dictionary: Vec<PronunciationRule>,
+    /// The read speaks pt-BR and the normalizer is on.
+    pt_br: bool,
 }
 
 impl TextRules {
@@ -21,7 +23,15 @@ impl TextRules {
         Self {
             request_id,
             dictionary,
+            pt_br: false,
         }
+    }
+
+    /// Spell out money, numbers, dates and the rest in pt-BR before the
+    /// dictionary (see [`crate::pt_br_normalizer`]).
+    pub fn normalizing_pt_br(mut self, pt_br: bool) -> Self {
+        self.pt_br = pt_br;
+        self
     }
 
     /// The dictionary rules of the read (the chunker keeps their terms whole).
@@ -38,6 +48,21 @@ impl TextRules {
 
 /// Returns the text the engine will speak for one chunk of the read.
 pub fn apply_text_rules(text: &str, rules: &TextRules) -> String {
+    let normalized;
+    let text = if rules.pt_br {
+        normalized = normalize_outside_dictionary(text, &rules.dictionary);
+        if normalized != text {
+            log::debug!(
+                "pt-BR normalizer rewrote {} chars into {} chars (read {})",
+                text.chars().count(),
+                normalized.chars().count(),
+                rules.request_id
+            );
+        }
+        normalized.as_str()
+    } else {
+        text
+    };
     if rules.dictionary.is_empty() {
         return text.to_string();
     }
@@ -51,6 +76,21 @@ pub fn apply_text_rules(text: &str, rules: &TextRules) -> String {
         );
     }
     output
+}
+
+/// The pt-BR normalizer on everything but the dictionary's terms, which the
+/// dictionary then replaces as the user wrote them.
+fn normalize_outside_dictionary(text: &str, dictionary: &[PronunciationRule]) -> String {
+    let spans = pronunciation::match_spans(text, dictionary);
+    let mut out = String::with_capacity(text.len());
+    let mut last = 0;
+    for (start, end) in spans {
+        out.push_str(&crate::pt_br_normalizer::normalize(&text[last..start]));
+        out.push_str(&text[start..end]);
+        last = end;
+    }
+    out.push_str(&crate::pt_br_normalizer::normalize(&text[last..]));
+    out
 }
 
 #[cfg(test)]
@@ -84,5 +124,32 @@ mod tests {
             "Veja o fazer ponto ei ai hoje."
         );
         assert_eq!(apply_text_rules("Nada aqui.", &rules), "Nada aqui.");
+    }
+
+    #[test]
+    fn the_pt_br_normalizer_runs_only_when_the_read_speaks_pt_br() {
+        let text = "Custa R$ 1.234,56 desde 27/11/2026.";
+        assert_eq!(apply_text_rules(text, &TextRules::none()), text);
+        let pt_br = TextRules::none().normalizing_pt_br(true);
+        assert_eq!(
+            apply_text_rules(text, &pt_br),
+            "Custa mil duzentos e trinta e quatro reais e cinquenta e seis centavos \
+             desde vinte e sete de novembro de dois mil e vinte e seis."
+        );
+    }
+
+    /// The dictionary keeps the last word: its terms reach it as written,
+    /// and the normalizer handles the text around them.
+    #[test]
+    fn dictionary_terms_are_left_to_the_dictionary() {
+        let rules = TextRules::new(
+            1,
+            vec![rule("fazer.ai", "fêizer ei ai"), rule("IBGE", "IBGE")],
+        )
+        .normalizing_pt_br(true);
+        assert_eq!(
+            apply_text_rules("A fazer.ai e o IBGE cobram R$ 10.", &rules),
+            "A fêizer ei ai e o IBGE cobram dez reais."
+        );
     }
 }

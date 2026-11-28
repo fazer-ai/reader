@@ -267,7 +267,12 @@
       "loadError": "Could not load the dictionary.",
       "saveError": "Could not save the rule.",
       "removeError": "Could not remove the rule.",
-      "listenError": "Could not read the example."
+      "listenError": "Could not read the example.",
+      "ptBr": {
+        "group": "ブラジルポルトガル語の読み上げ",
+        "title": "読み方に書き換える",
+        "description": "ブラジルポルトガル語の音声で読む前に、金額、数字、日付、時刻、単位、略語、アドレスを話し言葉の形に書き換えます。LLM のキーは不要です。"
+      }
     },
     "preprocess": {
       "title": "LLM preprocessing",

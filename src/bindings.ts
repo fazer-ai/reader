@@ -200,6 +200,14 @@ async changeTtsContinueWithSelectionSetting(enabled: boolean) : Promise<Result<n
     else return { status: "error", error: e  as any };
 }
 },
+async changePtBrNormalizerSetting(enabled: boolean) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("change_pt_br_normalizer_setting", { enabled }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 /**
  * Start key recording mode
  */
@@ -724,7 +732,12 @@ export type AppSettings = { bindings: Partial<{ [key in string]: ShortcutBinding
  * When the last chunk of a read starts, go on with the text selected
  * meanwhile (read cleanly, never through the clipboard).
  */
-tts_continue_with_selection?: boolean; llm_preprocess?: LlmPreprocessSettings; 
+tts_continue_with_selection?: boolean; 
+/**
+ * Spell out money, numbers, dates, ids and acronyms before a pt-BR
+ * voice reads them (see `pt_br_normalizer`).
+ */
+pt_br_normalizer_enabled?: boolean; llm_preprocess?: LlmPreprocessSettings; 
 /**
  * Keep LLM preprocessing results on disk, so reading the same text
  * again does not call the LLM (see `preprocess::cache`).

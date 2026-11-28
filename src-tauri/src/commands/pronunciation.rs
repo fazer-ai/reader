@@ -84,6 +84,11 @@ pub fn preview_pronunciation(
         .ok_or_else(|| "Speech is busy, try again".to_string())?;
     pronunciation::PREVIEW.set(request_id, rules);
     tts_manager.initiate_model_load();
-    tts_manager.speak(text, request_id);
+    // A preview never continues: no selection to compare against.
+    tts_manager.speak(
+        text,
+        request_id,
+        crate::managers::continuation::SelectionRead::Unknown,
+    );
     Ok(())
 }

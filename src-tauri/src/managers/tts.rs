@@ -658,7 +658,9 @@ impl TTSManager {
     }
 
     /// Synthesize and play for a previously-started request.
-    pub fn speak(&self, text: String, request_id: u64) {
+    /// `baseline`: the clean selection when the read was accepted (see
+    /// `continuation::Baseline`), read by the entry point before this.
+    pub fn speak(&self, text: String, request_id: u64, baseline: continuation::SelectionRead) {
         // Record activity timestamp for idle watcher
         self.last_activity.store(now_ms(), Ordering::Relaxed);
 
@@ -680,16 +682,12 @@ impl TTSManager {
         let is_preview = preview_rules.is_some();
         let selection_source: Arc<dyn SelectionSource> =
             Arc::new(crate::actions::PlatformSelection::new(&app_handle));
-        // What is selected as the read is accepted, before the model loads
-        // (which can take a while): only a selection made since then is
-        // continued with.
-        let baseline = if !is_preview
-            && crate::actions::clean_selection_supported()
-            && get_settings(&app_handle).tts_continue_with_selection
-        {
-            continuation::Baseline::capture(&selection_source, normalize_text_for_tts)
-        } else {
+        // What was selected as the read was accepted: only a selection
+        // made since then is continued with.
+        let baseline = if is_preview {
             continuation::Baseline::unknown()
+        } else {
+            continuation::Baseline::from_read(baseline, normalize_text_for_tts)
         };
 
         thread::spawn(move || {

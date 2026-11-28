@@ -92,12 +92,6 @@ fn ax_error_read(err: i32) -> SelectionRead {
     }
 }
 
-/// The selected text, or `None` (see [`read_selected_text`]).
-#[cfg(target_os = "macos")]
-fn get_selected_text(limit: Option<std::time::Duration>) -> Option<String> {
-    read_selected_text(limit).into_text()
-}
-
 /// Read the currently selected text using the macOS Accessibility API.
 /// Does not touch the clipboard. Tells nothing selected (the app said so)
 /// from no answer (a timeout, an error, accessibility unavailable). With
@@ -222,21 +216,43 @@ fn read_selected_text(limit: Option<std::time::Duration>) -> SelectionRead {
     }
 }
 
+/// What the speak shortcut read: the text to speak, and the clean
+/// selection when the read was accepted, which a continuation compares
+/// against (see `continuation::Baseline`).
+pub struct ShortcutSelection {
+    pub text: Option<String>,
+    pub baseline: SelectionRead,
+}
+
 /// The selection for the speak shortcut: a clean read first where there is
-/// one, then the copy fallback (and on Wayland the PRIMARY selection).
+/// one, then the copy fallback. The clean read is also the read's
+/// baseline: taken right here, it cannot see a selection made later.
 #[cfg(target_os = "macos")]
-pub fn selection_for_shortcut(source: &dyn SelectionSource) -> Option<String> {
+pub fn selection_for_shortcut(
+    source: &Arc<dyn SelectionSource>,
+    _continuing: bool,
+) -> ShortcutSelection {
     // Retry AX selection reads because some apps only expose selection once the
     // shortcut state has settled.
+    let mut baseline = SelectionRead::Unknown;
     for delay_ms in [0_u64, 40, 90] {
         if delay_ms > 0 {
             std::thread::sleep(std::time::Duration::from_millis(delay_ms));
         }
-        if let Some(text) = source.shortcut_clean_selection() {
-            return Some(text);
+        match source.shortcut_clean_selection() {
+            SelectionRead::Text(text) => {
+                return ShortcutSelection {
+                    text: Some(text.clone()),
+                    baseline: SelectionRead::Text(text),
+                }
+            }
+            read => baseline = read,
         }
     }
-    source.clipboard_selection()
+    ShortcutSelection {
+        text: source.clipboard_selection(),
+        baseline,
+    }
 }
 
 /// Fallback: trigger Cmd+C and read clipboard while restoring original content.
@@ -369,13 +385,32 @@ fn read_primary_selection() -> Option<String> {
     None
 }
 
+/// The selection for the speak shortcut: the copy first (and on Wayland
+/// the PRIMARY selection). With `continuing` (the continuation is on), the
+/// baseline is a clean read taken first, as the read is accepted, bounded
+/// by the continuation's deadline (unknown if the app does not answer in
+/// time).
 #[cfg(not(target_os = "macos"))]
-pub fn selection_for_shortcut(source: &dyn SelectionSource) -> Option<String> {
+pub fn selection_for_shortcut(
+    source: &Arc<dyn SelectionSource>,
+    continuing: bool,
+) -> ShortcutSelection {
+    let baseline = if continuing && clean_selection_supported() {
+        crate::managers::continuation::snapshot(
+            source,
+            crate::managers::continuation::SELECTION_READ_DEADLINE,
+        )
+    } else {
+        SelectionRead::Unknown
+    };
     let copied = source.clipboard_selection();
     if copied.is_none() {
         debug!("Ctrl+C produced no selection; trying the PRIMARY selection");
     }
-    prefer_copied_then_primary(copied, read_primary_selection)
+    ShortcutSelection {
+        text: prefer_copied_then_primary(copied, read_primary_selection),
+        baseline,
+    }
 }
 
 /// Whether this platform can read the selection without the clipboard
@@ -419,8 +454,8 @@ impl SelectionSource for PlatformSelection {
     }
 
     #[cfg(target_os = "macos")]
-    fn shortcut_clean_selection(&self) -> Option<String> {
-        get_selected_text(None)
+    fn shortcut_clean_selection(&self) -> SelectionRead {
+        read_selected_text(None)
     }
 
     fn clipboard_selection(&self) -> Option<String> {
@@ -485,7 +520,10 @@ impl ShortcutAction for SpeakAction {
         std::thread::spawn(move || {
             std::thread::sleep(std::time::Duration::from_millis(SHORTCUT_SETTLE_DELAY_MS));
 
-            match selection_for_shortcut(&PlatformSelection::new(&app_handle)) {
+            let source: Arc<dyn SelectionSource> = Arc::new(PlatformSelection::new(&app_handle));
+            let continuing = crate::settings::get_settings(&app_handle).tts_continue_with_selection;
+            let selection = selection_for_shortcut(&source, continuing);
+            match selection.text {
                 Some(text) => {
                     // Show overlay only after grabbing text — showing it before
                     // the copy causes WM_ACTIVATE to steal focus from the source
@@ -496,7 +534,7 @@ impl ShortcutAction for SpeakAction {
                         return;
                     }
                     debug!("Speaking {} chars via TTS", text.len());
-                    speech.speak(text, request_id);
+                    speech.speak(text, request_id, selection.baseline);
                 }
                 None => {
                     if !speech.stop_if_request_active(request_id) {

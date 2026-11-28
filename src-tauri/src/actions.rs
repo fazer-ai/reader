@@ -369,13 +369,15 @@ fn read_primary_selection_any_session() -> SelectionRead {
     )
 }
 
-/// PRIMARY with no text is nothing selected; any other failure leaves the
-/// selection unknown.
+/// Only a PRIMARY that answers with blank text is nothing selected. Any
+/// error leaves the selection unknown, `ContentNotAvailable` included:
+/// arboard also returns it when the owner of a selection offers no text
+/// format, so it does not confirm that nothing is selected.
 #[cfg(target_os = "linux")]
 fn primary_read(text: Result<String, arboard::Error>) -> SelectionRead {
     match text {
         Ok(text) if !text.trim().is_empty() => SelectionRead::Text(text),
-        Ok(_) | Err(arboard::Error::ContentNotAvailable) => SelectionRead::Empty,
+        Ok(_) => SelectionRead::Empty,
         Err(_) => SelectionRead::Unknown,
     }
 }
@@ -581,9 +583,10 @@ mod tests {
             SelectionRead::Text("texto".into())
         );
         assert_eq!(primary_read(Ok("  ".into())), SelectionRead::Empty);
+        // Also what a selection without a text format gives.
         assert_eq!(
             primary_read(Err(arboard::Error::ContentNotAvailable)),
-            SelectionRead::Empty
+            SelectionRead::Unknown
         );
         assert_eq!(
             primary_read(Err(arboard::Error::ClipboardOccupied)),

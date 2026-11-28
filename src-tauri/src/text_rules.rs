@@ -78,19 +78,12 @@ pub fn apply_text_rules(text: &str, rules: &TextRules) -> String {
     output
 }
 
-/// The pt-BR normalizer on everything but the dictionary's terms, which the
-/// dictionary then replaces as the user wrote them.
+/// The pt-BR normalizer on the whole chunk, with the dictionary's terms
+/// shielded: they still count as the words around a match ("às 14h30" is a
+/// clock time), but reach the dictionary exactly as written.
 fn normalize_outside_dictionary(text: &str, dictionary: &[PronunciationRule]) -> String {
     let spans = pronunciation::match_spans(text, dictionary);
-    let mut out = String::with_capacity(text.len());
-    let mut last = 0;
-    for (start, end) in spans {
-        out.push_str(&crate::pt_br_normalizer::normalize(&text[last..start]));
-        out.push_str(&text[start..end]);
-        last = end;
-    }
-    out.push_str(&crate::pt_br_normalizer::normalize(&text[last..]));
-    out
+    crate::pt_br_normalizer::normalize_shielded(text, &spans)
 }
 
 #[cfg(test)]
@@ -150,6 +143,25 @@ mod tests {
         assert_eq!(
             apply_text_rules("A fazer.ai e o IBGE cobram R$ 10.", &rules),
             "A fêizer ei ai e o IBGE cobram dez reais."
+        );
+    }
+
+    /// The normalizer reads the whole chunk, dictionary terms included, so
+    /// a term can still decide a reading around it, but it never edits
+    /// inside one.
+    #[test]
+    fn dictionary_terms_keep_their_context_for_the_normalizer() {
+        let rules = TextRules::new(1, vec![rule("às", "às")]).normalizing_pt_br(true);
+        assert_eq!(
+            apply_text_rules("Chegou às 14h30", &rules),
+            "Chegou às catorze e trinta"
+        );
+        let rules = TextRules::new(1, vec![rule("pessoas", "pessoas")]).normalizing_pt_br(true);
+        assert_eq!(apply_text_rules("2 pessoas", &rules), "duas pessoas");
+        let rules = TextRules::new(1, vec![rule("R$ 5", "cinco pila")]).normalizing_pt_br(true);
+        assert_eq!(
+            apply_text_rules("Custa R$ 5 ou R$ 6", &rules),
+            "Custa cinco pila ou seis reais"
         );
     }
 }

@@ -40,7 +40,9 @@
 use once_cell::sync::Lazy;
 use regex::{Captures, Regex};
 
-/// Returns `text` with the pt-BR forms spelled out.
+/// Returns `text` with the pt-BR forms spelled out. The app goes through
+/// [`normalize_shielded`] to keep dictionary terms whole.
+#[cfg(test)]
 pub fn normalize(text: &str) -> String {
     normalize_shielded(text, &[])
 }

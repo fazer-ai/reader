@@ -12,6 +12,7 @@
 //! save started or finished in between. Both commands give up waiting
 //! after [`KEYCHAIN_DEADLINE`].
 
+use crate::preprocess::cache;
 use crate::preprocess::llm::{resolve_api_key, snapshot_with_key, validate_settings};
 use crate::preprocess::{CancelToken, DEFAULT_SYSTEM_PROMPT};
 use crate::secrets::{self, SecretBackend};
@@ -226,6 +227,70 @@ fn apply_api_key_change(
 #[specta::specta]
 pub fn get_default_llm_preprocess_prompt() -> String {
     DEFAULT_SYSTEM_PROMPT.to_string()
+}
+
+/// The preprocessing cache as the settings screen shows it.
+#[derive(Serialize, Debug, Clone, PartialEq, Eq, Type)]
+pub struct PreprocessCacheStatus {
+    pub enabled: bool,
+    pub size_bytes: u64,
+    pub entries: u64,
+}
+
+fn cache_status(app: &AppHandle) -> Result<PreprocessCacheStatus, String> {
+    let enabled = peek_settings(app).preprocess_cache_enabled;
+    let cache = cache::shared(app).ok_or("the app data directory is unavailable")?;
+    let usage = cache.usage();
+    Ok(PreprocessCacheStatus {
+        enabled,
+        size_bytes: usage.bytes,
+        entries: usage.entries,
+    })
+}
+
+/// Whether the cache is on and how much it holds. Reads the directory off
+/// the UI thread.
+#[tauri::command]
+#[specta::specta]
+pub async fn get_preprocess_cache_status(app: AppHandle) -> Result<PreprocessCacheStatus, String> {
+    tauri::async_runtime::spawn_blocking(move || cache_status(&app))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// Turns the cache on or off for the next reads. Turning it off keeps what
+/// is stored (see [`clear_preprocess_cache`]).
+#[tauri::command]
+#[specta::specta]
+pub async fn set_preprocess_cache_enabled(
+    app: AppHandle,
+    enabled: bool,
+) -> Result<PreprocessCacheStatus, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        update_settings(&app, |s| s.preprocess_cache_enabled = enabled);
+        cache_status(&app)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Deletes every stored rewrite.
+#[tauri::command]
+#[specta::specta]
+pub async fn clear_preprocess_cache(app: AppHandle) -> Result<PreprocessCacheStatus, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let cache = cache::shared(&app).ok_or("the app data directory is unavailable")?;
+        let left = cache.clear();
+        if left.entries > 0 {
+            warn!(
+                "{} preprocessing cache entries could not be deleted",
+                left.entries
+            );
+        }
+        cache_status(&app)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[cfg(test)]

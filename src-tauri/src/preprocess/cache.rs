@@ -1,0 +1,561 @@
+//! On-disk cache of LLM preprocessing results, so reading the same text
+//! again does not call the LLM again.
+//!
+//! Lives in the app data directory, under [`CACHE_DIR_NAME`], outside the
+//! only path the webview may read (`$APPDATA/audio/**`). One file per entry,
+//! named by its key: the SHA-256 of the normalized chunk text, the hash of
+//! the effective system prompt, the model, the endpoint's origin and
+//! [`FORMAT_VERSION`]. A change to any of them is a miss.
+//!
+//! Only output that passed validation is stored, never a rejected output or
+//! a fallback. Entries expire after [`DEFAULT_MAX_AGE`]; past
+//! [`DEFAULT_MAX_BYTES`] the least recently used are evicted (a hit touches
+//! the file's modification time). Writes go through a temp file and a
+//! rename, so a reader never sees half an entry; an unreadable entry is
+//! deleted and counts as a miss.
+
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use sha2::{Digest, Sha256};
+
+/// Subdirectory of the app data directory.
+pub const CACHE_DIR_NAME: &str = "preprocess-cache";
+pub const DEFAULT_MAX_BYTES: u64 = 50 * 1024 * 1024;
+pub const DEFAULT_MAX_AGE: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+/// Part of every key: bumping it (new validation rules, new entry layout)
+/// turns every old entry into a miss.
+pub const FORMAT_VERSION: u32 = 1;
+
+const ENTRY_EXT: &str = "entry";
+const TMP_EXT: &str = "tmp";
+/// First line of an entry file.
+const MAGIC: &str = "fazer.ai-reader-preprocess-cache";
+/// Eviction trims the cache to this fraction of its limit, so it does not
+/// run again on the very next write.
+const EVICT_TO_PERCENT: u64 = 90;
+/// A temp file older than this was left by a crash: removed on eviction.
+const STALE_TMP_AGE: Duration = Duration::from_secs(60 * 60);
+
+/// What identifies a preprocessing result besides the text.
+pub struct KeyParts<'a> {
+    /// The system prompt actually sent (the default one when not edited).
+    pub system_prompt: &'a str,
+    pub model: &'a str,
+    /// `scheme://host:port` of the endpoint.
+    pub origin: &'a str,
+}
+
+/// Whitespace-normalized text, so spacing differences still hit.
+fn normalize(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// The cache key of `text` under `parts`, as 64 hex characters.
+pub fn cache_key(text: &str, parts: &KeyParts) -> String {
+    let prompt_hash = Sha256::digest(parts.system_prompt.as_bytes());
+    let mut hasher = Sha256::new();
+    // Each field is length-prefixed, so no two field lists hash the same.
+    let mut field = |bytes: &[u8]| {
+        hasher.update((bytes.len() as u64).to_le_bytes());
+        hasher.update(bytes);
+    };
+    field(&FORMAT_VERSION.to_le_bytes());
+    field(normalize(text).as_bytes());
+    field(&prompt_hash);
+    field(parts.model.trim().as_bytes());
+    field(parts.origin.as_bytes());
+    hex(&hasher.finalize())
+}
+
+/// Size of the cache on disk.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CacheUsage {
+    pub bytes: u64,
+    pub entries: u64,
+}
+
+pub struct PreprocessCache {
+    dir: PathBuf,
+    max_bytes: u64,
+    max_age: Duration,
+    /// Bytes on disk as last counted plus what this process wrote since,
+    /// `None` until the first write counts the directory. Writes and
+    /// eviction run under this lock.
+    approx_bytes: Mutex<Option<u64>>,
+}
+
+fn now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or_default()
+}
+
+fn is_key(name: &str) -> bool {
+    name.len() == 64 && name.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+struct EntryFile {
+    path: PathBuf,
+    len: u64,
+    modified: SystemTime,
+}
+
+impl PreprocessCache {
+    pub fn new(dir: PathBuf) -> Self {
+        Self::with_limits(dir, DEFAULT_MAX_BYTES, DEFAULT_MAX_AGE)
+    }
+
+    pub fn with_limits(dir: PathBuf, max_bytes: u64, max_age: Duration) -> Self {
+        Self {
+            dir,
+            max_bytes,
+            max_age,
+            approx_bytes: Mutex::new(None),
+        }
+    }
+
+    fn entry_path(&self, key: &str) -> Option<PathBuf> {
+        is_key(key).then(|| self.dir.join(format!("{key}.{ENTRY_EXT}")))
+    }
+
+    /// The stored text for `key`, or `None` (miss, expired or unreadable;
+    /// the last two are deleted). A hit marks the entry as recently used.
+    pub fn get(&self, key: &str) -> Option<String> {
+        let path = self.entry_path(key)?;
+        let raw = match fs::read(&path) {
+            Ok(raw) => raw,
+            Err(_) => return None,
+        };
+        let Some((created, text)) = parse_entry(&raw) else {
+            log::warn!("Removing an unreadable preprocessing cache entry");
+            self.remove_file(&path);
+            return None;
+        };
+        if now_secs().saturating_sub(created) > self.max_age.as_secs() {
+            self.remove_file(&path);
+            return None;
+        }
+        // Least recently used is judged by modification time.
+        if let Ok(file) = fs::File::options().append(true).open(&path) {
+            let _ = file.set_modified(SystemTime::now());
+        }
+        Some(text)
+    }
+
+    /// Stores `text` under `key`. Best effort: a failure is logged and the
+    /// read goes on.
+    pub fn put(&self, key: &str, text: &str) {
+        if let Err(e) = self.try_put(key, text) {
+            log::warn!("Could not write the preprocessing cache: {e}");
+        }
+    }
+
+    fn try_put(&self, key: &str, text: &str) -> std::io::Result<()> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let Some(path) = self.entry_path(key) else {
+            return Err(std::io::Error::other("invalid cache key"));
+        };
+        let mut approx = self.approx_bytes.lock().unwrap_or_else(|p| p.into_inner());
+        fs::create_dir_all(&self.dir)?;
+        let body = format!("{MAGIC}\n{FORMAT_VERSION}\n{}\n{text}", now_secs());
+        let tmp = self.dir.join(format!(
+            "{key}.{}.{}.{TMP_EXT}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let written = options
+            .open(&tmp)
+            .and_then(|mut file| file.write_all(body.as_bytes()))
+            .and_then(|_| fs::rename(&tmp, &path));
+        if let Err(e) = written {
+            let _ = fs::remove_file(&tmp);
+            return Err(e);
+        }
+        let total = match *approx {
+            Some(bytes) => bytes + body.len() as u64,
+            None => self.scan().iter().map(|f| f.len).sum(),
+        };
+        *approx = Some(total);
+        if total > self.max_bytes {
+            *approx = Some(self.evict());
+        }
+        Ok(())
+    }
+
+    /// Entry files in the directory (temp files and anything else skipped).
+    fn scan(&self) -> Vec<EntryFile> {
+        let Ok(dir) = fs::read_dir(&self.dir) else {
+            return Vec::new();
+        };
+        dir.filter_map(Result::ok)
+            .filter_map(|entry| {
+                let path = entry.path();
+                let name = path.file_name()?.to_str()?;
+                let key = name.strip_suffix(&format!(".{ENTRY_EXT}"))?;
+                if !is_key(key) {
+                    return None;
+                }
+                let meta = entry.metadata().ok()?;
+                meta.is_file().then(|| EntryFile {
+                    len: meta.len(),
+                    modified: meta.modified().unwrap_or(UNIX_EPOCH),
+                    path,
+                })
+            })
+            .collect()
+    }
+
+    /// Deletes expired entries, stale temp files, then the least recently
+    /// used entries until the cache is under its target size. Returns the
+    /// bytes left. Files another process already removed are skipped.
+    fn evict(&self) -> u64 {
+        self.remove_stale_temp_files();
+        let now = SystemTime::now();
+        let mut files = self.scan();
+        files.retain(|file| {
+            let expired = now
+                .duration_since(file.modified)
+                .is_ok_and(|age| age > self.max_age);
+            if expired {
+                self.remove_file(&file.path);
+            }
+            !expired
+        });
+        files.sort_by_key(|file| file.modified);
+        let target = self.max_bytes / 100 * EVICT_TO_PERCENT;
+        let mut total: u64 = files.iter().map(|f| f.len).sum();
+        for file in &files {
+            if total <= target {
+                break;
+            }
+            self.remove_file(&file.path);
+            total = total.saturating_sub(file.len);
+        }
+        total
+    }
+
+    fn remove_stale_temp_files(&self) {
+        let Ok(dir) = fs::read_dir(&self.dir) else {
+            return;
+        };
+        for entry in dir.filter_map(Result::ok) {
+            let path = entry.path();
+            let is_tmp = path.extension().is_some_and(|ext| ext == TMP_EXT);
+            let stale = entry
+                .metadata()
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|modified| modified.elapsed().ok())
+                .is_some_and(|age| age > STALE_TMP_AGE);
+            if is_tmp && stale {
+                let _ = fs::remove_file(&path);
+            }
+        }
+    }
+
+    fn remove_file(&self, path: &Path) {
+        match fs::remove_file(path) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => log::warn!("Could not remove a preprocessing cache entry: {e}"),
+        }
+    }
+
+    /// Current size on disk.
+    pub fn usage(&self) -> CacheUsage {
+        let files = self.scan();
+        CacheUsage {
+            bytes: files.iter().map(|f| f.len).sum(),
+            entries: files.len() as u64,
+        }
+    }
+
+    /// Deletes every entry (and temp file). Returns the size left, which is
+    /// zero unless a file could not be removed.
+    pub fn clear(&self) -> CacheUsage {
+        let mut approx = self.approx_bytes.lock().unwrap_or_else(|p| p.into_inner());
+        if let Ok(dir) = fs::read_dir(&self.dir) {
+            for entry in dir.filter_map(Result::ok) {
+                let path = entry.path();
+                let ours = path
+                    .extension()
+                    .is_some_and(|ext| ext == ENTRY_EXT || ext == TMP_EXT);
+                if ours {
+                    self.remove_file(&path);
+                }
+            }
+        }
+        let left = self.usage();
+        *approx = Some(left.bytes);
+        left
+    }
+}
+
+/// The app's cache, in `<app data>/preprocess-cache`: one instance per
+/// process, shared by reads and the settings commands.
+pub fn shared(app: &tauri::AppHandle) -> Option<Arc<PreprocessCache>> {
+    use tauri::Manager;
+    static SHARED: OnceLock<Arc<PreprocessCache>> = OnceLock::new();
+    if let Some(cache) = SHARED.get() {
+        return Some(Arc::clone(cache));
+    }
+    let dir = app.path().app_data_dir().ok()?.join(CACHE_DIR_NAME);
+    Some(Arc::clone(
+        SHARED.get_or_init(|| Arc::new(PreprocessCache::new(dir))),
+    ))
+}
+
+/// `(created_at_secs, text)` of an entry file, `None` if it is not one of
+/// this version.
+fn parse_entry(raw: &[u8]) -> Option<(u64, String)> {
+    let raw = std::str::from_utf8(raw).ok()?;
+    let mut lines = raw.splitn(4, '\n');
+    if lines.next()? != MAGIC {
+        return None;
+    }
+    if lines.next()?.parse::<u32>().ok()? != FORMAT_VERSION {
+        return None;
+    }
+    let created = lines.next()?.parse::<u64>().ok()?;
+    let text = lines.next()?;
+    if text.trim().is_empty() {
+        return None;
+    }
+    Some((created, text.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "parrot-preprocess-cache-{name}-{}-{}",
+            std::process::id(),
+            now_secs()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        dir
+    }
+
+    fn parts<'a>(prompt: &'a str, model: &'a str, origin: &'a str) -> KeyParts<'a> {
+        KeyParts {
+            system_prompt: prompt,
+            model,
+            origin,
+        }
+    }
+
+    const ORIGIN: &str = "http://127.0.0.1:11434";
+
+    #[test]
+    fn key_changes_with_prompt_model_and_origin_but_not_spacing() {
+        let base = cache_key("R$ 10,00 hoje.", &parts("p", "m", ORIGIN));
+        assert_eq!(base.len(), 64);
+        assert_eq!(
+            base,
+            cache_key("  R$ 10,00\n hoje. ", &parts("p", "m", ORIGIN))
+        );
+        assert_eq!(
+            base,
+            cache_key("R$ 10,00 hoje.", &parts("p", " m ", ORIGIN))
+        );
+        for other in [
+            cache_key("R$ 10,00 amanhã.", &parts("p", "m", ORIGIN)),
+            cache_key("R$ 10,00 hoje.", &parts("p2", "m", ORIGIN)),
+            cache_key("R$ 10,00 hoje.", &parts("p", "m2", ORIGIN)),
+            cache_key(
+                "R$ 10,00 hoje.",
+                &parts("p", "m", "https://llm.example.com:443"),
+            ),
+        ] {
+            assert_ne!(base, other);
+        }
+        // Fields cannot bleed into each other.
+        assert_ne!(
+            cache_key("t", &parts("ab", "c", ORIGIN)),
+            cache_key("t", &parts("a", "bc", ORIGIN))
+        );
+    }
+
+    #[test]
+    fn hit_after_put_and_miss_otherwise() {
+        let dir = temp_dir("hit");
+        let cache = PreprocessCache::new(dir.clone());
+        let key = cache_key("1º lugar", &parts("p", "m", ORIGIN));
+        assert_eq!(cache.get(&key), None);
+        cache.put(&key, "primeiro lugar");
+        assert_eq!(cache.get(&key).as_deref(), Some("primeiro lugar"));
+        let other = cache_key("1º lugar", &parts("p", "outro", ORIGIN));
+        assert_eq!(cache.get(&other), None);
+        assert_eq!(cache.usage().entries, 1);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn text_with_newlines_round_trips() {
+        let dir = temp_dir("newlines");
+        let cache = PreprocessCache::new(dir.clone());
+        let key = cache_key("a", &parts("p", "m", ORIGIN));
+        cache.put(&key, "linha um.\nlinha dois.\n\nfim.");
+        assert_eq!(
+            cache.get(&key).as_deref(),
+            Some("linha um.\nlinha dois.\n\nfim.")
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn expired_entries_are_misses_and_removed() {
+        let dir = temp_dir("expiry");
+        let cache = PreprocessCache::with_limits(dir.clone(), DEFAULT_MAX_BYTES, DEFAULT_MAX_AGE);
+        let key = cache_key("velho", &parts("p", "m", ORIGIN));
+        cache.put(&key, "velho");
+        // Rewrite the entry as created 31 days ago.
+        let path = cache.entry_path(&key).unwrap();
+        let old = now_secs() - 31 * 24 * 60 * 60;
+        fs::write(&path, format!("{MAGIC}\n{FORMAT_VERSION}\n{old}\nvelho")).unwrap();
+        assert_eq!(cache.get(&key), None);
+        assert!(!path.exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn corrupted_entries_are_misses_and_removed() {
+        let dir = temp_dir("corrupt");
+        let cache = PreprocessCache::new(dir.clone());
+        for (i, garbage) in [
+            b"".to_vec(),
+            b"not a cache entry".to_vec(),
+            format!("{MAGIC}\n999\n1\ntexto").into_bytes(),
+            format!("{MAGIC}\n{FORMAT_VERSION}\nnot-a-time\ntexto").into_bytes(),
+            format!("{MAGIC}\n{FORMAT_VERSION}\n{}\n   ", now_secs()).into_bytes(),
+            vec![0xff, 0xfe, 0x00, 0x01],
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let key = cache_key(&format!("t{i}"), &parts("p", "m", ORIGIN));
+            let path = cache.entry_path(&key).unwrap();
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(&path, garbage).unwrap();
+            assert_eq!(cache.get(&key), None, "case {i}");
+            assert!(!path.exists(), "case {i}");
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn least_recently_used_entries_are_evicted_past_the_limit() {
+        let dir = temp_dir("lru");
+        let text = "x".repeat(1000);
+        // Room for about four entries.
+        let cache = PreprocessCache::with_limits(dir.clone(), 4500, DEFAULT_MAX_AGE);
+        let keys: Vec<String> = (0..4)
+            .map(|i| cache_key(&format!("t{i}"), &parts("p", "m", ORIGIN)))
+            .collect();
+        let base = SystemTime::now() - Duration::from_secs(100);
+        for (i, key) in keys.iter().enumerate() {
+            cache.put(key, &text);
+            // Distinct, increasing modification times.
+            let file = fs::File::options()
+                .append(true)
+                .open(cache.entry_path(key).unwrap())
+                .unwrap();
+            file.set_modified(base + Duration::from_secs(i as u64 * 10))
+                .unwrap();
+        }
+        // Using entry 0 makes entry 1 the least recently used.
+        assert!(cache.get(&keys[0]).is_some());
+        let fifth = cache_key("t4", &parts("p", "m", ORIGIN));
+        cache.put(&fifth, &text);
+        assert!(cache.usage().bytes <= 4500);
+        assert!(cache.get(&keys[1]).is_none(), "LRU entry evicted");
+        assert!(cache.get(&keys[0]).is_some(), "recently used entry kept");
+        assert!(cache.get(&fifth).is_some(), "new entry kept");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn clear_removes_everything() {
+        let dir = temp_dir("clear");
+        let cache = PreprocessCache::new(dir.clone());
+        for i in 0..3 {
+            cache.put(
+                &cache_key(&format!("t{i}"), &parts("p", "m", ORIGIN)),
+                "texto",
+            );
+        }
+        assert_eq!(cache.usage().entries, 3);
+        assert_eq!(cache.clear(), CacheUsage::default());
+        assert_eq!(cache.usage(), CacheUsage::default());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn concurrent_writers_and_readers_never_see_half_an_entry() {
+        let dir = temp_dir("concurrent");
+        let cache = std::sync::Arc::new(PreprocessCache::new(dir.clone()));
+        let key = cache_key("mesmo", &parts("p", "m", ORIGIN));
+        let texts: Vec<String> = (0..4).map(|i| format!("versão {i} ").repeat(200)).collect();
+        let handles: Vec<_> = (0..8)
+            .map(|t| {
+                let cache = std::sync::Arc::clone(&cache);
+                let key = key.clone();
+                let texts = texts.clone();
+                std::thread::spawn(move || {
+                    for i in 0..50 {
+                        if t % 2 == 0 {
+                            cache.put(&key, &texts[(t + i) % texts.len()]);
+                        } else if let Some(text) = cache.get(&key) {
+                            assert!(texts.contains(&text), "torn read");
+                        }
+                    }
+                })
+            })
+            .collect();
+        for handle in handles {
+            handle.join().unwrap();
+        }
+        assert!(texts.contains(&cache.get(&key).unwrap()));
+        let leftovers = fs::read_dir(&dir)
+            .unwrap()
+            .filter(|e| {
+                e.as_ref()
+                    .unwrap()
+                    .path()
+                    .extension()
+                    .is_some_and(|x| x == TMP_EXT)
+            })
+            .count();
+        assert_eq!(leftovers, 0);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn keys_that_are_not_hashes_are_refused() {
+        let dir = temp_dir("badkey");
+        let cache = PreprocessCache::new(dir.clone());
+        cache.put("../escape", "x");
+        assert_eq!(cache.get("../escape"), None);
+        assert!(!dir.join("../escape.entry").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

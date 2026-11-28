@@ -5,7 +5,10 @@
 //! N-1 plays (and prepares chunks inline when there is no preprocessor).
 //! [`llm`] is the OpenAI-compatible chat completions preprocessor, and
 //! [`cancel`] the read's cancellation token that aborts a request in flight.
+//! [`cache`] keeps validated rewrites on disk, so rereading the same text
+//! does not call the LLM again.
 
+pub mod cache;
 pub mod cancel;
 pub mod llm;
 pub mod pipeline;

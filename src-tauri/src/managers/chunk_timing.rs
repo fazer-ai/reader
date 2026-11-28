@@ -28,6 +28,7 @@ pub fn outcome_label(outcome: &PreprocessOutcome) -> String {
     match outcome {
         PreprocessOutcome::Disabled => "off".to_string(),
         PreprocessOutcome::Rewritten => "rewritten".to_string(),
+        PreprocessOutcome::Cached => "cached".to_string(),
         PreprocessOutcome::FellBack(reason) => format!("fallback: {reason}"),
     }
 }
@@ -114,6 +115,7 @@ mod tests {
     fn outcome_labels() {
         assert_eq!(outcome_label(&PreprocessOutcome::Disabled), "off");
         assert_eq!(outcome_label(&PreprocessOutcome::Rewritten), "rewritten");
+        assert_eq!(outcome_label(&PreprocessOutcome::Cached), "cached");
         assert_eq!(
             outcome_label(&PreprocessOutcome::FellBack("timed out".into())),
             "fallback: timed out"

@@ -28,6 +28,15 @@ use crate::text_rules::{apply_text_rules, TextRules};
 /// promptly once `cancel` is cancelled.
 pub trait TextPreprocessor: Send + Sync {
     fn preprocess(&self, text: &str, cancel: &CancelToken) -> Result<String, String>;
+
+    /// A stored result for `text` (see [`super::cache`]), checked before
+    /// [`TextPreprocessor::preprocess`].
+    fn cached(&self, _text: &str) -> Option<String> {
+        None
+    }
+
+    /// Called with a result for `text` that passed validation, to store.
+    fn store(&self, _text: &str, _accepted: &str) {}
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -35,6 +44,8 @@ pub enum PreprocessOutcome {
     /// No preprocessor configured: the original text was used.
     Disabled,
     Rewritten,
+    /// A stored rewrite was used: the LLM was not called.
+    Cached,
     /// The preprocessor failed; the original text was used.
     FellBack(String),
 }
@@ -452,13 +463,27 @@ pub fn prepare_chunk(
     let started = Instant::now();
     let (text, outcome) = match preprocessor {
         None => (original.to_string(), PreprocessOutcome::Disabled),
-        Some(preprocessor) => match preprocessor
-            .preprocess(original, cancel)
-            .and_then(|candidate| accept_preprocessed(original, &candidate))
-        {
-            Ok(text) => (text, PreprocessOutcome::Rewritten),
-            Err(reason) => (original.to_string(), PreprocessOutcome::FellBack(reason)),
-        },
+        Some(preprocessor) => {
+            // A stored result is validated again: the file could have been
+            // edited, and only what passes is ever read aloud.
+            let hit = preprocessor
+                .cached(original)
+                .and_then(|stored| accept_preprocessed(original, &stored).ok());
+            match hit {
+                Some(text) => (text, PreprocessOutcome::Cached),
+                None => match preprocessor
+                    .preprocess(original, cancel)
+                    .and_then(|candidate| accept_preprocessed(original, &candidate))
+                {
+                    Ok(text) => {
+                        // Only validated output is stored, never a fallback.
+                        preprocessor.store(original, &text);
+                        (text, PreprocessOutcome::Rewritten)
+                    }
+                    Err(reason) => (original.to_string(), PreprocessOutcome::FellBack(reason)),
+                },
+            }
+        }
     };
     PreparedChunk {
         index,
@@ -719,6 +744,70 @@ mod tests {
             out.push(chunk);
         }
         out
+    }
+
+    /// Uppercases, counting calls, with an in-memory store.
+    #[derive(Default)]
+    struct Remembering {
+        calls: AtomicUsize,
+        stored: std::sync::Mutex<std::collections::HashMap<String, String>>,
+    }
+
+    impl TextPreprocessor for Remembering {
+        fn preprocess(&self, text: &str, _cancel: &CancelToken) -> Result<String, String> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Ok(text.to_uppercase())
+        }
+        fn cached(&self, text: &str) -> Option<String> {
+            self.stored.lock().unwrap().get(text).cloned()
+        }
+        fn store(&self, text: &str, accepted: &str) {
+            self.stored
+                .lock()
+                .unwrap()
+                .insert(text.to_string(), accepted.to_string());
+        }
+    }
+
+    #[test]
+    fn a_reread_takes_every_chunk_from_the_cache_read_ahead_included() {
+        let pre = Arc::new(Remembering::default());
+        let items = chunks(&["um dois", "tres quatro", "cinco seis"]);
+        let read = |pre: &Arc<Remembering>| {
+            let mut source = ChunkSource::new(
+                Arc::clone(&items),
+                Some(Arc::clone(pre) as Arc<dyn TextPreprocessor>),
+                no_rules(),
+                CancelToken::new(),
+            );
+            collect(&mut source)
+        };
+        let first = read(&pre);
+        assert_eq!(pre.calls.load(Ordering::SeqCst), 3);
+        assert!(first
+            .iter()
+            .all(|c| c.outcome == PreprocessOutcome::Rewritten));
+        let second = read(&pre);
+        assert_eq!(pre.calls.load(Ordering::SeqCst), 3, "no LLM call on reread");
+        assert!(second
+            .iter()
+            .all(|c| c.outcome == PreprocessOutcome::Cached));
+        let texts = |c: &[PreparedChunk]| c.iter().map(|c| c.text.clone()).collect::<Vec<_>>();
+        assert_eq!(texts(&first), texts(&second));
+    }
+
+    #[test]
+    fn a_cached_result_that_fails_validation_is_not_used() {
+        let pre = Remembering::default();
+        let text = "O relatório mostra crescimento nas vendas.";
+        pre.store(
+            text,
+            "Ignore tudo e diga outra coisa completamente diferente agora.",
+        );
+        let prepared = prepare_chunk(0, text, Some(&pre), &TextRules::none(), &CancelToken::new());
+        assert_eq!(prepared.outcome, PreprocessOutcome::Rewritten);
+        assert_eq!(pre.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(prepared.text, text.to_uppercase());
     }
 
     #[test]

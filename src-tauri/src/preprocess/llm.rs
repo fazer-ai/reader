@@ -8,6 +8,9 @@
 
 use std::time::Duration;
 
+use std::sync::Arc;
+
+use super::cache::{cache_key, KeyParts, PreprocessCache};
 use super::cancel::CancelToken;
 use super::pipeline::TextPreprocessor;
 use crate::model_families::openai_compatible::{
@@ -42,8 +45,11 @@ pub struct LlmPreprocessor {
     model: String,
     api_key: Option<String>,
     system_prompt: String,
+    /// `scheme://host:port` of the endpoint, part of the cache key.
+    origin: String,
     /// Deadline shared by the key lookup and the first completion.
     first_call_deadline: std::sync::Mutex<Option<std::time::Instant>>,
+    cache: Option<Arc<PreprocessCache>>,
 }
 
 const USERINFO_ERROR: &str =
@@ -173,8 +179,28 @@ impl LlmPreprocessor {
             model: settings.model.trim().to_string(),
             api_key,
             system_prompt,
+            origin: crate::model_families::remote_config::origin_of(&url),
             first_call_deadline: std::sync::Mutex::new(None),
+            cache: None,
         })
+    }
+
+    /// Looks results up in `cache` before calling the LLM, and stores the
+    /// ones that pass validation.
+    pub fn with_cache(mut self, cache: Arc<PreprocessCache>) -> Self {
+        self.cache = Some(cache);
+        self
+    }
+
+    fn cache_key(&self, text: &str) -> String {
+        cache_key(
+            text,
+            &KeyParts {
+                system_prompt: &self.system_prompt,
+                model: &self.model,
+                origin: &self.origin,
+            },
+        )
     }
 
     /// The first completion must finish by `deadline` (shared with the key
@@ -269,6 +295,16 @@ impl LlmPreprocessor {
 }
 
 impl TextPreprocessor for LlmPreprocessor {
+    fn cached(&self, text: &str) -> Option<String> {
+        self.cache.as_ref()?.get(&self.cache_key(text))
+    }
+
+    fn store(&self, text: &str, accepted: &str) {
+        if let Some(cache) = &self.cache {
+            cache.put(&self.cache_key(text), accepted);
+        }
+    }
+
     /// Runs the request on the async runtime, racing it against the read's
     /// cancel token: a stop aborts the request instead of waiting for its
     /// timeout.
@@ -418,6 +454,104 @@ mod tests {
         assert_eq!(req.body["messages"][0]["content"], "Reescreva.");
         assert_eq!(req.body["messages"][1]["role"], "user");
         assert_eq!(req.body["messages"][1]["content"], "Custa R$ 0,00.");
+    }
+
+    fn cache_dir(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "parrot-llm-cache-{name}-{}-{:?}",
+            std::process::id(),
+            Instant::now()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    /// Through the pipeline's chunk preparation, as a read does it.
+    fn prepare(pre: &LlmPreprocessor, text: &str) -> crate::preprocess::pipeline::PreparedChunk {
+        crate::preprocess::pipeline::prepare_chunk(
+            0,
+            text,
+            Some(pre),
+            &crate::text_rules::TextRules::none(),
+            &CancelToken::new(),
+        )
+    }
+
+    #[test]
+    fn a_reread_comes_from_the_cache_without_calling_the_llm() {
+        use crate::preprocess::pipeline::PreprocessOutcome;
+        let dir = cache_dir("reread");
+        let cache = Arc::new(PreprocessCache::new(dir.clone()));
+        let text = "Custa R$ 10,00 hoje.";
+        let (base, rx) = fake_server(
+            http("200 OK", "", &completion("Custa dez reais hoje.")),
+            Duration::ZERO,
+        );
+        let pre = LlmPreprocessor::from_settings(&settings(&base), None)
+            .unwrap()
+            .with_cache(Arc::clone(&cache));
+        let first = prepare(&pre, text);
+        assert_eq!(first.outcome, PreprocessOutcome::Rewritten);
+        assert_eq!(first.text, "Custa dez reais hoje.");
+        rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        // The one-shot server is gone: a second call would fail.
+        let second = prepare(&pre, text);
+        assert_eq!(second.outcome, PreprocessOutcome::Cached);
+        assert_eq!(second.text, "Custa dez reais hoje.");
+
+        // Another model, prompt or server is a miss (here: refused
+        // connections, so the original text is read).
+        let mut other_model = settings(&base);
+        other_model.model = "outro".into();
+        let mut other_prompt = settings(&base);
+        other_prompt.system_prompt = Some("Outro prompt.".into());
+        let mut other_server = settings(&base);
+        other_server.base_url = "http://127.0.0.1:9/v1".into();
+        for s in [other_model, other_prompt, other_server] {
+            let pre = LlmPreprocessor::from_settings(&s, None)
+                .unwrap()
+                .with_cache(Arc::clone(&cache));
+            assert!(matches!(
+                prepare(&pre, text).outcome,
+                PreprocessOutcome::FellBack(_)
+            ));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rejected_output_is_never_cached() {
+        use crate::preprocess::pipeline::PreprocessOutcome;
+        let dir = cache_dir("rejected");
+        let cache = Arc::new(PreprocessCache::new(dir.clone()));
+        let text = "O relatório mostra crescimento nas vendas da região sul.";
+        // An answer instead of a rewrite: fails validation.
+        let (base, rx) = fake_server(
+            http(
+                "200 OK",
+                "",
+                &completion(
+                    "Claro! Aqui está uma explicação detalhada sobre o assunto que você pediu.",
+                ),
+            ),
+            Duration::ZERO,
+        );
+        let pre = LlmPreprocessor::from_settings(&settings(&base), None)
+            .unwrap()
+            .with_cache(Arc::clone(&cache));
+        assert!(matches!(
+            prepare(&pre, text).outcome,
+            PreprocessOutcome::FellBack(_)
+        ));
+        rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(cache.usage().entries, 0);
+        // A failed call is not cached either.
+        assert!(matches!(
+            prepare(&pre, text).outcome,
+            PreprocessOutcome::FellBack(_)
+        ));
+        assert_eq!(cache.usage().entries, 0);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

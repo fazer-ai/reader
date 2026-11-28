@@ -1672,7 +1672,19 @@ fn build_preprocessor(
         return None;
     }
     match LlmPreprocessor::from_settings(&settings, api_key) {
-        Ok(preprocessor) => Some(Arc::new(preprocessor.with_first_deadline(deadline))),
+        Ok(preprocessor) => {
+            let preprocessor = preprocessor.with_first_deadline(deadline);
+            // Rereading the same text then skips the LLM (looked up for the
+            // chunk read ahead too, in the pipeline's worker).
+            let cache = peek_settings(app_handle)
+                .preprocess_cache_enabled
+                .then(|| crate::preprocess::cache::shared(app_handle))
+                .flatten();
+            Some(Arc::new(match cache {
+                Some(cache) => preprocessor.with_cache(cache),
+                None => preprocessor,
+            }))
+        }
         Err(e) => {
             warn!("LLM preprocessing skipped for this read: {}", e);
             None

@@ -534,6 +534,14 @@ pub struct AppSettings {
     pub tts_shorten_first_chunk: bool,
     #[serde(default)]
     pub llm_preprocess: LlmPreprocessSettings,
+    /// Keep LLM preprocessing results on disk, so reading the same text
+    /// again does not call the LLM (see `preprocess::cache`).
+    #[serde(default = "default_preprocess_cache_enabled")]
+    pub preprocess_cache_enabled: bool,
+}
+
+fn default_preprocess_cache_enabled() -> bool {
+    true
 }
 
 fn default_model() -> String {
@@ -672,6 +680,7 @@ pub fn get_default_settings() -> AppSettings {
         tts_speed: default_tts_speed(),
         tts_shorten_first_chunk: default_tts_shorten_first_chunk(),
         llm_preprocess: LlmPreprocessSettings::default(),
+        preprocess_cache_enabled: default_preprocess_cache_enabled(),
         show_close_button: default_show_close_button(),
     }
 }

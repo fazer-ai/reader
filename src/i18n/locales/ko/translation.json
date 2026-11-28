@@ -165,6 +165,8 @@
       "apiKeyKeep": "Keep current",
       "apiKeyWillBeRemoved": "The saved key will be removed when you save.",
       "apiKeyUndo": "Undo",
+      "apiKeyOriginChanged": "The saved key belongs to {{origin}} and will be discarded when you save another server. Type a new key or choose to go without one.",
+      "apiKeyGoWithout": "Go without a key",
       "systemPrompt": "System prompt",
       "systemPromptHint": "Instructions the model follows to rewrite each passage.",
       "defaultPromptBadge": "Default",
@@ -184,6 +186,9 @@
         "insecureKey": "An API key can only go over plain http to this computer. Use https for a remote server.",
         "invalidTimeout": "The timeout must be a whole number from {{min}} to {{max}} ms.",
         "keychain": "The system keychain refused the key, so nothing was saved. ({{detail}})",
+        "keyOriginChanged": "The saved key only works with {{origin}}. Type a new key for this server or choose to go without one.",
+        "keyNeedsUrl": "Enter a valid base URL before the API key. The key is tied to that server.",
+        "urlCredentials": "The base URL must not contain a user name or password. Put the key in the API key field.",
         "unknown": "{{detail}}"
       }
     },

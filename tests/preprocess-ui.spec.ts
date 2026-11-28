@@ -20,6 +20,18 @@ async function mockPreprocess(page: Page, initial: MockState) {
     ({ initial, defaultPrompt }) => {
       const w = window as any;
       const state = JSON.parse(JSON.stringify(initial));
+      // Keys are bound to the endpoint's origin, as in the backend.
+      const originOf = (url: string): string | null => {
+        try {
+          const parsed = new URL(url.trim());
+          return /^https?:$/.test(parsed.protocol) ? parsed.origin : null;
+        } catch {
+          return null;
+        }
+      };
+      const keys = new Set<string>();
+      const initialOrigin = originOf(state.settings.base_url ?? "");
+      if (state.hasKey && initialOrigin) keys.add(initialOrigin);
       const gates: Record<
         string,
         { promise: Promise<void>; resolve: () => void }
@@ -37,7 +49,7 @@ async function mockPreprocess(page: Page, initial: MockState) {
       const handlers: Record<string, (args: any) => unknown> = {
         get_llm_preprocess_settings: () => ({
           settings: { ...state.settings },
-          has_api_key: state.hasKey,
+          has_api_key: keys.has(originOf(state.settings.base_url) ?? ""),
         }),
         get_default_llm_preprocess_prompt: () => defaultPrompt,
         set_llm_preprocess_settings: ({ settings, apiKey }) => {
@@ -46,9 +58,15 @@ async function mockPreprocess(page: Page, initial: MockState) {
             delete state.saveError;
             throw message;
           }
+          const next = originOf(settings.base_url);
+          const previous = originOf(state.settings.base_url);
+          if (apiKey !== null && apiKey !== "" && !next) {
+            throw "Set a valid base URL before the API key: the key is bound to it.";
+          }
+          if (apiKey === "" && next) keys.delete(next);
+          else if (apiKey && next) keys.add(next);
+          if (previous && previous !== next) keys.delete(previous);
           state.settings = { ...settings };
-          if (apiKey === "") state.hasKey = false;
-          else if (apiKey !== null) state.hasKey = true;
           return null;
         },
       };
@@ -158,6 +176,81 @@ test.describe("LLM preprocessing settings", () => {
     // The key never goes inside the settings object.
     for (const c of calls)
       expect(c.args.settings).not.toHaveProperty("api_key");
+  });
+
+  test("moving to another server asks for a new key or none", async ({
+    page,
+  }) => {
+    await mockPreprocess(page, savedLocal);
+    await openSection(page);
+    await expect(page.getByTestId("preprocess-key-saved")).toBeVisible();
+
+    // Same origin, other path: the key stays.
+    await baseUrl(page).fill("http://127.0.0.1:11434/api/v1");
+    await expect(page.getByTestId("preprocess-key-saved")).toBeVisible();
+
+    await baseUrl(page).fill("https://llm.example.com/v1");
+    await expect(
+      page.getByTestId("preprocess-key-origin-changed"),
+    ).toContainText("http://127.0.0.1:11434");
+    await save(page).click();
+    await expect(page.getByRole("alert")).toContainText(
+      "The saved key only works with http://127.0.0.1:11434",
+    );
+    expect(await saveCalls(page)).toHaveLength(0);
+
+    await page.getByRole("button", { name: "Go without a key" }).click();
+    await expect(
+      page.getByText("The saved key will be removed when you save."),
+    ).toBeVisible();
+    await save(page).click();
+    await expect(page.getByText("Settings saved.")).toBeVisible();
+    // Reloaded from the backend: no key for the new origin.
+    await expect(
+      page.getByPlaceholder("Leave empty if the server needs no key"),
+    ).toBeVisible();
+
+    // Moving with a new key sends it.
+    await baseUrl(page).fill("https://other.example.com/v1");
+    await page
+      .getByPlaceholder("Leave empty if the server needs no key")
+      .fill("sk-other");
+    await save(page).click();
+    await expect(page.getByTestId("preprocess-key-saved")).toBeVisible();
+
+    const calls = await saveCalls(page);
+    expect(calls.map((c) => [c.args.settings.base_url, c.args.apiKey])).toEqual(
+      [
+        ["https://llm.example.com/v1", ""],
+        ["https://other.example.com/v1", "sk-other"],
+      ],
+    );
+  });
+
+  test("refuses credentials in the URL and a key without a URL", async ({
+    page,
+  }) => {
+    await mockPreprocess(page, {
+      settings: { enabled: false, base_url: "", model: "", timeout_ms: 8000 },
+      hasKey: false,
+    });
+    await openSection(page);
+    await expect(baseUrl(page)).toBeEnabled();
+
+    await page
+      .getByPlaceholder("Leave empty if the server needs no key")
+      .fill("sk-new");
+    await save(page).click();
+    await expect(page.getByRole("alert")).toHaveText(
+      "Enter a valid base URL before the API key. The key is tied to that server.",
+    );
+
+    await baseUrl(page).fill("https://me:secret@llm.example.com/v1");
+    await save(page).click();
+    await expect(page.getByRole("alert")).toHaveText(
+      "The base URL must not contain a user name or password. Put the key in the API key field.",
+    );
+    expect(await saveCalls(page)).toHaveLength(0);
   });
 
   test("shows the default prompt and restores it as null", async ({ page }) => {

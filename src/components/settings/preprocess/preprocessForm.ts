@@ -19,7 +19,7 @@ export interface PreprocessFormState {
 
 /**
  * What the person chose for the API key: `keep` the stored one (or none),
- * `replace` it with the typed value, or `remove` it.
+ * `replace` it with the typed value, or `remove` it (go without a key).
  */
 export type ApiKeyMode = "keep" | "replace" | "remove";
 
@@ -39,11 +39,50 @@ export const formFromSettings = (
   timeoutMs: String(settings.timeout_ms ?? DEFAULT_TIMEOUT_MS),
 });
 
+/** The URL when it parses as http or https, else `null`. */
+const parseHttpUrl = (value: string): URL | null => {
+  try {
+    const url = new URL(value.trim());
+    return url.protocol === "http:" || url.protocol === "https:" ? url : null;
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * `scheme://host[:port]` with the default port omitted, the origin the
+ * backend binds the key to. `null` when the URL has no usable origin.
+ */
+export const originOf = (baseUrl: string): string | null =>
+  parseHttpUrl(baseUrl)?.origin ?? null;
+
+/**
+ * Origin of the stored key, from what the getter returned: the key is
+ * bound to the origin of the saved base URL.
+ */
+export const storedKeyOriginOf = (
+  savedBaseUrl: string,
+  hasApiKey: boolean,
+): string | null => (hasApiKey ? originOf(savedBaseUrl) : null);
+
+/**
+ * The stored key does not follow the endpoint: saving another origin
+ * without a new key leaves no key.
+ */
+export const keyOriginChanged = (
+  form: PreprocessFormState,
+  storedKeyOrigin: string | null,
+): boolean =>
+  storedKeyOrigin !== null && originOf(form.baseUrl) !== storedKeyOrigin;
+
 export type KeyAction =
   | { kind: "keep" }
   | { kind: "set"; key: string }
   | { kind: "remove" }
-  /** "Change" was chosen but no new key was typed. */
+  /**
+   * Nothing usable was chosen: "Change" with no new key typed, or the
+   * endpoint moved to another origin while keeping the stored key.
+   */
   | { kind: "missing" };
 
 /**
@@ -51,16 +90,19 @@ export type KeyAction =
  * validate and to build what is sent.
  */
 export const keyAction = (
-  hasStoredKey: boolean,
+  form: PreprocessFormState,
+  storedKeyOrigin: string | null,
   mode: ApiKeyMode,
   newKey: string,
 ): KeyAction => {
+  const hasStoredKey = storedKeyOrigin !== null;
   if (hasStoredKey && mode === "remove") return { kind: "remove" };
   if (mode === "replace") {
     const typed = newKey.trim();
     if (typed !== "") return { kind: "set", key: typed };
     return hasStoredKey ? { kind: "missing" } : { kind: "keep" };
   }
+  if (keyOriginChanged(form, storedKeyOrigin)) return { kind: "missing" };
   return { kind: "keep" };
 };
 
@@ -125,35 +167,51 @@ const isLoopbackHost = (hostname: string): boolean => {
   );
 };
 
+const hasCredentials = (baseUrl: string): boolean => {
+  try {
+    const url = new URL(baseUrl.trim());
+    return url.username !== "" || url.password !== "";
+  } catch {
+    return false;
+  }
+};
+
 /**
  * The first problem with the form, or `null` when it can be sent. The
- * backend validates again (and only when enabled); this gives a clear,
- * translated message before the round trip.
+ * backend validates again (the endpoint only when enabled); this gives a
+ * clear, translated message before the round trip.
  */
 export const validateForm = (
   form: PreprocessFormState,
-  hasStoredKey: boolean,
+  storedKeyOrigin: string | null,
   mode: ApiKeyMode,
   newKey: string,
 ): Message | null => {
-  const action = keyAction(hasStoredKey, mode, newKey);
+  const action = keyAction(form, storedKeyOrigin, mode, newKey);
+  const url = parseHttpUrl(form.baseUrl);
+  if (hasCredentials(form.baseUrl)) {
+    return { key: `${P}.errors.urlCredentials` };
+  }
   if (action.kind === "missing") {
-    return { key: `${P}.errors.newKeyRequired` };
+    return keyOriginChanged(form, storedKeyOrigin)
+      ? {
+          key: `${P}.errors.keyOriginChanged`,
+          params: { origin: storedKeyOrigin ?? "" },
+        }
+      : { key: `${P}.errors.newKeyRequired` };
+  }
+  // The key is bound to the endpoint's origin, so it needs one even while
+  // the feature is off.
+  if (action.kind === "set" && !url) {
+    return { key: `${P}.errors.keyNeedsUrl` };
   }
   if (form.enabled) {
     if (!form.baseUrl.trim()) return { key: `${P}.errors.baseUrlRequired` };
-    let url: URL;
-    try {
-      url = new URL(form.baseUrl.trim());
-    } catch {
-      return { key: `${P}.errors.invalidUrl` };
-    }
-    if (url.protocol !== "http:" && url.protocol !== "https:") {
-      return { key: `${P}.errors.invalidUrl` };
-    }
+    if (!url) return { key: `${P}.errors.invalidUrl` };
     if (!form.model.trim()) return { key: `${P}.errors.modelRequired` };
     const sendsKey =
-      action.kind === "set" || (action.kind === "keep" && hasStoredKey);
+      action.kind === "set" ||
+      (action.kind === "keep" && storedKeyOrigin !== null);
     if (sendsKey && url.protocol === "http:" && !isLoopbackHost(url.hostname)) {
       return { key: `${P}.errors.insecureKey` };
     }
@@ -187,6 +245,12 @@ export const describeBackendError = (error: unknown): Message => {
       key: `${P}.errors.invalidTimeout`,
       params: { min: String(MIN_TIMEOUT_MS), max: String(MAX_TIMEOUT_MS) },
     };
+  }
+  if (raw.startsWith("Set a valid base URL before the API key")) {
+    return { key: `${P}.errors.keyNeedsUrl` };
+  }
+  if (raw.startsWith("base_url must not contain a user name or password")) {
+    return { key: `${P}.errors.urlCredentials` };
   }
   if (
     raw.startsWith("invalid base_url") ||

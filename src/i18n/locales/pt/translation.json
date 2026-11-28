@@ -165,6 +165,8 @@
       "apiKeyKeep": "Manter a atual",
       "apiKeyWillBeRemoved": "A chave salva será removida quando você salvar.",
       "apiKeyUndo": "Desfazer",
+      "apiKeyOriginChanged": "A chave salva pertence a {{origin}} e será descartada ao salvar outro servidor. Digite uma nova chave ou escolha ficar sem chave.",
+      "apiKeyGoWithout": "Ficar sem chave",
       "systemPrompt": "Prompt de sistema",
       "systemPromptHint": "Instruções que o modelo segue para reescrever cada trecho.",
       "defaultPromptBadge": "Padrão",
@@ -184,6 +186,9 @@
         "insecureKey": "Uma chave de API só pode ir por http sem criptografia para este computador. Use https para um servidor remoto.",
         "invalidTimeout": "O tempo limite deve ser um número inteiro de {{min}} a {{max}} ms.",
         "keychain": "O chaveiro do sistema recusou a chave, então nada foi salvo. ({{detail}})",
+        "keyOriginChanged": "A chave salva só vale para {{origin}}. Digite uma nova chave para este servidor ou escolha ficar sem chave.",
+        "keyNeedsUrl": "Informe uma URL base válida antes da chave de API. A chave fica vinculada a esse servidor.",
+        "urlCredentials": "A URL base não pode ter usuário nem senha. Coloque a chave no campo de chave de API.",
         "unknown": "{{detail}}"
       }
     },

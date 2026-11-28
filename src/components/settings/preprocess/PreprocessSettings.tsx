@@ -17,10 +17,12 @@ import {
   editPrompt,
   formFromSettings,
   keyAction,
+  keyOriginChanged,
   MAX_TIMEOUT_MS,
   MIN_TIMEOUT_MS,
   promptText,
   restoreDefaultPrompt,
+  storedKeyOriginOf,
   toSettings,
   validateForm,
   DEFAULT_TIMEOUT_MS,
@@ -68,7 +70,8 @@ export const PreprocessSettings: React.FC = () => {
   const [loaded, setLoaded] = useState(false);
   // The saved config could not be read: saving would overwrite it blindly.
   const [loadFailed, setLoadFailed] = useState(false);
-  const [hasStoredKey, setHasStoredKey] = useState(false);
+  // Origin the stored key is bound to, `null` when there is no key.
+  const [storedKeyOrigin, setStoredKeyOrigin] = useState<string | null>(null);
   const [defaultPrompt, setDefaultPrompt] = useState("");
   const [defaultPromptFailed, setDefaultPromptFailed] = useState(false);
   const [form, setForm] = useState<PreprocessFormState>(emptyForm);
@@ -78,7 +81,9 @@ export const PreprocessSettings: React.FC = () => {
 
   const applyStatus = useCallback((view: LlmPreprocessStatus) => {
     setForm(formFromSettings(view.settings));
-    setHasStoredKey(view.has_api_key);
+    setStoredKeyOrigin(
+      storedKeyOriginOf(view.settings.base_url ?? "", view.has_api_key),
+    );
     setKeyMode(view.has_api_key ? "keep" : "replace");
     setNewKey("");
   }, []);
@@ -113,6 +118,8 @@ export const PreprocessSettings: React.FC = () => {
     };
   }, [applyStatus]);
 
+  const hasStoredKey = storedKeyOrigin !== null;
+  const originChanged = keyOriginChanged(form, storedKeyOrigin);
   const saving = status.kind === "saving";
   const disabled = !loaded || loadFailed || saving;
   const fieldId = (name: string) => `${idPrefix}-${name}`;
@@ -125,7 +132,7 @@ export const PreprocessSettings: React.FC = () => {
     };
 
   const handleSave = async () => {
-    const error = validateForm(form, hasStoredKey, keyMode, newKey);
+    const error = validateForm(form, storedKeyOrigin, keyMode, newKey);
     if (error) {
       setStatus({ kind: "error", ...error });
       return;
@@ -134,7 +141,7 @@ export const PreprocessSettings: React.FC = () => {
     try {
       const result = await commands.setLlmPreprocessSettings(
         toSettings(form),
-        apiKeyPayload(keyAction(hasStoredKey, keyMode, newKey)),
+        apiKeyPayload(keyAction(form, storedKeyOrigin, keyMode, newKey)),
       );
       if (result.status !== "ok") {
         setStatus({
@@ -167,7 +174,68 @@ export const PreprocessSettings: React.FC = () => {
     }
   };
 
+  const keyInput = (placeholder: string) => (
+    <Input
+      id={fieldId("apiKey")}
+      type="password"
+      autoComplete="off"
+      spellCheck={false}
+      value={newKey}
+      onChange={(e) => {
+        setNewKey(e.target.value);
+        setKeyMode("replace");
+      }}
+      placeholder={placeholder}
+      className="flex-1"
+      disabled={disabled}
+    />
+  );
+
   const renderKeyField = () => {
+    if (hasStoredKey && keyMode === "remove") {
+      return (
+        <div className="flex items-center gap-2 text-sm">
+          <span className="text-text/70">{t(`${P}.apiKeyWillBeRemoved`)}</span>
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={() => setKeyMode("keep")}
+            disabled={disabled}
+          >
+            {t(`${P}.apiKeyUndo`)}
+          </Button>
+        </div>
+      );
+    }
+    if (originChanged) {
+      // The stored key stays with its origin: ask for a new one, or for an
+      // explicit choice to go without.
+      return (
+        <div className="flex flex-col gap-2">
+          <p
+            className="text-sm text-yellow-500"
+            role="status"
+            data-testid="preprocess-key-origin-changed"
+          >
+            {t(`${P}.apiKeyOriginChanged`, { origin: storedKeyOrigin })}
+          </p>
+          <div className="flex items-center gap-2">
+            {keyInput(t(`${P}.apiKeyNewPlaceholder`))}
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => {
+                setNewKey("");
+                setKeyMode("remove");
+              }}
+              disabled={disabled}
+            >
+              {t(`${P}.apiKeyGoWithout`)}
+            </Button>
+          </div>
+        </div>
+      );
+    }
     if (hasStoredKey && keyMode === "keep") {
       return (
         <div className="flex items-center gap-2 text-sm">
@@ -193,38 +261,13 @@ export const PreprocessSettings: React.FC = () => {
         </div>
       );
     }
-    if (hasStoredKey && keyMode === "remove") {
-      return (
-        <div className="flex items-center gap-2 text-sm">
-          <span className="text-text/70">{t(`${P}.apiKeyWillBeRemoved`)}</span>
-          <Button
-            variant="secondary"
-            size="sm"
-            onClick={() => setKeyMode("keep")}
-            disabled={disabled}
-          >
-            {t(`${P}.apiKeyUndo`)}
-          </Button>
-        </div>
-      );
-    }
     return (
       <div className="flex items-center gap-2">
-        <Input
-          id={fieldId("apiKey")}
-          type="password"
-          autoComplete="off"
-          spellCheck={false}
-          value={newKey}
-          onChange={(e) => setNewKey(e.target.value)}
-          placeholder={
-            hasStoredKey
-              ? t(`${P}.apiKeyNewPlaceholder`)
-              : t(`${P}.apiKeyPlaceholder`)
-          }
-          className="flex-1"
-          disabled={disabled}
-        />
+        {keyInput(
+          hasStoredKey
+            ? t(`${P}.apiKeyNewPlaceholder`)
+            : t(`${P}.apiKeyPlaceholder`),
+        )}
         {hasStoredKey && (
           <Button
             variant="secondary"

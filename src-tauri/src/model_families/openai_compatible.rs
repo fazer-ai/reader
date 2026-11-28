@@ -1206,10 +1206,12 @@ mod tests {
 
     /// Runs a streaming synthesis, recording when each piece of audio
     /// arrived and the samples.
+    type Piece = (std::time::Instant, Vec<f32>, u32);
+
     fn stream_with(
         engine: &mut RemoteEngine,
         keep_going: &dyn Fn() -> bool,
-    ) -> (Result<(), String>, Vec<(std::time::Instant, Vec<f32>, u32)>) {
+    ) -> (Result<(), String>, Vec<Piece>) {
         let mut pieces = Vec::new();
         let result = engine.synthesize_streaming(
             "Olá.",

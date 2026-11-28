@@ -16,6 +16,9 @@ pub struct ChunkTiming<'a> {
     pub preprocess_ms: u64,
     pub outcome: &'a PreprocessOutcome,
     pub synth_ms: u64,
+    /// From the synthesis request to its first audio, for engines that
+    /// stream (the chunk could start playing then).
+    pub first_audio_ms: Option<u64>,
     pub audio_secs: f32,
     /// When the chunk's audio was appended to the player.
     pub queued_at_ms: u64,
@@ -30,13 +33,18 @@ pub fn outcome_label(outcome: &PreprocessOutcome) -> String {
 }
 
 pub fn format_chunk_timing(timing: &ChunkTiming) -> String {
+    let first_audio = timing
+        .first_audio_ms
+        .map(|ms| format!(" (first audio {ms}ms)"))
+        .unwrap_or_default();
     format!(
-        "TTS chunk {}/{}: preprocess {}ms ({}), synth {}ms, audio {:.2}s, queued at +{}ms",
+        "TTS chunk {}/{}: preprocess {}ms ({}), synth {}ms{}, audio {:.2}s, queued at +{}ms",
         timing.index + 1,
         timing.total,
         timing.preprocess_ms,
         outcome_label(timing.outcome),
         timing.synth_ms,
+        first_audio,
         timing.audio_secs,
         timing.queued_at_ms,
     )
@@ -73,12 +81,32 @@ mod tests {
             preprocess_ms: 120,
             outcome: &outcome,
             synth_ms: 800,
+            first_audio_ms: None,
             audio_secs: 3.2,
             queued_at_ms: 1500,
         });
         assert_eq!(
             line,
             "TTS chunk 2/5: preprocess 120ms (rewritten), synth 800ms, audio 3.20s, queued at +1500ms"
+        );
+    }
+
+    #[test]
+    fn streamed_chunk_reports_its_first_audio() {
+        let outcome = PreprocessOutcome::Disabled;
+        let line = format_chunk_timing(&ChunkTiming {
+            index: 0,
+            total: 2,
+            preprocess_ms: 0,
+            outcome: &outcome,
+            synth_ms: 2400,
+            first_audio_ms: Some(180),
+            audio_secs: 6.0,
+            queued_at_ms: 2500,
+        });
+        assert_eq!(
+            line,
+            "TTS chunk 1/2: preprocess 0ms (off), synth 2400ms (first audio 180ms), audio 6.00s, queued at +2500ms"
         );
     }
 

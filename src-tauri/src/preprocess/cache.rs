@@ -240,6 +240,24 @@ impl PreprocessCache {
         }
         fs::create_dir_all(&self.dir)?;
         let body = format!("{MAGIC}\n{FORMAT_VERSION}\n{}\n{text}", now_secs());
+        let needed = body.len() as u64;
+        // Room first: evict down to what leaves space for this entry, and
+        // skip the write when files that cannot be deleted keep the cache
+        // full.
+        let mut total = match *approx {
+            Some(bytes) => bytes,
+            None => self.scan().iter().map(|f| f.len).sum(),
+        };
+        if total + needed > self.max_bytes {
+            let target = (self.max_bytes / 100 * EVICT_TO_PERCENT)
+                .min(self.max_bytes.saturating_sub(needed));
+            total = self.evict(target);
+        }
+        *approx = Some(total);
+        if total + needed > self.max_bytes {
+            log::warn!("The preprocessing cache is full and could not be trimmed: not stored");
+            return Ok(());
+        }
         let tmp = self.dir.join(format!(
             "{key}.{}.{}.{TMP_EXT}",
             std::process::id(),
@@ -260,14 +278,7 @@ impl PreprocessCache {
             let _ = fs::remove_file(&tmp);
             return Err(e);
         }
-        let total = match *approx {
-            Some(bytes) => bytes + body.len() as u64,
-            None => self.scan().iter().map(|f| f.len).sum(),
-        };
-        *approx = Some(total);
-        if total > self.max_bytes {
-            *approx = Some(self.evict());
-        }
+        *approx = Some(total + needed);
         Ok(())
     }
 
@@ -295,21 +306,22 @@ impl PreprocessCache {
     }
 
     /// Deletes stale temp files, then the least recently used entries (by
-    /// modification time, which a hit touches) until the cache is under its
-    /// target size. Returns the bytes left. Files another process already
+    /// modification time, which a hit touches) until the cache is at most
+    /// `target` bytes. Returns the bytes left. Files another process already
     /// removed are skipped. Expiry is the sweep's job.
-    fn evict(&self) -> u64 {
+    fn evict(&self, target: u64) -> u64 {
         self.remove_stale_temp_files();
         let mut files = self.scan();
         files.sort_by_key(|file| file.modified);
-        let target = self.max_bytes / 100 * EVICT_TO_PERCENT;
         let mut total: u64 = files.iter().map(|f| f.len).sum();
         for file in &files {
             if total <= target {
                 break;
             }
-            self.remove_file(&file.path);
-            total = total.saturating_sub(file.len);
+            // Only what is actually gone stops counting.
+            if self.remove_file(&file.path) {
+                total = total.saturating_sub(file.len);
+            }
         }
         total
     }
@@ -333,11 +345,15 @@ impl PreprocessCache {
         }
     }
 
-    fn remove_file(&self, path: &Path) {
+    /// Whether the file is gone (removed now or already).
+    fn remove_file(&self, path: &Path) -> bool {
         match fs::remove_file(path) {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => log::warn!("Could not remove a preprocessing cache entry: {e}"),
+            Ok(()) => true,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
+            Err(e) => {
+                log::warn!("Could not remove a preprocessing cache entry: {e}");
+                false
+            }
         }
     }
 
@@ -676,6 +692,48 @@ mod tests {
         assert!(cache.get(&keys[1]).is_none(), "LRU entry evicted");
         assert!(cache.get(&keys[0]).is_some(), "recently used entry kept");
         assert!(cache.get(&fifth).is_some(), "new entry kept");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Entries that cannot be deleted (macOS user-immutable flag) fill the
+    /// cache: eviction cannot make room, so a new entry is not written and
+    /// the size estimate stays honest.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_write_is_skipped_when_eviction_cannot_make_room() {
+        let dir = temp_dir("locked");
+        let text = "x".repeat(1000);
+        let cache = PreprocessCache::with_limits(dir.clone(), 4500, DEFAULT_MAX_AGE);
+        let keys: Vec<String> = (0..4)
+            .map(|i| cache_key(&format!("t{i}"), &parts("p", "m", ORIGIN)))
+            .collect();
+        for key in &keys {
+            cache.put(key, &text);
+        }
+        let paths: Vec<PathBuf> = keys.iter().map(|k| cache.entry_path(k).unwrap()).collect();
+        let flag = |value: &str| {
+            for path in &paths {
+                assert!(std::process::Command::new("chflags")
+                    .arg(value)
+                    .arg(path)
+                    .status()
+                    .unwrap()
+                    .success());
+            }
+        };
+        flag("uchg");
+        let fifth = cache_key("t4", &parts("p", "m", ORIGIN));
+        cache.put(&fifth, &text);
+        let sixth = cache_key("t5", &parts("p", "m", ORIGIN));
+        cache.put(&sixth, &text);
+        let usage = cache.usage();
+        flag("nouchg");
+        assert!(
+            !cache.entry_path(&fifth).unwrap().exists(),
+            "no room: not written"
+        );
+        assert!(!cache.entry_path(&sixth).unwrap().exists());
+        assert!(usage.bytes <= 4500, "{usage:?}");
         let _ = fs::remove_dir_all(&dir);
     }
 

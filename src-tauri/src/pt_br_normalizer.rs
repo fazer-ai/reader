@@ -1235,8 +1235,11 @@ const CLOCK_WORDS: &[&str] = &[
     "às", "as", "das", "até", "pelas", "após", "desde", "antes", "depois",
 ];
 
+/// An hour in words. On the clock it goes up to 24h (24h00 at most), a
+/// duration can be longer ("25h30" of travel). Minutes stop at 59.
 fn hour_words(h: u64, m: u64, clock: bool) -> Option<String> {
-    if h > 24 || m > 59 {
+    let valid_clock = h < 24 || (h == 24 && m == 0);
+    if m > 59 || (clock && !valid_clock) {
         return None;
     }
     let hours = cardinal(h, true);
@@ -1819,6 +1822,16 @@ mod tests {
         ("14h00", "catorze horas"),
         ("1h", "uma hora"),
         ("24h", "vinte e quatro horas"),
+        // A duration can pass 24 hours, a clock time cannot.
+        (
+            "A viagem durou 25h30",
+            "A viagem durou vinte e cinco horas e trinta minutos",
+        ),
+        ("um turno de 36h", "um turno de trinta e seis horas"),
+        ("às 25h30", "às 25h30"),
+        ("às 24h30", "às 24h30"),
+        ("às 24h", "às vinte e quatro horas"),
+        ("durou 1h60", "durou 1h60"),
         (
             "O voo sai às 06:45 e chega às 21h05, com escala de 1h20 em Brasília.", // b8
             "O voo sai às seis e quarenta e cinco e chega às vinte e uma e cinco, com escala de uma hora e vinte minutos em Brasília.",

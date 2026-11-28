@@ -220,8 +220,8 @@ pub struct LlmPreprocessSettings {
     /// Per-chunk budget; past it the chunk is read from its original text.
     pub timeout_ms: u64,
     /// Extra request fields as a JSON object (e.g.
-    /// `{"reasoning_effort": "none"}`), empty for none. Cannot set `model`,
-    /// `messages` or `stream`.
+    /// `{"reasoning_effort": "none"}`), empty for none. Sampling options
+    /// only (see `preprocess::llm::check_extra_param`).
     pub extra_params: String,
 }
 

@@ -48,6 +48,8 @@ pub struct LlmPreprocessor {
     extra_params: serde_json::Map<String, serde_json::Value>,
     /// Origin and model: the key of [`TOKEN_PARAMS`].
     token_params_key: String,
+    /// The server is OpenAI's, which keeps completions unless told not to.
+    is_openai: bool,
     /// Deadline shared by the key lookup and the first completion.
     first_call_deadline: std::sync::Mutex<Option<std::time::Instant>>,
 }
@@ -84,11 +86,31 @@ pub fn validate_settings(
     Ok(())
 }
 
-/// Fields the extra parameters cannot replace: they carry the request.
-const RESERVED_PARAMS: [&str; 3] = ["model", "messages", "stream"];
+/// Values `reasoning_effort` takes.
+const REASONING_EFFORTS: [&str; 6] = ["none", "minimal", "low", "medium", "high", "xhigh"];
 
-/// `extra_params` as a JSON object, empty when blank. The error does not
-/// echo the text, which may hold a token.
+/// The extra parameters a person may set: sampling options only. Each
+/// checks its value. Everything else (retention such as `store` and
+/// `metadata`, `logprobs`, tools, `n`, `stream`, the model, the messages
+/// and the token budget) stays under the app's control.
+fn check_extra_param(key: &str, value: &serde_json::Value) -> Option<bool> {
+    let number_in = |min: f64, max: f64| value.as_f64().is_some_and(|v| (min..=max).contains(&v));
+    Some(match key {
+        "reasoning_effort" => value
+            .as_str()
+            .is_some_and(|effort| REASONING_EFFORTS.contains(&effort)),
+        "top_p" | "min_p" => number_in(0.0, 1.0),
+        "presence_penalty" | "frequency_penalty" => number_in(-2.0, 2.0),
+        "repetition_penalty" => number_in(0.0, 10.0) && value.as_f64() != Some(0.0),
+        "top_k" => value.as_u64().is_some_and(|k| k >= 1),
+        "seed" => value.is_i64() || value.is_u64(),
+        _ => return None,
+    })
+}
+
+/// `extra_params` as a JSON object of allowed sampling options (see
+/// [`check_extra_param`]), empty when blank. Errors name the key, never the
+/// value.
 pub fn parse_extra_params(raw: &str) -> Result<serde_json::Map<String, serde_json::Value>, String> {
     if raw.trim().is_empty() {
         return Ok(serde_json::Map::new());
@@ -96,8 +118,13 @@ pub fn parse_extra_params(raw: &str) -> Result<serde_json::Map<String, serde_jso
     let Ok(serde_json::Value::Object(map)) = serde_json::from_str(raw) else {
         return Err("extra_params must be a JSON object".into());
     };
-    if RESERVED_PARAMS.iter().any(|key| map.contains_key(*key)) {
-        return Err("extra_params cannot set model, messages or stream".into());
+    for (key, value) in &map {
+        let shown: String = key.chars().take(40).collect();
+        match check_extra_param(key, value) {
+            None => return Err(format!("extra_params: {shown} is not allowed")),
+            Some(false) => return Err(format!("extra_params: invalid value for {shown}")),
+            Some(true) => {}
+        }
     }
     Ok(map)
 }
@@ -255,6 +282,7 @@ impl LlmPreprocessor {
             client,
             endpoint: endpoint_url(&settings.base_url, &["chat", "completions"]),
             token_params_key: format!("{}\n{model}", url.origin().ascii_serialization()),
+            is_openai: url.host_str() == Some("api.openai.com"),
             model,
             api_key,
             system_prompt,
@@ -293,10 +321,13 @@ impl LlmPreprocessor {
                 fields.insert("max_completion_tokens".into(), max_tokens_for(text).into());
             }
         }
-        // The user's extra fields win, except the reserved ones (refused on
-        // save).
+        // Allowed sampling options only (checked on save and on load).
         for (key, value) in &self.extra_params {
             fields.insert(key.clone(), value.clone());
+        }
+        // Explicit, and only for OpenAI: other servers may not know the field.
+        if self.is_openai {
+            fields.insert("store".into(), false.into());
         }
         body
     }
@@ -666,6 +697,53 @@ mod tests {
         assert!(!err.contains("Unsupported"), "{err}");
         rx.recv_timeout(Duration::from_secs(2)).unwrap();
         assert!(rx.recv_timeout(Duration::from_millis(200)).is_err());
+    }
+
+    /// Extra parameters are a typed allowlist of sampling options:
+    /// retention, logprobs, tools, the token budget and the request's own
+    /// fields stay under the app's control.
+    #[test]
+    fn extra_params_accept_only_sampling_options() {
+        for allowed in [
+            r#"{"reasoning_effort": "none"}"#,
+            r#"{"top_p": 0.9, "presence_penalty": 0.5, "frequency_penalty": -1, "seed": 7}"#,
+            r#"{"top_k": 40, "min_p": 0.05, "repetition_penalty": 1.1}"#,
+        ] {
+            assert!(parse_extra_params(allowed).is_ok(), "{allowed}");
+        }
+        for refused in [
+            r#"{"store": true}"#,
+            r#"{"metadata": {"a": "b"}}"#,
+            r#"{"logprobs": true}"#,
+            r#"{"max_completion_tokens": 100000}"#,
+            r#"{"max_tokens": 100000}"#,
+            r#"{"tools": []}"#,
+            r#"{"n": 3}"#,
+            r#"{"stream": true}"#,
+            r#"{"model": "x"}"#,
+            r#"{"reasoning_effort": "bogus"}"#,
+            r#"{"top_p": 7}"#,
+            r#"{"seed": "x"}"#,
+        ] {
+            assert!(parse_extra_params(refused).is_err(), "{refused}");
+        }
+    }
+
+    /// OpenAI keeps completions for its dashboard unless told not to.
+    #[test]
+    fn requests_to_openai_say_store_false() {
+        let mut s = settings("https://api.openai.com/v1");
+        s.model = "gpt-6-luna".into();
+        let openai = LlmPreprocessor::from_settings(&s, Some("sk".into())).unwrap();
+        for params in [TokenParams::Classic, TokenParams::Completion] {
+            assert_eq!(openai.request_body("x", params)["store"], false);
+        }
+        let local =
+            LlmPreprocessor::from_settings(&settings("http://127.0.0.1:11434/v1"), None).unwrap();
+        assert!(local
+            .request_body("x", TokenParams::Classic)
+            .get("store")
+            .is_none());
     }
 
     #[test]

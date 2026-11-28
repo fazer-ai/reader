@@ -704,8 +704,8 @@ system_prompt: string | null;
 timeout_ms: number; 
 /**
  * Extra request fields as a JSON object (e.g.
- * `{"reasoning_effort": "none"}`), empty for none. Cannot set `model`,
- * `messages` or `stream`.
+ * `{"reasoning_effort": "none"}`), empty for none. Sampling options
+ * only (see `preprocess::llm::check_extra_param`).
  */
 extra_params: string }
 export type LlmPreprocessStatus = { settings: LlmPreprocessSettings; 

@@ -236,10 +236,33 @@ export const validateTimeout = (value: string): Message | null => {
   return null;
 };
 
-/** Fields the extra parameters cannot set (mirrors RESERVED_PARAMS in llm.rs). */
-const RESERVED_PARAMS = ["model", "messages", "stream"];
+/** Values `reasoning_effort` takes (mirrors REASONING_EFFORTS in llm.rs). */
+const REASONING_EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh"];
 
-/** Empty, or a JSON object that does not set the reserved fields. */
+const numberIn = (value: unknown, min: number, max: number): boolean =>
+  typeof value === "number" && value >= min && value <= max;
+
+/**
+ * The sampling options a person may set, each with its value check
+ * (mirrors `check_extra_param` in llm.rs). Retention, logprobs, tools, the
+ * token budget and the request's own fields stay under the app's control.
+ */
+const EXTRA_PARAMS: Record<string, (value: unknown) => boolean> = {
+  reasoning_effort: (v) =>
+    typeof v === "string" && REASONING_EFFORTS.includes(v),
+  top_p: (v) => numberIn(v, 0, 1),
+  min_p: (v) => numberIn(v, 0, 1),
+  presence_penalty: (v) => numberIn(v, -2, 2),
+  frequency_penalty: (v) => numberIn(v, -2, 2),
+  repetition_penalty: (v) => numberIn(v, 0, 10) && v !== 0,
+  top_k: (v) => Number.isInteger(v) && (v as number) >= 1,
+  seed: (v) => Number.isInteger(v),
+};
+
+/** The options allowed in the extra parameters, for the hint. */
+export const ALLOWED_EXTRA_PARAMS = Object.keys(EXTRA_PARAMS);
+
+/** Empty, or a JSON object of allowed options with valid values. */
 export const validateExtraParams = (value: string): Message | null => {
   if (value.trim() === "") return null;
   let parsed: unknown;
@@ -251,8 +274,20 @@ export const validateExtraParams = (value: string): Message | null => {
   if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
     return { key: `${P}.errors.invalidExtraParams` };
   }
-  if (RESERVED_PARAMS.some((field) => field in parsed)) {
-    return { key: `${P}.errors.reservedExtraParams` };
+  for (const [field, fieldValue] of Object.entries(parsed)) {
+    const check = EXTRA_PARAMS[field];
+    if (!check) {
+      return {
+        key: `${P}.errors.extraParamNotAllowed`,
+        params: { key: field },
+      };
+    }
+    if (!check(fieldValue)) {
+      return {
+        key: `${P}.errors.extraParamInvalidValue`,
+        params: { key: field },
+      };
+    }
   }
   return null;
 };
@@ -412,8 +447,19 @@ export const describeBackendError = (error: unknown): Message => {
   if (raw === "extra_params must be a JSON object") {
     return { key: `${P}.errors.invalidExtraParams` };
   }
-  if (raw === "extra_params cannot set model, messages or stream") {
-    return { key: `${P}.errors.reservedExtraParams` };
+  const notAllowed = /^extra_params: (.*) is not allowed$/s.exec(raw);
+  if (notAllowed) {
+    return {
+      key: `${P}.errors.extraParamNotAllowed`,
+      params: { key: notAllowed[1] },
+    };
+  }
+  const invalidValue = /^extra_params: invalid value for (.*)$/s.exec(raw);
+  if (invalidValue) {
+    return {
+      key: `${P}.errors.extraParamInvalidValue`,
+      params: { key: invalidValue[1] },
+    };
   }
   if (raw.startsWith("refusing to send api_key over plain http")) {
     return { key: `${P}.errors.insecureKey` };

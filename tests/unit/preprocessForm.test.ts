@@ -470,17 +470,36 @@ describe("toSettings", () => {
 });
 
 describe("extra parameters", () => {
-  test("empty or a JSON object without the reserved fields", () => {
+  test("empty or a JSON object of allowed sampling options", () => {
     expect(validateExtraParams("")).toBeNull();
     expect(validateExtraParams('{"reasoning_effort": "none"}')).toBeNull();
+    expect(
+      validateExtraParams('{"top_p": 0.9, "seed": 7, "top_k": 40}'),
+    ).toBeNull();
     for (const bad of ["{", "[1]", "null", '"x"', "3"]) {
       expect(validateExtraParams(bad)?.key).toBe(
         "settings.preprocess.errors.invalidExtraParams",
       );
     }
-    expect(validateExtraParams('{"model": "x"}')?.key).toBe(
-      "settings.preprocess.errors.reservedExtraParams",
-    );
+    for (const field of [
+      "store",
+      "metadata",
+      "logprobs",
+      "max_completion_tokens",
+      "tools",
+      "n",
+      "stream",
+      "model",
+    ]) {
+      expect(validateExtraParams(`{"${field}": 1}`)).toEqual({
+        key: "settings.preprocess.errors.extraParamNotAllowed",
+        params: { key: field },
+      });
+    }
+    expect(validateExtraParams('{"reasoning_effort": "bogus"}')).toEqual({
+      key: "settings.preprocess.errors.extraParamInvalidValue",
+      params: { key: "reasoning_effort" },
+    });
   });
 
   test("the form refuses invalid extra parameters", () => {
@@ -490,6 +509,10 @@ describe("extra parameters", () => {
     expect(describeBackendError("extra_params must be a JSON object").key).toBe(
       "settings.preprocess.errors.invalidExtraParams",
     );
+    expect(describeBackendError("extra_params: store is not allowed")).toEqual({
+      key: "settings.preprocess.errors.extraParamNotAllowed",
+      params: { key: "store" },
+    });
   });
 });
 

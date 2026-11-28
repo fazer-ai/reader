@@ -294,7 +294,7 @@
       "timeout": "Tempo limite (ms)",
       "timeoutHint": "De {{min}} a {{max}}. Passado esse tempo, o trecho é lido como está.",
       "extraParams": "Campos extras da requisição (JSON)",
-      "extraParamsHint": "Avançado. Objeto JSON opcional somado a cada requisição, para opções de um modelo específico, por exemplo {\"reasoning_effort\": \"none\"}.",
+      "extraParamsHint": "Avançado. Objeto JSON opcional com opções de amostragem para um modelo específico, por exemplo {\"reasoning_effort\": \"none\"}. Permitidos: {{keys}}.",
       "saved": "Configurações salvas.",
       "loadFailed": "Não foi possível carregar as configurações salvas: {{error}}",
       "saveFailed": "Não foi possível salvar: {{error}}",
@@ -319,7 +319,8 @@
         "typedKeyBeforeUrl": "Você digitou a chave antes de informar uma URL base válida. Confirme o uso da chave com o servidor atual antes de salvar.",
         "unknown": "{{detail}}",
         "invalidExtraParams": "Os campos extras precisam ser um objeto JSON válido.",
-        "reservedExtraParams": "Os campos extras não podem definir model, messages nem stream."
+        "extraParamNotAllowed": "\"{{key}}\" não pode ser definido aqui. As opções permitidas estão abaixo do campo.",
+        "extraParamInvalidValue": "O valor de \"{{key}}\" não é válido."
       }
     },
     "sound": {

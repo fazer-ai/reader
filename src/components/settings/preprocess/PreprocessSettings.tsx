@@ -8,6 +8,7 @@ import { SettingsGroup } from "../../ui/SettingsGroup";
 import { Textarea } from "../../ui/Textarea";
 import { ToggleSwitch } from "../../ui/ToggleSwitch";
 import {
+  ALLOWED_EXTRA_PARAMS,
   type KeyDraft,
   type PreprocessFormState,
   editPrompt,
@@ -420,7 +421,9 @@ export const PreprocessSettings: React.FC = () => {
           <Field
             id={fieldId("extraParams")}
             label={t(`${P}.extraParams`)}
-            hint={t(`${P}.extraParamsHint`)}
+            hint={t(`${P}.extraParamsHint`, {
+              keys: ALLOWED_EXTRA_PARAMS.join(", "),
+            })}
           >
             <Textarea
               id={fieldId("extraParams")}

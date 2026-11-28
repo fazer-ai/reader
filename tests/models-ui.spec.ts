@@ -42,7 +42,7 @@ test.describe("Models page", () => {
   }) => {
     await mockTauri(page, {
       get_available_models: models,
-      get_current_model: "kokoro",
+      get_current_model: { model_id: "kokoro", revision: 1 },
     });
     await openModels(page);
     await expect(page.getByPlaceholder("Search models")).toHaveCount(0);
@@ -113,7 +113,7 @@ test.describe("Model status", () => {
   }) => {
     await mockTauri(page, {
       get_available_models: models,
-      get_current_model: "kokoro",
+      get_current_model: { model_id: "kokoro", revision: 1 },
     });
     await mockModelEvents(page);
     await page.goto("/");
@@ -144,7 +144,7 @@ test.describe("Model status", () => {
   test("the status answer alone shows a loaded model", async ({ page }) => {
     await mockTauri(page, {
       get_available_models: models,
-      get_current_model: "kokoro",
+      get_current_model: { model_id: "kokoro", revision: 1 },
     });
     await mockModelEvents(page);
     await page.goto("/");

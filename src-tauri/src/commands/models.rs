@@ -1,8 +1,19 @@
 use crate::managers::model::{EngineType, ModelInfo, ModelManager, REMOTE_CONFIG_LOCK};
 use crate::managers::tts::{ModelStateEvent, TTSManager};
-use crate::settings::get_settings;
+use crate::settings::{get_settings, selection_snapshot};
+use serde::Serialize;
+use specta::Type;
 use std::sync::Arc;
 use tauri::{AppHandle, State};
+
+/// A model and the selection revision it was read at (bumped by every
+/// change of the selected model): the UI applies only what is not older
+/// than what it shows, whatever order the replies arrive in.
+#[derive(Serialize, Debug, Clone, PartialEq, Eq, Type)]
+pub struct ModelSelection {
+    pub model_id: String,
+    pub revision: u64,
+}
 
 #[tauri::command]
 #[specta::specta]
@@ -83,7 +94,7 @@ pub async fn set_active_model(
     model_manager: State<'_, Arc<ModelManager>>,
     tts_manager: State<'_, Arc<TTSManager>>,
     model_id: String,
-) -> Result<(), String> {
+) -> Result<ModelSelection, String> {
     let model_manager = Arc::clone(model_manager.inner());
     let tts_manager = Arc::clone(tts_manager.inner());
     // `switch_model` waits for the chunk in flight (bounded by the engine
@@ -113,7 +124,10 @@ pub async fn set_active_model(
         } else {
             tts_manager.initiate_model_load();
         }
-        Ok(())
+        // What is selected now (this selection, or a later one) and its
+        // revision.
+        let (model_id, revision) = selection_snapshot(&app_handle);
+        Ok(ModelSelection { model_id, revision })
     })
     .await
     .map_err(|e| e.to_string())?
@@ -125,26 +139,20 @@ pub async fn get_current_model(
     app_handle: AppHandle,
     model_manager: State<'_, Arc<ModelManager>>,
     tts_manager: State<'_, Arc<TTSManager>>,
-) -> Result<String, String> {
-    if let Some(runtime_model) = tts_manager.get_current_model() {
-        return Ok(runtime_model);
-    }
-
-    let settings = get_settings(&app_handle);
-    let selected_model = settings.selected_model;
-    if selected_model.is_empty() {
-        return Ok(String::new());
-    }
-
-    let model_is_downloaded = model_manager
-        .get_model_info(&selected_model)
-        .map(|model| model.is_downloaded)
-        .unwrap_or(false);
-    if !model_is_downloaded {
-        return Ok(String::new());
-    }
-
-    Ok(selected_model)
+) -> Result<ModelSelection, String> {
+    let (selected_model, revision) = selection_snapshot(&app_handle);
+    let model_id = if let Some(runtime_model) = tts_manager.get_current_model() {
+        runtime_model
+    } else if selected_model.is_empty()
+        || !model_manager
+            .get_model_info(&selected_model)
+            .is_some_and(|model| model.is_downloaded)
+    {
+        String::new()
+    } else {
+        selected_model
+    };
+    Ok(ModelSelection { model_id, revision })
 }
 
 #[tauri::command]

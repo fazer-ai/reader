@@ -370,7 +370,7 @@ async cancelDownload(modelId: string) : Promise<Result<null, string>> {
     else return { status: "error", error: e  as any };
 }
 },
-async setActiveModel(modelId: string) : Promise<Result<null, string>> {
+async setActiveModel(modelId: string) : Promise<Result<ModelSelection, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("set_active_model", { modelId }) };
 } catch (e) {
@@ -378,7 +378,7 @@ async setActiveModel(modelId: string) : Promise<Result<null, string>> {
     else return { status: "error", error: e  as any };
 }
 },
-async getCurrentModel() : Promise<Result<string, string>> {
+async getCurrentModel() : Promise<Result<ModelSelection, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("get_current_model") };
 } catch (e) {
@@ -813,6 +813,12 @@ export type ModelInfo = { id: string; name: string; description: string; filenam
  * separately into the model directory.
  */
 components?: ModelComponent[] }
+/**
+ * A model and the selection revision it was read at (bumped by every
+ * change of the selected model): the UI applies only what is not older
+ * than what it shows, whatever order the replies arrive in.
+ */
+export type ModelSelection = { model_id: string; revision: number }
 /**
  * `generation`: the engine slot generation the event belongs to. Events
  * can arrive out of order (a load descheduled before announcing itself,

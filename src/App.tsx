@@ -127,7 +127,8 @@ function App() {
         commands.getCurrentModel(),
       ]);
       const hasModels = available.status === "ok" && available.data;
-      const hasSelection = current.status === "ok" && current.data !== "";
+      const hasSelection =
+        current.status === "ok" && current.data.model_id !== "";
 
       if (hasModels && hasSelection) {
         // Returning user - but check if they need to grant permissions on macOS

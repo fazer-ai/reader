@@ -804,6 +804,11 @@ fn save_settings(app: &AppHandle, settings: &AppSettings) {
     store.set("settings", serde_json::to_value(settings).unwrap());
 }
 
+/// Bumped, under the settings lock, by every write that changes
+/// `selected_model`: the UI orders selection replies and current-model
+/// reads by it instead of by when they arrive.
+static SELECTION_REVISION: AtomicU64 = AtomicU64::new(0);
+
 /// Transactional settings change: read, apply `change`, write, all under one
 /// global lock. The only way to write settings.
 pub fn update_settings<R>(app: &AppHandle, change: impl FnOnce(&mut AppSettings) -> R) -> R {
@@ -811,7 +816,33 @@ pub fn update_settings<R>(app: &AppHandle, change: impl FnOnce(&mut AppSettings)
         &SETTINGS_WRITE_LOCK,
         || load_settings(app).0,
         |settings| save_settings(app, settings),
-        change,
+        |settings| tracking_selection(&SELECTION_REVISION, settings, change),
+    )
+}
+
+/// Runs `change`, bumping `revision` if it changed the selected model.
+fn tracking_selection<R>(
+    revision: &AtomicU64,
+    settings: &mut AppSettings,
+    change: impl FnOnce(&mut AppSettings) -> R,
+) -> R {
+    let before = settings.selected_model.clone();
+    let result = change(settings);
+    if settings.selected_model != before {
+        revision.fetch_add(1, Ordering::SeqCst);
+    }
+    result
+}
+
+/// The selected model and its revision, read together under the settings
+/// lock (no write lands in between).
+pub fn selection_snapshot(app: &AppHandle) -> (String, u64) {
+    let _guard = SETTINGS_WRITE_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    (
+        load_settings(app).0.selected_model,
+        SELECTION_REVISION.load(Ordering::SeqCst),
     )
 }
 
@@ -971,6 +1002,23 @@ mod tests {
         );
         assert!(parsed.tts_continue_with_selection);
         assert_eq!(parsed.history_limit, defaults.history_limit);
+    }
+
+    #[test]
+    fn only_a_change_of_the_selected_model_bumps_the_selection_revision() {
+        let revision = AtomicU64::new(7);
+        let mut settings = get_default_settings();
+        settings.selected_model = "kokoro".into();
+        tracking_selection(&revision, &mut settings, |s| s.tts_speed = 1.5);
+        tracking_selection(&revision, &mut settings, |s| {
+            s.selected_model = "kokoro".into()
+        });
+        assert_eq!(revision.load(Ordering::SeqCst), 7);
+        tracking_selection(&revision, &mut settings, |s| {
+            s.selected_model = "remote".into()
+        });
+        assert_eq!(revision.load(Ordering::SeqCst), 8);
+        assert_eq!(settings.selected_model, "remote");
     }
 
     #[test]

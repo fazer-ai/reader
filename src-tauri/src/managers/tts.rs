@@ -761,6 +761,7 @@ impl TTSManager {
         self.last_activity.store(now_ms(), Ordering::Relaxed);
 
         let slot = Arc::clone(&self.slot);
+        let model_manager = Arc::clone(&self.model_manager);
         let read_cancel = self.read_cancel_token(request_id);
         let read_cancel_slot = Arc::clone(&self.read_cancel);
         let requests = Arc::clone(&self.requests);
@@ -930,8 +931,15 @@ impl TTSManager {
                 selected_voice_override,
                 &available_voices,
             );
+            let engine_type = model_manager
+                .get_model_info(&read_model_id)
+                .map(|info| info.engine_type);
             let pt_br = tts_settings.pt_br_normalizer_enabled
-                && speaks_pt_br(&selected_voice, resolved_language.as_deref());
+                && speaks_pt_br(
+                    engine_type.as_ref(),
+                    &selected_voice,
+                    resolved_language.as_deref(),
+                );
             let (chunks, chunk_source) = prepare_segment(
                 &app_handle,
                 request_id,
@@ -3267,18 +3275,19 @@ fn estimate_kokoro_style_index(chunks: &[String]) -> usize {
         .max(1)
 }
 
-/// Whether a read speaks pt-BR: a Kokoro voice says it by its prefix
-/// ("pf_", "pm_"), any other engine by the configured language.
-fn speaks_pt_br(voice: &str, language: Option<&str>) -> bool {
-    let bytes = voice.as_bytes();
-    let kokoro_voice = bytes.len() > 3
-        && bytes[0].is_ascii_lowercase()
-        && (bytes[1] == b'f' || bytes[1] == b'm')
-        && bytes[2] == b'_';
-    if kokoro_voice {
-        voice.starts_with("pf_") || voice.starts_with("pm_")
-    } else {
-        normalize_kokoro_language_code(language) == Some("pt-br")
+/// Whether a read speaks pt-BR, decided by the engine that reads it. A
+/// Kokoro voice carries its language in its name (the first letter: "p" is
+/// Brazilian Portuguese, as in "pf_dora"). Any other engine, or one whose
+/// type is unknown, speaks the configured language: pt-BR, or "pt", the
+/// app's Portuguese option, which reads pt-BR. pt-PT and other variants are
+/// not pt-BR.
+fn speaks_pt_br(engine: Option<&EngineType>, voice: &str, language: Option<&str>) -> bool {
+    match engine {
+        Some(EngineType::Kokoro) => voice.starts_with("pf_") || voice.starts_with("pm_"),
+        _ => language.is_some_and(|l| {
+            let l = l.trim().to_ascii_lowercase().replace('_', "-");
+            l == "pt-br" || l == "pt"
+        }),
     }
 }
 
@@ -5039,17 +5048,32 @@ Finally, the third paragraph closes the test. If you can hear this sentence, pla
     }
 
     #[test]
-    fn a_read_speaks_pt_br_by_its_kokoro_voice_or_its_language() {
+    fn a_read_speaks_pt_br_by_its_engine_type() {
         use super::speaks_pt_br;
-        assert!(speaks_pt_br("pf_dora", Some("en-US")));
-        assert!(speaks_pt_br("pm_alex", None));
-        assert!(!speaks_pt_br("af_heart", Some("pt-BR")));
-        assert!(!speaks_pt_br("ef_dora", Some("pt-BR")));
-        // A remote engine's voice says nothing: the language decides.
-        assert!(speaks_pt_br("alloy", Some("pt-BR")));
-        assert!(speaks_pt_br("alloy", Some("pt")));
-        assert!(!speaks_pt_br("alloy", Some("en-US")));
-        assert!(!speaks_pt_br("alloy", None));
+        use crate::managers::model::EngineType;
+        let kokoro = Some(&EngineType::Kokoro);
+        let remote = Some(&EngineType::OpenAiCompatible);
+        // Kokoro: the voice's language, from its prefix.
+        assert!(speaks_pt_br(kokoro, "pf_dora", Some("en-US")));
+        assert!(speaks_pt_br(kokoro, "pm_alex", None));
+        assert!(!speaks_pt_br(kokoro, "af_heart", Some("pt-BR")));
+        assert!(!speaks_pt_br(kokoro, "ef_dora", Some("pt-BR")));
+        // A remote engine: the configured language, whatever the voice is
+        // called, even a name that looks like a Kokoro voice.
+        assert!(speaks_pt_br(remote, "alloy", Some("pt-BR")));
+        assert!(speaks_pt_br(remote, "alloy", Some("pt_BR")));
+        assert!(speaks_pt_br(remote, "af_reader", Some("pt-BR")));
+        assert!(!speaks_pt_br(remote, "pf_reader", Some("en-US")));
+        // "pt" is the app's Portuguese option, which reads pt-BR. A locale
+        // for another variant is not pt-BR.
+        assert!(speaks_pt_br(remote, "alloy", Some("pt")));
+        assert!(!speaks_pt_br(remote, "alloy", Some("pt-PT")));
+        assert!(!speaks_pt_br(remote, "alloy", Some("pt_AO")));
+        assert!(!speaks_pt_br(remote, "alloy", Some("en-US")));
+        assert!(!speaks_pt_br(remote, "alloy", None));
+        // Unknown engine: the configured language too.
+        assert!(speaks_pt_br(None, "pf_dora", Some("pt-BR")));
+        assert!(!speaks_pt_br(None, "pf_dora", Some("en-US")));
     }
 
     #[test]

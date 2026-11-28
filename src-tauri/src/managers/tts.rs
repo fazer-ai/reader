@@ -1457,8 +1457,7 @@ fn build_preprocessor(
         warn!("LLM preprocessing skipped for this read: its settings are being saved");
         return None;
     };
-    // Nothing here takes the settings lock (a save may hold it while
-    // waiting on the keychain). The key is fetched off it, cancellable by a
+    // Nothing here takes the settings lock. The key is fetched off it, cancellable by a
     // stop, and used only if the config revision did not move (the key is
     // bound to the endpoint's origin). Key lookup and first completion
     // share one deadline.

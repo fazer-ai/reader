@@ -787,36 +787,10 @@ pub fn update_settings<R>(app: &AppHandle, change: impl FnOnce(&mut AppSettings)
     )
 }
 
-/// Like [`update_settings`], but writes only when `change` succeeds. Side
-/// effects that must be published together with the settings (a keychain
-/// write) run inside `change`, under the same lock readers use.
-pub fn try_update_settings<R, E>(
-    app: &AppHandle,
-    change: impl FnOnce(&mut AppSettings) -> Result<R, E>,
-) -> Result<R, E> {
-    let _guard = SETTINGS_WRITE_LOCK
-        .lock()
-        .unwrap_or_else(|p| p.into_inner());
-    let mut settings = load_settings(app).0;
-    let result = change(&mut settings)?;
-    save_settings(app, &settings);
-    Ok(result)
-}
-
 /// Reads the settings without the write lock and without writing back
-/// defaults: for hot paths that must not wait behind a settings command
-/// (which may be doing keychain I/O under the lock).
+/// defaults: for hot paths that must not wait behind a settings write.
 pub fn peek_settings(app: &AppHandle) -> AppSettings {
     load_settings(app).0
-}
-
-/// Reads settings and runs `read` under the settings write lock, so state
-/// published together with them is seen as one consistent snapshot.
-pub fn read_settings_consistent<R>(app: &AppHandle, read: impl FnOnce(&AppSettings) -> R) -> R {
-    let _guard = SETTINGS_WRITE_LOCK
-        .lock()
-        .unwrap_or_else(|p| p.into_inner());
-    read(&load_settings(app).0)
 }
 
 /// Read-modify-write core of [`update_settings`], generic over the store so

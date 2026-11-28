@@ -3,20 +3,35 @@
 //! The API key never travels to the webview and never lands in the settings
 //! file: it is written to the system keychain, under an account bound to the
 //! endpoint's origin, and reads report only whether one is set for the
-//! configured endpoint. Endpoint and key are published and read as one
-//! snapshot, under the settings lock.
+//! configured endpoint.
+//!
+//! Keychain I/O never runs on the UI thread nor under the global settings
+//! lock (a keychain waiting on an unlock prompt would freeze the app). Saves
+//! run on a blocking worker, serialized among themselves, and publish
+//! through the config revision: readers pair endpoint and key only if no
+//! save started or finished in between. Both commands give up waiting
+//! after [`KEYCHAIN_DEADLINE`].
 
-use crate::preprocess::llm::{resolve_api_key, validate_settings};
-use crate::preprocess::DEFAULT_SYSTEM_PROMPT;
+use crate::preprocess::llm::{resolve_api_key, snapshot_with_key, validate_settings};
+use crate::preprocess::{CancelToken, DEFAULT_SYSTEM_PROMPT};
 use crate::secrets::{self, SecretBackend};
 use crate::settings::{
-    llm_preprocess_key_account, read_settings_consistent, try_update_settings,
+    llm_preprocess_key_account, peek_settings, update_settings, ConfigRevision,
     LlmPreprocessSettings, LLM_PREPROCESS_REVISION,
 };
 use log::warn;
 use serde::Serialize;
 use specta::Type;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 use tauri::AppHandle;
+
+/// How long the commands wait for the keychain before answering.
+const KEYCHAIN_DEADLINE: Duration = Duration::from_secs(10);
+/// Polling interval while waiting for the keychain or for a save to finish.
+const POLL: Duration = Duration::from_millis(20);
+/// Serializes preprocessing saves (keychain change, then settings write).
+static PREPROCESS_WRITE_LOCK: Mutex<()> = Mutex::new(());
 
 #[derive(Serialize, Debug, Clone, PartialEq, Eq, Type)]
 pub struct LlmPreprocessStatus {
@@ -28,21 +43,77 @@ pub struct LlmPreprocessStatus {
 
 #[tauri::command]
 #[specta::specta]
-pub fn get_llm_preprocess_settings(app: AppHandle) -> LlmPreprocessStatus {
-    read_settings_consistent(&app, |s| {
-        let settings = s.llm_preprocess.clone();
-        let has_api_key = match resolve_api_key(&settings.base_url, secrets::backend()) {
-            Ok(key) => key.is_some(),
-            Err(e) => {
-                warn!("Cannot read the LLM API key from the keychain: {}", e);
-                false
-            }
-        };
+pub async fn get_llm_preprocess_settings(app: AppHandle) -> LlmPreprocessStatus {
+    let fallback = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        read_status(
+            &LLM_PREPROCESS_REVISION,
+            || peek_settings(&app).llm_preprocess,
+            secrets::backend(),
+            KEYCHAIN_DEADLINE,
+        )
+    })
+    .await
+    .unwrap_or_else(|e| {
+        warn!("Reading the LLM preprocessing settings failed: {}", e);
         LlmPreprocessStatus {
-            settings,
-            has_api_key,
+            settings: peek_settings(&fallback).llm_preprocess,
+            has_api_key: false,
         }
     })
+}
+
+/// The config with whether a key is stored for it, as one snapshot: the
+/// key is looked up off the settings lock, until `deadline`, and counted
+/// only if the config revision did not move meanwhile (retried while a save
+/// lands in between). A keychain that does not answer reports no key.
+fn read_status(
+    revision: &ConfigRevision,
+    load: impl Fn() -> LlmPreprocessSettings,
+    secrets: &'static dyn SecretBackend,
+    deadline: Duration,
+) -> LlmPreprocessStatus {
+    let until = Instant::now() + deadline;
+    loop {
+        // Revision first, then the config: a write in between is detected.
+        let snapshot = revision.snapshot();
+        let config = load();
+        let Some(snapshot) = snapshot else {
+            if Instant::now() >= until {
+                warn!("LLM preprocessing settings are still being saved");
+                return LlmPreprocessStatus {
+                    settings: config,
+                    has_api_key: false,
+                };
+            }
+            std::thread::sleep(POLL);
+            continue;
+        };
+        let result = snapshot_with_key(
+            config.clone(),
+            move |base_url| resolve_api_key(&base_url, secrets),
+            |_| revision.unchanged(snapshot),
+            until,
+            POLL,
+            &CancelToken::new(),
+        );
+        match result {
+            Ok((settings, key)) => {
+                return LlmPreprocessStatus {
+                    settings,
+                    has_api_key: key.is_some(),
+                }
+            }
+            Err(_) if !revision.unchanged(snapshot) && Instant::now() < until => continue,
+            Err(e) => {
+                warn!("Cannot read the LLM API key from the keychain: {}", e);
+                return LlmPreprocessStatus {
+                    settings: config,
+                    has_api_key: false,
+                };
+            }
+        }
+    }
 }
 
 /// Saves the preprocessing config. `api_key`: `None` keeps the key stored
@@ -54,30 +125,59 @@ pub fn get_llm_preprocess_settings(app: AppHandle) -> LlmPreprocessStatus {
 /// keychain refuses the key, nothing is saved. Takes effect on the next read.
 #[tauri::command]
 #[specta::specta]
-pub fn set_llm_preprocess_settings(
+pub async fn set_llm_preprocess_settings(
     app: AppHandle,
     settings: LlmPreprocessSettings,
     api_key: Option<String>,
 ) -> Result<(), String> {
-    // A read in progress pairs config and key only if no write started or
-    // finished meanwhile (checked without the settings lock).
-    let _revision = LLM_PREPROCESS_REVISION.begin_write();
-    try_update_settings(&app, |s| {
-        apply_api_key_change(
-            &settings,
-            &s.llm_preprocess.base_url,
+    let save = tauri::async_runtime::spawn_blocking(move || {
+        save_settings(
+            &LLM_PREPROCESS_REVISION,
+            &PREPROCESS_WRITE_LOCK,
+            || peek_settings(&app).llm_preprocess.base_url,
+            |settings| update_settings(&app, |s| s.llm_preprocess = settings),
+            settings,
             api_key.as_deref(),
             secrets::backend(),
-        )?;
-        s.llm_preprocess = settings;
-        Ok(())
-    })
+        )
+    });
+    // The worker cannot be interrupted while the keychain waits on a
+    // prompt; it finishes (or refuses) the save on its own.
+    match tokio::time::timeout(KEYCHAIN_DEADLINE, save).await {
+        Ok(joined) => joined.map_err(|e| e.to_string())?,
+        Err(_) => Err(
+            "The system keychain did not answer in time. The change is saved if it \
+             answers later; open these settings again to check."
+                .into(),
+        ),
+    }
+}
+
+/// Applies the key change to the keychain, then publishes the settings,
+/// with a revision write in progress the whole time and other saves
+/// excluded, but without the global settings lock around the keychain I/O.
+/// Readers see the old endpoint with the old key or the new endpoint with
+/// the new key, and a refused key leaves everything as it was.
+fn save_settings(
+    revision: &ConfigRevision,
+    serial: &Mutex<()>,
+    previous_base_url: impl FnOnce() -> String,
+    publish: impl FnOnce(LlmPreprocessSettings),
+    settings: LlmPreprocessSettings,
+    api_key: Option<&str>,
+    secrets: &dyn SecretBackend,
+) -> Result<(), String> {
+    let _serial = serial.lock().unwrap_or_else(|p| p.into_inner());
+    // A read in progress pairs config and key only if no write started or
+    // finished meanwhile (checked without the settings lock).
+    let _revision = revision.begin_write();
+    apply_api_key_change(&settings, &previous_base_url(), api_key, secrets)?;
+    publish(settings);
+    Ok(())
 }
 
 /// Validates `settings` against the key that will be in effect and applies
-/// the key change to the keychain. Runs inside the settings transaction, so
-/// a reader sees the old endpoint with the old key or the new endpoint with
-/// the new key, and a refused key leaves everything as it was.
+/// the key change to the keychain (see [`save_settings`]).
 fn apply_api_key_change(
     settings: &LlmPreprocessSettings,
     previous_base_url: &str,
@@ -228,5 +328,129 @@ mod tests {
         off.enabled = false;
         assert!(apply_api_key_change(&off, "", Some("sk"), &secrets).is_err());
         assert!(secrets.values.lock().unwrap().is_empty());
+    }
+
+    /// A keychain that answers only when the test lets it.
+    struct StalledBackend {
+        release: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+    }
+
+    impl SecretBackend for StalledBackend {
+        fn get(&self, _account: &str) -> Result<Option<String>, String> {
+            let _ = self.release.lock().unwrap().recv();
+            Ok(Some("sk".into()))
+        }
+        fn set(&self, _account: &str, _value: &str) -> Result<(), String> {
+            Ok(())
+        }
+        fn delete(&self, _account: &str) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    fn leak<T>(value: T) -> &'static T {
+        Box::leak(Box::new(value))
+    }
+
+    #[test]
+    fn reading_the_status_gives_up_on_a_stalled_keychain() {
+        let (release, rx) = std::sync::mpsc::channel();
+        let backend = leak(StalledBackend {
+            release: std::sync::Mutex::new(rx),
+        });
+        let revision = ConfigRevision::new();
+        let started = Instant::now();
+        let status = read_status(
+            &revision,
+            || settings(A),
+            backend,
+            Duration::from_millis(150),
+        );
+        assert!(started.elapsed() < Duration::from_secs(2));
+        assert_eq!(status.settings, settings(A));
+        assert!(!status.has_api_key);
+        let _ = release.send(());
+    }
+
+    #[test]
+    fn reading_the_status_retries_when_a_save_lands_during_the_lookup() {
+        let revision = leak(ConfigRevision::new());
+        let current = leak(std::sync::Mutex::new(settings(A)));
+        let backend = leak(MemoryBackend::with(&account(B), "sk-b"));
+        // The first lookup sees endpoint A; a save to B lands before the
+        // check, so the status must be retried and report B.
+        let loads = std::sync::atomic::AtomicUsize::new(0);
+        let status = read_status(
+            revision,
+            || {
+                let config = current.lock().unwrap().clone();
+                if loads.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                    drop(revision.begin_write());
+                    *current.lock().unwrap() = settings(B);
+                }
+                config
+            },
+            backend,
+            Duration::from_secs(2),
+        );
+        assert_eq!(status.settings, settings(B));
+        assert!(status.has_api_key);
+    }
+
+    /// The keychain write runs with a revision write in progress (readers
+    /// discard what they paired) and before the settings are published;
+    /// a refused key publishes nothing.
+    #[test]
+    fn saving_publishes_after_the_keychain_with_the_revision_held() {
+        struct Watching<'a> {
+            revision: &'a ConfigRevision,
+            inner: MemoryBackend,
+        }
+        impl SecretBackend for Watching<'_> {
+            fn get(&self, account: &str) -> Result<Option<String>, String> {
+                self.inner.get(account)
+            }
+            fn set(&self, account: &str, value: &str) -> Result<(), String> {
+                assert!(self.revision.snapshot().is_none(), "write not marked");
+                self.inner.set(account, value)
+            }
+            fn delete(&self, account: &str) -> Result<(), String> {
+                self.inner.delete(account)
+            }
+        }
+        let revision = ConfigRevision::new();
+        let before = revision.snapshot().unwrap();
+        let serial = Mutex::new(());
+        let backend = Watching {
+            revision: &revision,
+            inner: MemoryBackend::default(),
+        };
+        let mut published = None;
+        save_settings(
+            &revision,
+            &serial,
+            || A.to_string(),
+            |s| published = Some(s),
+            settings(B),
+            Some("sk-b"),
+            &backend,
+        )
+        .unwrap();
+        assert_eq!(published, Some(settings(B)));
+        assert_eq!(backend.inner.value(&account(B)).as_deref(), Some("sk-b"));
+        assert!(!revision.unchanged(before));
+
+        let mut published = None;
+        assert!(save_settings(
+            &revision,
+            &serial,
+            || A.to_string(),
+            |s| published = Some(s),
+            settings(A),
+            Some("sk"),
+            &FailingBackend,
+        )
+        .is_err());
+        assert!(published.is_none());
     }
 }

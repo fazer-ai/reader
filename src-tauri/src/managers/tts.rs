@@ -986,17 +986,35 @@ impl TTSManager {
                         return false;
                     }
                     crate::shortcut::register_play_pause_shortcut(&app_handle);
-                    audio_feedback::play_sound(&app_handle, audio_feedback::SoundType::Start);
-                    shared_sink.play();
-                    info!(
-                        "{}",
-                        format_chunk_playback(
-                            chunk_index,
-                            total_chunks,
-                            started_at.elapsed().as_millis() as u64,
-                            0,
-                        )
-                    );
+                    // The start cue plays on its own thread, then playback
+                    // starts: this runs inside the synthesis callback (with
+                    // the dispatch permit held), which must never wait on
+                    // audio output. The cue stops with the read.
+                    {
+                        let app = app_handle.clone();
+                        let current_sink = Arc::clone(&current_sink);
+                        let lifecycle = Arc::clone(&lifecycle_state);
+                        let generation = Arc::clone(&generation);
+                        let active_request = Arc::clone(&active_request);
+                        thread::spawn(move || {
+                            audio_feedback::play_sound_while(
+                                &app,
+                                audio_feedback::SoundType::Start,
+                                &|| request_is_active(&generation, &active_request, request_id),
+                            );
+                            if start_player_if_speaking(&current_sink, &lifecycle, request_id) {
+                                info!(
+                                    "{}",
+                                    format_chunk_playback(
+                                        chunk_index,
+                                        total_chunks,
+                                        started_at.elapsed().as_millis() as u64,
+                                        0,
+                                    )
+                                );
+                            }
+                        });
+                    }
                     // Shows each later chunk's text when it starts playing
                     // (pausing with playback) and logs when that happens.
                     if let Some(rx) = chunk_audio_rx.take() {
@@ -2526,6 +2544,27 @@ fn normalize_kokoro_language_code(language: Option<&str>) -> Option<&'static str
     }
 }
 
+/// Starts `request_id`'s player after its start cue, unless the read was
+/// stopped or paused meanwhile. Under the sink lock, which pause, resume
+/// and every stop take, so it cannot undo either.
+fn start_player_if_speaking(
+    current_sink: &Mutex<Option<ActiveSink>>,
+    lifecycle_state: &AtomicU8,
+    request_id: u64,
+) -> bool {
+    let Ok(sink_guard) = current_sink.lock() else {
+        return false;
+    };
+    let Some(active) = sink_guard.as_ref().filter(|s| s.request_id == request_id) else {
+        return false;
+    };
+    if lifecycle_state.load(Ordering::SeqCst) != TtsLifecycleState::Speaking as u8 {
+        return false;
+    }
+    active.sink.play();
+    true
+}
+
 fn clear_sink_if_owned_by_request(current_sink: &Arc<Mutex<Option<ActiveSink>>>, request_id: u64) {
     if let Ok(mut sink_guard) = current_sink.lock() {
         let is_owned = sink_guard
@@ -3024,6 +3063,7 @@ fn split_breaks_numeric_connector(text: &str, idx: usize) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use super::TtsLifecycleState;
     use super::{
         apply_chunk_audio, player_starved, playing_entry, AudioPrep, ChunkAudio, OverlayEntry,
         PushStop, ReadOutput, PUSH_BLOCK_SECS,
@@ -3036,7 +3076,7 @@ mod tests {
         ChunkJoiner, EngineTake, BUFFERED_CHUNK_LIMITS, CROSSFADE_SAMPLES,
         FIRST_CHUNK_TARGET_CHARS, STREAMING_CHUNK_LIMITS,
     };
-    use super::{enqueue_if_current, Enqueue};
+    use super::{enqueue_if_current, start_player_if_speaking, ActiveSink, Enqueue};
     use crate::managers::engine_slot::{Checkout, EngineSlot};
     use crate::managers::request_state::RequestState;
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -3917,6 +3957,36 @@ Finally, the third paragraph closes the test. If you can hear this sentence, pla
         output.finish_chunk();
         output.flush();
         assert_eq!(player.len(), queued);
+    }
+
+    #[test]
+    fn playback_starts_after_the_cue_only_if_the_read_still_speaks() {
+        use std::sync::atomic::AtomicU8;
+        use std::sync::Mutex;
+        let (player, _queue) = rodio::Player::new();
+        let player = Arc::new(player);
+        player.pause();
+        let current_sink = Mutex::new(Some(ActiveSink {
+            request_id: 7,
+            sink: Arc::clone(&player),
+        }));
+        let lifecycle = AtomicU8::new(TtsLifecycleState::Paused as u8);
+
+        // Paused during the cue: the pause stands.
+        assert!(!start_player_if_speaking(&current_sink, &lifecycle, 7));
+        assert!(player.is_paused());
+        // Another read owns the player now.
+        lifecycle.store(TtsLifecycleState::Speaking as u8, Ordering::SeqCst);
+        assert!(!start_player_if_speaking(&current_sink, &lifecycle, 8));
+        assert!(player.is_paused());
+        // Stopped (the sink was cleared).
+        let taken = current_sink.lock().unwrap().take();
+        assert!(!start_player_if_speaking(&current_sink, &lifecycle, 7));
+        assert!(player.is_paused());
+        *current_sink.lock().unwrap() = taken;
+        // Still speaking: playback starts.
+        assert!(start_player_if_speaking(&current_sink, &lifecycle, 7));
+        assert!(!player.is_paused());
     }
 
     #[test]

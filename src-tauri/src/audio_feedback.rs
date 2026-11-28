@@ -48,32 +48,48 @@ pub fn play_test_sound(app: &AppHandle, sound_type: SoundType) {
 
 /// Play a sound cue if audio feedback is enabled in settings.
 pub fn play_sound(app: &AppHandle, sound_type: SoundType) {
+    play_sound_while(app, sound_type, &|| true);
+}
+
+/// Like [`play_sound`], but cut short (polled every [`CUE_POLL`]) once
+/// `keep_going` turns false: a read's start cue stops with the read.
+pub fn play_sound_while(app: &AppHandle, sound_type: SoundType, keep_going: &dyn Fn() -> bool) {
     let settings = settings::get_settings(app);
     if !settings.audio_feedback {
         return;
     }
     if let Some(path) = resolve_sound_path(app, &settings, sound_type) {
-        play_sound_blocking(app, &path);
+        if let Err(e) = play_sound_at_path(app, &path, keep_going) {
+            error!("Failed to play sound '{}': {}", path.display(), e);
+        }
     }
 }
 
 fn play_sound_blocking(app: &AppHandle, path: &Path) {
-    if let Err(e) = play_sound_at_path(app, path) {
+    if let Err(e) = play_sound_at_path(app, path, &|| true) {
         error!("Failed to play sound '{}': {}", path.display(), e);
     }
 }
 
-fn play_sound_at_path(app: &AppHandle, path: &Path) -> Result<(), Box<dyn std::error::Error>> {
+/// How often a playing cue checks whether to stop.
+const CUE_POLL: std::time::Duration = std::time::Duration::from_millis(20);
+
+fn play_sound_at_path(
+    app: &AppHandle,
+    path: &Path,
+    keep_going: &dyn Fn() -> bool,
+) -> Result<(), Box<dyn std::error::Error>> {
     let settings = settings::get_settings(app);
     let volume = settings.audio_feedback_volume;
     let selected_device = settings.selected_output_device.clone();
-    play_audio_file(path, selected_device, volume)
+    play_audio_file(path, selected_device, volume, keep_going)
 }
 
 fn play_audio_file(
     path: &std::path::Path,
     selected_device: Option<String>,
     volume: f32,
+    keep_going: &dyn Fn() -> bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let stream_builder = if let Some(device_name) = selected_device {
         if device_name == "Default" {
@@ -109,7 +125,50 @@ fn play_audio_file(
     let player = Player::connect_new(stream_handle.mixer());
     player.append(source);
     player.set_volume(volume);
-    player.sleep_until_end();
+    wait_for_cue(&player, keep_going, CUE_POLL);
 
     Ok(())
+}
+
+/// Waits for `player` to finish, stopping it as soon as `keep_going` turns
+/// false.
+fn wait_for_cue(player: &Player, keep_going: &dyn Fn() -> bool, poll: std::time::Duration) {
+    while !player.empty() {
+        if !keep_going() {
+            player.stop();
+            return;
+        }
+        std::thread::sleep(poll);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::wait_for_cue;
+    use rodio::buffer::SamplesBuffer;
+    use rodio::Player;
+    use std::num::NonZero;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn a_cue_stops_as_soon_as_its_read_is_stopped() {
+        // Nothing consumes this player: the cue would never end on its own.
+        let (player, _queue) = Player::new();
+        player.append(SamplesBuffer::new(
+            NonZero::new(1u16).unwrap(),
+            NonZero::new(24_000).unwrap(),
+            vec![0.0; 24_000 * 60],
+        ));
+        let stopped = AtomicBool::new(false);
+        let started = Instant::now();
+        let keep_going = || {
+            if started.elapsed() > Duration::from_millis(50) {
+                stopped.store(true, Ordering::SeqCst);
+            }
+            !stopped.load(Ordering::SeqCst)
+        };
+        wait_for_cue(&player, &keep_going, Duration::from_millis(5));
+        assert!(started.elapsed() < Duration::from_secs(2));
+    }
 }

@@ -83,7 +83,32 @@ export type KeyAction =
    * Nothing usable was chosen: "Change" with no new key typed, or the
    * endpoint moved to another origin while keeping the stored key.
    */
-  | { kind: "missing" };
+  | { kind: "missing" }
+  /**
+   * A key was typed for another origin (or before any valid URL) and the
+   * URL has moved since: it is not sent until retyped or confirmed here.
+   */
+  | { kind: "unconfirmed" };
+
+/**
+ * The key field as the person left it. A typed key remembers the origin
+ * of the URL at the time it was typed (`null` when the URL was not
+ * valid), so it never follows the URL to another server unnoticed.
+ */
+export interface KeyDraft {
+  mode: ApiKeyMode;
+  value: string;
+  origin: string | null;
+}
+
+/** A typed key exists and the URL now points to another origin. */
+export const typedKeyOriginChanged = (
+  form: PreprocessFormState,
+  draft: KeyDraft,
+): boolean =>
+  draft.mode === "replace" &&
+  draft.value.trim() !== "" &&
+  originOf(form.baseUrl) !== draft.origin;
 
 /**
  * The single place that decides what happens to the key, used both to
@@ -92,14 +117,23 @@ export type KeyAction =
 export const keyAction = (
   form: PreprocessFormState,
   storedKeyOrigin: string | null,
-  mode: ApiKeyMode,
-  newKey: string,
+  draft: KeyDraft,
 ): KeyAction => {
+  const { mode, value: newKey } = draft;
   const hasStoredKey = storedKeyOrigin !== null;
   if (hasStoredKey && mode === "remove") return { kind: "remove" };
   if (mode === "replace") {
     const typed = newKey.trim();
-    if (typed !== "") return { kind: "set", key: typed };
+    if (typed !== "") {
+      // While the URL is not valid this is reported as keyNeedsUrl.
+      if (
+        originOf(form.baseUrl) !== null &&
+        typedKeyOriginChanged(form, draft)
+      ) {
+        return { kind: "unconfirmed" };
+      }
+      return { kind: "set", key: typed };
+    }
     return hasStoredKey ? { kind: "missing" } : { kind: "keep" };
   }
   if (keyOriginChanged(form, storedKeyOrigin)) return { kind: "missing" };
@@ -168,20 +202,37 @@ const isLoopbackHost = (hostname: string): boolean => {
 };
 
 /**
- * Whether the text carries a `user[:password]@` part. Mirrors
- * `url_has_userinfo` in src-tauri/src/settings.rs: it works on the text,
- * so it also catches strings that do not parse as a URL, such as
- * `user:pw@host/v1`. The authority runs from after `scheme://` (or the
- * start) to the first `/`, `?` or `#`.
+ * Conservative check on the raw text, for values the URL parser reads
+ * differently or rejects: after an optional `scheme:` and any leading
+ * slashes or backslashes, an `@` before the first slash, backslash, `?`
+ * or `#` counts as userinfo (`a:b@h/v1`, `https:\\a:b@h`).
+ */
+const rawUserinfo = (url: string): boolean => {
+  const colon = url.indexOf(":");
+  const rest =
+    colon > 0 && /^[A-Za-z0-9+.-]+$/.test(url.slice(0, colon))
+      ? url.slice(colon + 1)
+      : url;
+  const authority = rest.replace(/^[/\\]+/, "").split(/[/\\?#]/)[0] ?? "";
+  return authority.includes("@");
+};
+
+/**
+ * Whether the URL carries a user name or password. Mirrors
+ * `url_has_userinfo` in src-tauri/src/settings.rs: the credentials the
+ * URL parser finds (it reads `https:///a:b@host` as userinfo), or the raw
+ * check above.
  */
 export const hasCredentials = (baseUrl: string): boolean => {
   const url = baseUrl.trim();
-  const sep = url.indexOf("://");
-  const start = sep >= 0 && !/[/?#@]/.test(url.slice(0, sep)) ? sep + 3 : 0;
-  const rest = url.slice(start);
-  const end = rest.search(/[/?#]/);
-  const authority = end >= 0 ? rest.slice(0, end) : rest;
-  return authority.includes("@");
+  let parsed = false;
+  try {
+    const u = new URL(url);
+    parsed = u.username !== "" || u.password !== "";
+  } catch {
+    // Not a URL: only the raw check applies.
+  }
+  return parsed || rawUserinfo(url);
 };
 
 /**
@@ -192,13 +243,18 @@ export const hasCredentials = (baseUrl: string): boolean => {
 export const validateForm = (
   form: PreprocessFormState,
   storedKeyOrigin: string | null,
-  mode: ApiKeyMode,
-  newKey: string,
+  draft: KeyDraft,
 ): Message | null => {
-  const action = keyAction(form, storedKeyOrigin, mode, newKey);
+  const action = keyAction(form, storedKeyOrigin, draft);
   const url = parseHttpUrl(form.baseUrl);
   if (hasCredentials(form.baseUrl)) {
     return { key: `${P}.errors.urlCredentials` };
+  }
+  if (action.kind === "unconfirmed") {
+    return {
+      key: `${P}.errors.typedKeyOriginChanged`,
+      params: { origin: draft.origin ?? "" },
+    };
   }
   if (action.kind === "missing") {
     return keyOriginChanged(form, storedKeyOrigin)
@@ -242,6 +298,23 @@ export const toSettings = (
 });
 
 /**
+ * The backend's keychain messages (src-tauri/src/commands/preprocess.rs).
+ * The explanation is in the translation, so only the underlying detail is
+ * kept.
+ */
+const KEYCHAIN_ERRORS: [RegExp, string][] = [
+  [
+    /^Cannot save the API key in the system keychain \((.*)\)\. Nothing was saved/s,
+    "keychainSave",
+  ],
+  [
+    /^Cannot remove the API key from the system keychain: (.*)$/s,
+    "keychainRemove",
+  ],
+  [/^Cannot read the API key from the system keychain: (.*)$/s, "keychainRead"],
+];
+
+/**
  * The backend answers with plain English strings. The known ones become
  * translated messages; anything else is shown as it came.
  */
@@ -269,8 +342,11 @@ export const describeBackendError = (error: unknown): Message => {
   if (raw.startsWith("refusing to send api_key over plain http")) {
     return { key: `${P}.errors.insecureKey` };
   }
-  if (raw.includes("system keychain")) {
-    return { key: `${P}.errors.keychain`, params: { detail: raw } };
+  for (const [pattern, name] of KEYCHAIN_ERRORS) {
+    const match = pattern.exec(raw);
+    if (match) {
+      return { key: `${P}.errors.${name}`, params: { detail: match[1] } };
+    }
   }
   return { key: `${P}.errors.unknown`, params: { detail: raw } };
 };

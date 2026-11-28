@@ -167,6 +167,8 @@
       "apiKeyUndo": "Undo",
       "apiKeyOriginChanged": "The saved key belongs to {{origin}} and will be discarded when you save another server. Type a new key or choose to go without one.",
       "apiKeyGoWithout": "Go without a key",
+      "apiKeyTypedForOtherOrigin": "This key was typed for {{origin}}, but the base URL now points to another server.",
+      "apiKeyUseHere": "Use it with {{origin}}",
       "systemPrompt": "System prompt",
       "systemPromptHint": "Instructions the model follows to rewrite each passage.",
       "defaultPromptBadge": "Default",
@@ -185,10 +187,13 @@
         "newKeyRequired": "Type the new key, or choose to keep the current one.",
         "insecureKey": "An API key can only go over plain http to this computer. Use https for a remote server.",
         "invalidTimeout": "The timeout must be a whole number from {{min}} to {{max}} ms.",
-        "keychain": "The system keychain refused the key, so nothing was saved. ({{detail}})",
+        "keychainSave": "The system keychain refused the key, so nothing was saved. Detail: {{detail}}",
+        "keychainRemove": "Could not remove the key from the system keychain. Detail: {{detail}}",
+        "keychainRead": "Could not read the key from the system keychain. Detail: {{detail}}",
         "keyOriginChanged": "The saved key only works with {{origin}}. Type a new key for this server or choose to go without one.",
         "keyNeedsUrl": "Enter a valid base URL before the API key. The key is tied to that server.",
         "urlCredentials": "The base URL must not contain a user name or password. Put the key in the API key field.",
+        "typedKeyOriginChanged": "The key you typed was meant for {{origin}}. Type it again or confirm it for the current server before saving.",
         "unknown": "{{detail}}"
       }
     },

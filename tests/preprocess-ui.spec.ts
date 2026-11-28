@@ -259,6 +259,69 @@ test.describe("LLM preprocessing settings", () => {
     expect(await saveCalls(page)).toHaveLength(0);
   });
 
+  test("a typed key does not follow the URL to another server", async ({
+    page,
+  }) => {
+    await mockPreprocess(page, { ...savedLocal, hasKey: false });
+    await openSection(page);
+    await baseUrl(page).fill("https://a.example/v1");
+    await page
+      .getByPlaceholder("Leave empty if the server needs no key")
+      .fill("sk-a");
+    await baseUrl(page).fill("https://b.example/v1");
+    await expect(page.getByTestId("preprocess-typed-key-moved")).toContainText(
+      "https://a.example",
+    );
+    await save(page).click();
+    await expect(page.getByRole("alert")).toContainText(
+      "The key you typed was meant for https://a.example",
+    );
+    expect(await saveCalls(page)).toHaveLength(0);
+
+    await page
+      .getByRole("button", { name: "Use it with https://b.example" })
+      .click();
+    await save(page).click();
+    await expect(page.getByText("Settings saved.")).toBeVisible();
+    const calls = await saveCalls(page);
+    expect(calls.map((c) => [c.args.settings.base_url, c.args.apiKey])).toEqual(
+      [["https://b.example/v1", "sk-a"]],
+    );
+  });
+
+  test("the draft survives a trip to another section", async ({ page }) => {
+    await mockPreprocess(page, savedLocal);
+    await openSection(page);
+    await model(page).fill("llama3.2");
+    await page.getByRole("button", { name: "Change" }).click();
+    await page.getByPlaceholder("New API key").fill("sk-draft");
+    await page.getByText("About", { exact: true }).first().click();
+    await page.getByText("Preprocessing", { exact: true }).first().click();
+    await expect(model(page)).toHaveValue("llama3.2");
+    await expect(page.getByPlaceholder("New API key")).toHaveValue("sk-draft");
+    const reads = (await invokeCalls(page)).filter(
+      (c) => c.cmd === "get_llm_preprocess_settings",
+    );
+    expect(reads).toHaveLength(1);
+  });
+
+  test("an edit clears the saved message", async ({ page }) => {
+    await mockPreprocess(page, savedLocal);
+    await openSection(page);
+    await save(page).click();
+    await expect(page.getByText("Settings saved.")).toBeVisible();
+    await model(page).fill("other");
+    await expect(page.getByText("Settings saved.")).toHaveCount(0);
+  });
+
+  test("the switch has an accessible name", async ({ page }) => {
+    await mockPreprocess(page, savedLocal);
+    await openSection(page);
+    await expect(
+      page.getByRole("checkbox", { name: "Preprocess with an LLM" }),
+    ).toHaveCount(1);
+  });
+
   test("shows the default prompt and restores it as null", async ({ page }) => {
     await mockPreprocess(page, savedLocal);
     await openSection(page);

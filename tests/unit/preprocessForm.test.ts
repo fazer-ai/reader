@@ -1,10 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import {
   apiKeyPayload,
+  type ApiKeyMode,
   describeBackendError,
   editPrompt,
   formFromSettings,
   hasCredentials,
+  type KeyDraft,
   keyAction,
   keyOriginChanged,
   MAX_TIMEOUT_MS,
@@ -15,11 +17,14 @@ import {
   restoreDefaultPrompt,
   storedKeyOriginOf,
   toSettings,
+  typedKeyOriginChanged,
   validateForm,
   validateTimeout,
 } from "../../src/components/settings/preprocess/preprocessForm";
 
 const DEFAULT = "Rewrite the text so it reads well aloud.";
+const LOCAL = "http://127.0.0.1:11434";
+const REMOTE = "https://llm.example.com";
 
 const form = (
   overrides: Partial<PreprocessFormState> = {},
@@ -31,6 +36,13 @@ const form = (
   timeoutMs: "8000",
   ...overrides,
 });
+
+/** A key draft. A typed key is bound to `origin` (LOCAL by default). */
+const key = (
+  mode: ApiKeyMode,
+  value = "",
+  origin: string | null = LOCAL,
+): KeyDraft => ({ mode, value, origin });
 
 describe("formFromSettings", () => {
   test("fills missing fields with the backend defaults", () => {
@@ -50,9 +62,6 @@ describe("formFromSettings", () => {
     expect(formFromSettings({ system_prompt: null }).systemPrompt).toBeNull();
   });
 });
-
-const LOCAL = "http://127.0.0.1:11434";
-const REMOTE = "https://llm.example.com";
 
 describe("key origin", () => {
   test("matches the backend's origin: lowercase host, default port omitted", () => {
@@ -86,65 +95,130 @@ describe("key origin", () => {
 
 describe("API key action", () => {
   test("keep sends null, so the stored key stays", () => {
-    const action = keyAction(form(), LOCAL, "keep", "");
+    const action = keyAction(form(), LOCAL, key("keep"));
     expect(action).toEqual({ kind: "keep" });
     expect(apiKeyPayload(action)).toBeNull();
   });
 
   test("remove sends an empty string", () => {
-    const action = keyAction(form(), LOCAL, "remove", "ignored");
+    const action = keyAction(form(), LOCAL, key("remove", "ignored"));
     expect(action).toEqual({ kind: "remove" });
     expect(apiKeyPayload(action)).toBe("");
   });
 
   test("change with a typed value sends it trimmed", () => {
-    const action = keyAction(form(), LOCAL, "replace", "  sk-new  ");
+    const action = keyAction(form(), LOCAL, key("replace", "  sk-new  "));
     expect(action).toEqual({ kind: "set", key: "sk-new" });
     expect(apiKeyPayload(action)).toBe("sk-new");
   });
 
   test("change with nothing typed is missing, never a removal", () => {
-    expect(keyAction(form(), LOCAL, "replace", "   ")).toEqual({
+    expect(keyAction(form(), LOCAL, key("replace", "   "))).toEqual({
       kind: "missing",
     });
-    expect(validateForm(form(), LOCAL, "replace", "  ")?.key).toBe(
+    expect(validateForm(form(), LOCAL, key("replace", "  "))?.key).toBe(
       "settings.preprocess.errors.newKeyRequired",
     );
   });
 
   test("an empty field with no stored key keeps (no key)", () => {
-    const action = keyAction(form(), null, "replace", "");
+    const action = keyAction(form(), null, key("replace"));
     expect(action).toEqual({ kind: "keep" });
     expect(apiKeyPayload(action)).toBeNull();
   });
 
   test("remove without a stored key does nothing", () => {
-    expect(keyAction(form(), null, "remove", "")).toEqual({ kind: "keep" });
+    expect(keyAction(form(), null, key("remove"))).toEqual({ kind: "keep" });
   });
 
   test("moving to another origin cannot keep the stored key", () => {
     const moved = form({ baseUrl: `${REMOTE}/v1` });
-    expect(keyAction(moved, LOCAL, "keep", "")).toEqual({ kind: "missing" });
-    expect(validateForm(moved, LOCAL, "keep", "")).toEqual({
+    expect(keyAction(moved, LOCAL, key("keep"))).toEqual({ kind: "missing" });
+    expect(validateForm(moved, LOCAL, key("keep"))).toEqual({
       key: "settings.preprocess.errors.keyOriginChanged",
       params: { origin: LOCAL },
     });
-    expect(validateForm(moved, LOCAL, "replace", "")?.key).toBe(
+    expect(validateForm(moved, LOCAL, key("replace", "", REMOTE))?.key).toBe(
       "settings.preprocess.errors.keyOriginChanged",
     );
-    // A new key, or going without one on purpose, is accepted.
-    expect(validateForm(moved, LOCAL, "replace", "sk-b")).toBeNull();
-    expect(apiKeyPayload(keyAction(moved, LOCAL, "replace", "sk-b"))).toBe(
-      "sk-b",
+    // A new key typed for the new origin, or going without one on purpose,
+    // is accepted.
+    expect(validateForm(moved, LOCAL, key("replace", "sk-b", REMOTE))).toBe(
+      null,
     );
-    expect(validateForm(moved, LOCAL, "remove", "")).toBeNull();
-    expect(apiKeyPayload(keyAction(moved, LOCAL, "remove", ""))).toBe("");
+    expect(
+      apiKeyPayload(keyAction(moved, LOCAL, key("replace", "sk-b", REMOTE))),
+    ).toBe("sk-b");
+    expect(validateForm(moved, LOCAL, key("remove"))).toBeNull();
+    expect(apiKeyPayload(keyAction(moved, LOCAL, key("remove")))).toBe("");
   });
 
   test("the same origin keeps the key even when the path changes", () => {
     const sameOrigin = form({ baseUrl: `${LOCAL}/api/v1` });
-    expect(keyAction(sameOrigin, LOCAL, "keep", "")).toEqual({ kind: "keep" });
-    expect(validateForm(sameOrigin, LOCAL, "keep", "")).toBeNull();
+    expect(keyAction(sameOrigin, LOCAL, key("keep"))).toEqual({
+      kind: "keep",
+    });
+    expect(validateForm(sameOrigin, LOCAL, key("keep"))).toBeNull();
+  });
+});
+
+describe("a typed key is bound to the origin it was typed for", () => {
+  const A = "https://a.example";
+  const B = "https://b.example";
+
+  test("a key typed for A is not sent after the URL moves to B", () => {
+    const draft = key("replace", "sk-a", A);
+    const atB = form({ baseUrl: `${B}/v1` });
+    expect(typedKeyOriginChanged(atB, draft)).toBe(true);
+    expect(keyAction(atB, null, draft)).toEqual({ kind: "unconfirmed" });
+    expect(apiKeyPayload(keyAction(atB, null, draft))).toBeNull();
+    expect(validateForm(atB, null, draft)).toEqual({
+      key: "settings.preprocess.errors.typedKeyOriginChanged",
+      params: { origin: A },
+    });
+  });
+
+  test("also when a key was already stored for A", () => {
+    const draft = key("replace", "sk-a2", A);
+    const atB = form({ baseUrl: `${B}/v1` });
+    expect(validateForm(atB, A, draft)?.key).toBe(
+      "settings.preprocess.errors.typedKeyOriginChanged",
+    );
+  });
+
+  test("a key typed before any valid URL needs confirming", () => {
+    const draft = key("replace", "sk", null);
+    expect(validateForm(form({ baseUrl: `${B}/v1` }), null, draft)?.key).toBe(
+      "settings.preprocess.errors.typedKeyOriginChanged",
+    );
+  });
+
+  test("retyping or confirming binds it to the current origin", () => {
+    const atB = form({ baseUrl: `${B}/v1` });
+    expect(validateForm(atB, null, key("replace", "sk-a", B))).toBeNull();
+    expect(keyAction(atB, null, key("replace", "sk-a", B))).toEqual({
+      kind: "set",
+      key: "sk-a",
+    });
+  });
+
+  test("a path change on the same origin keeps the typed key", () => {
+    const draft = key("replace", "sk-a", A);
+    expect(typedKeyOriginChanged(form({ baseUrl: `${A}/other` }), draft)).toBe(
+      false,
+    );
+    expect(
+      validateForm(form({ baseUrl: `${A}/other` }), null, draft),
+    ).toBeNull();
+  });
+
+  test("an empty draft is never bound", () => {
+    expect(
+      typedKeyOriginChanged(
+        form({ baseUrl: `${B}/v1` }),
+        key("replace", "", A),
+      ),
+    ).toBe(false);
   });
 });
 
@@ -152,6 +226,7 @@ describe("timeout validation", () => {
   test("accepts the bounds", () => {
     expect(validateTimeout(String(MIN_TIMEOUT_MS))).toBeNull();
     expect(validateTimeout(String(MAX_TIMEOUT_MS))).toBeNull();
+    expect(validateTimeout("501")).toBeNull();
   });
 
   test.each(["499", "60001", "", "  ", "abc", "1500.5", "-1"])(
@@ -169,8 +244,7 @@ describe("timeout validation", () => {
       validateForm(
         form({ enabled: false, timeoutMs: "100" }),
         null,
-        "replace",
-        "",
+        key("replace"),
       )?.key,
     ).toBe("settings.preprocess.errors.invalidTimeout");
   });
@@ -178,7 +252,7 @@ describe("timeout validation", () => {
 
 describe("form validation", () => {
   test("a complete local config passes", () => {
-    expect(validateForm(form(), null, "replace", "")).toBeNull();
+    expect(validateForm(form(), null, key("replace"))).toBeNull();
   });
 
   test("off skips the endpoint checks", () => {
@@ -186,23 +260,22 @@ describe("form validation", () => {
       validateForm(
         form({ enabled: false, baseUrl: "", model: "" }),
         null,
-        "replace",
-        "",
+        key("replace"),
       ),
     ).toBeNull();
   });
 
   test("on requires a valid http(s) URL and a model", () => {
-    expect(validateForm(form({ baseUrl: " " }), null, "keep", "")?.key).toBe(
+    expect(validateForm(form({ baseUrl: " " }), null, key("keep"))?.key).toBe(
       "settings.preprocess.errors.baseUrlRequired",
     );
     expect(
-      validateForm(form({ baseUrl: "not a url" }), null, "keep", "")?.key,
+      validateForm(form({ baseUrl: "not a url" }), null, key("keep"))?.key,
     ).toBe("settings.preprocess.errors.invalidUrl");
     expect(
-      validateForm(form({ baseUrl: "ftp://x/v1" }), null, "keep", "")?.key,
+      validateForm(form({ baseUrl: "ftp://x/v1" }), null, key("keep"))?.key,
     ).toBe("settings.preprocess.errors.invalidUrl");
-    expect(validateForm(form({ model: "  " }), null, "keep", "")?.key).toBe(
+    expect(validateForm(form({ model: "  " }), null, key("keep"))?.key).toBe(
       "settings.preprocess.errors.modelRequired",
     );
   });
@@ -210,8 +283,11 @@ describe("form validation", () => {
   test("a new key needs a valid base URL, even while off", () => {
     for (const baseUrl of ["", "not a url"]) {
       expect(
-        validateForm(form({ enabled: false, baseUrl }), null, "replace", "sk")
-          ?.key,
+        validateForm(
+          form({ enabled: false, baseUrl }),
+          null,
+          key("replace", "sk", null),
+        )?.key,
       ).toBe("settings.preprocess.errors.keyNeedsUrl");
     }
   });
@@ -223,12 +299,19 @@ describe("form validation", () => {
       // Does not parse as a URL, still refused (as in the backend).
       "user:pw@llm.example.com/v1",
       " https://u:p@[::1]:11434 ",
+      // The parser skips the extra slash and reads alice:secret as userinfo.
+      "https:///alice:secret@llm.example.com/v1",
+      // Backslashes and an empty user name.
+      "https:\\\\a:b@llm.example.com/v1",
+      "https://:secret@llm.example.com/v1",
+      "https://@llm.example.com/v1",
     ]) {
-      expect(validateForm(form({ baseUrl }), null, "replace", "")?.key).toBe(
+      expect(hasCredentials(baseUrl)).toBe(true);
+      expect(validateForm(form({ baseUrl }), null, key("replace"))?.key).toBe(
         "settings.preprocess.errors.urlCredentials",
       );
       expect(
-        validateForm(form({ enabled: false, baseUrl }), null, "replace", "")
+        validateForm(form({ enabled: false, baseUrl }), null, key("replace"))
           ?.key,
       ).toBe("settings.preprocess.errors.urlCredentials");
     }
@@ -239,38 +322,43 @@ describe("form validation", () => {
       "https://llm.example.com/v1?q=a@b",
       "https://llm.example.com/v1/@team",
       "https://llm.example.com/v1#a@b",
+      "https://llm.example.com\\v1@x",
     ]) {
       expect(hasCredentials(baseUrl)).toBe(false);
-      expect(validateForm(form({ baseUrl }), null, "replace", "")).toBeNull();
     }
+    expect(
+      validateForm(
+        form({ baseUrl: "https://llm.example.com/v1?q=a@b" }),
+        null,
+        key("replace"),
+      ),
+    ).toBeNull();
   });
 
   test("a key over plain http is refused outside loopback", () => {
     const remote = form({ baseUrl: "http://llm.example.com/v1" });
-    expect(validateForm(remote, null, "replace", "sk")?.key).toBe(
+    const remoteOrigin = "http://llm.example.com";
+    expect(
+      validateForm(remote, null, key("replace", "sk", remoteOrigin))?.key,
+    ).toBe("settings.preprocess.errors.insecureKey");
+    // A stored key that is kept counts too.
+    expect(validateForm(remote, remoteOrigin, key("keep"))?.key).toBe(
       "settings.preprocess.errors.insecureKey",
     );
-    // A stored key that is kept counts too.
-    expect(
-      validateForm(remote, "http://llm.example.com", "keep", "")?.key,
-    ).toBe("settings.preprocess.errors.insecureKey");
     // Removing it, or having none, is fine.
-    expect(
-      validateForm(remote, "http://llm.example.com", "remove", ""),
-    ).toBeNull();
-    expect(validateForm(remote, null, "replace", "")).toBeNull();
+    expect(validateForm(remote, remoteOrigin, key("remove"))).toBeNull();
+    expect(validateForm(remote, null, key("replace"))).toBeNull();
     // Loopback and https are fine.
-    expect(validateForm(form(), LOCAL, "keep", "")).toBeNull();
+    expect(validateForm(form(), LOCAL, key("keep"))).toBeNull();
     expect(
       validateForm(
         form({ baseUrl: "http://[::1]:11434/v1" }),
         null,
-        "replace",
-        "sk",
+        key("replace", "sk", "http://[::1]:11434"),
       ),
     ).toBeNull();
     expect(
-      validateForm(form({ baseUrl: `${REMOTE}/v1` }), REMOTE, "keep", ""),
+      validateForm(form({ baseUrl: `${REMOTE}/v1` }), REMOTE, key("keep")),
     ).toBeNull();
   });
 });
@@ -350,11 +438,30 @@ describe("backend errors", () => {
     ).toEqual({ key: "settings.preprocess.errors.urlCredentials" });
   });
 
-  test("keychain failures keep the backend detail", () => {
-    const raw = "Cannot save the API key in the system keychain (locked).";
-    expect(describeBackendError(raw)).toEqual({
-      key: "settings.preprocess.errors.keychain",
-      params: { detail: raw },
+  test("keychain failures keep only the technical detail", () => {
+    expect(
+      describeBackendError(
+        "Cannot save the API key in the system keychain (system keychain error: locked). Nothing was saved: the key is never stored in the settings file.",
+      ),
+    ).toEqual({
+      key: "settings.preprocess.errors.keychainSave",
+      params: { detail: "system keychain error: locked" },
+    });
+    expect(
+      describeBackendError(
+        "Cannot remove the API key from the system keychain: system keychain error: locked",
+      ),
+    ).toEqual({
+      key: "settings.preprocess.errors.keychainRemove",
+      params: { detail: "system keychain error: locked" },
+    });
+    expect(
+      describeBackendError(
+        "Cannot read the API key from the system keychain: system keychain error: locked",
+      ),
+    ).toEqual({
+      key: "settings.preprocess.errors.keychainRead",
+      params: { detail: "system keychain error: locked" },
     });
   });
 

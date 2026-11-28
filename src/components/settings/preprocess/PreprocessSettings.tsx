@@ -1,7 +1,6 @@
-import React, { useCallback, useEffect, useId, useState } from "react";
+import React, { useEffect, useId } from "react";
 import { useTranslation } from "react-i18next";
 import { Loader2 } from "lucide-react";
-import { commands, type LlmPreprocessStatus } from "@/bindings";
 import Badge from "../../ui/Badge";
 import { Button } from "../../ui/Button";
 import { Input } from "../../ui/Input";
@@ -9,33 +8,23 @@ import { SettingsGroup } from "../../ui/SettingsGroup";
 import { Textarea } from "../../ui/Textarea";
 import { ToggleSwitch } from "../../ui/ToggleSwitch";
 import {
-  type ApiKeyMode,
-  type Message,
+  type KeyDraft,
   type PreprocessFormState,
-  apiKeyPayload,
-  describeBackendError,
   editPrompt,
-  formFromSettings,
-  keyAction,
   keyOriginChanged,
   MAX_TIMEOUT_MS,
   MIN_TIMEOUT_MS,
+  originOf,
   promptText,
   restoreDefaultPrompt,
-  storedKeyOriginOf,
-  toSettings,
-  validateForm,
-  DEFAULT_TIMEOUT_MS,
+  typedKeyOriginChanged,
 } from "./preprocessForm";
-
-// Messages are kept as translation keys and translated at render time, so
-// switching the app language neither loses them nor reloads the form.
-// An error may carry the backend's error (`detail`), shown as `{{error}}`.
-type Status =
-  | { kind: "idle" }
-  | { kind: "saving" }
-  | ({ kind: "success" } & Message)
-  | ({ kind: "error"; detail?: Message } & Message);
+import {
+  editPreprocessDraft,
+  loadPreprocessDraft,
+  savePreprocessDraft,
+  usePreprocessStore,
+} from "./preprocessStore";
 
 const P = "settings.preprocess";
 
@@ -54,152 +43,114 @@ const Field: React.FC<{
       {extra}
     </div>
     {children}
-    {hint && <p className="text-xs text-text/50">{hint}</p>}
+    {hint && (
+      <p id={`${id}-hint`} className="text-xs text-text/50">
+        {hint}
+      </p>
+    )}
   </div>
 );
 
-const emptyForm: PreprocessFormState = formFromSettings({
-  timeout_ms: DEFAULT_TIMEOUT_MS,
-});
+const editForm = (patch: Partial<PreprocessFormState>) =>
+  editPreprocessDraft((d) => ({ ...d, form: { ...d.form, ...patch } }));
+
+const editKey = (patch: Partial<KeyDraft>) =>
+  editPreprocessDraft((d) => ({ ...d, key: { ...d.key, ...patch } }));
 
 export const PreprocessSettings: React.FC = () => {
   const { t } = useTranslation();
   const idPrefix = useId();
-  // Fields stay disabled until the saved config has been read, so a late
-  // read never overwrites what the person typed.
-  const [loaded, setLoaded] = useState(false);
-  // The saved config could not be read: saving would overwrite it blindly.
-  const [loadFailed, setLoadFailed] = useState(false);
-  // Origin the stored key is bound to, `null` when there is no key.
-  const [storedKeyOrigin, setStoredKeyOrigin] = useState<string | null>(null);
-  const [defaultPrompt, setDefaultPrompt] = useState("");
-  const [defaultPromptFailed, setDefaultPromptFailed] = useState(false);
-  const [form, setForm] = useState<PreprocessFormState>(emptyForm);
-  const [keyMode, setKeyMode] = useState<ApiKeyMode>("replace");
-  const [newKey, setNewKey] = useState("");
-  const [status, setStatus] = useState<Status>({ kind: "idle" });
+  const draft = usePreprocessStore((s) => s.draft);
+  const loading = usePreprocessStore((s) => s.loading);
+  const locked = usePreprocessStore((s) => s.locked);
+  const status = usePreprocessStore((s) => s.status);
 
-  const applyStatus = useCallback((view: LlmPreprocessStatus) => {
-    setForm(formFromSettings(view.settings));
-    setStoredKeyOrigin(
-      storedKeyOriginOf(view.settings.base_url ?? "", view.has_api_key),
-    );
-    setKeyMode(view.has_api_key ? "keep" : "replace");
-    setNewKey("");
+  // Reads the saved config unless a draft is already in memory. Nothing
+  // here depends on the language.
+  useEffect(() => {
+    void loadPreprocessDraft();
   }, []);
 
-  // Read once on mount. Nothing here depends on the language.
-  useEffect(() => {
-    let cancelled = false;
-    Promise.allSettled([
-      commands.getLlmPreprocessSettings(),
-      commands.getDefaultLlmPreprocessPrompt(),
-    ]).then(([settings, prompt]) => {
-      if (cancelled) return;
-      if (prompt.status === "fulfilled") {
-        setDefaultPrompt(prompt.value);
-      } else {
-        setDefaultPromptFailed(true);
-      }
-      if (settings.status === "fulfilled") {
-        applyStatus(settings.value);
-      } else {
-        setLoadFailed(true);
-        setStatus({
-          kind: "error",
-          key: `${P}.loadFailed`,
-          detail: describeBackendError(settings.reason),
-        });
-      }
-      setLoaded(true);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [applyStatus]);
+  const saving = status.kind === "saving";
+  // Fields stay disabled until the saved config has been read, so a late
+  // read never overwrites what the person typed.
+  const disabled = !draft || saving || locked;
+  const fieldId = (name: string) => `${idPrefix}-${name}`;
+  const hintId = (name: string) => `${fieldId(name)}-hint`;
 
+  const form = draft?.form ?? {
+    enabled: false,
+    baseUrl: "",
+    model: "",
+    systemPrompt: null,
+    timeoutMs: "",
+  };
+  const key = draft?.key ?? { mode: "replace", value: "", origin: null };
+  const storedKeyOrigin = draft?.storedKeyOrigin ?? null;
+  const defaultPrompt = draft?.defaultPrompt ?? "";
   const hasStoredKey = storedKeyOrigin !== null;
   const originChanged = keyOriginChanged(form, storedKeyOrigin);
-  const saving = status.kind === "saving";
-  const disabled = !loaded || loadFailed || saving;
-  const fieldId = (name: string) => `${idPrefix}-${name}`;
+  const currentOrigin = originOf(form.baseUrl);
+  const typedKeyMoved =
+    currentOrigin !== null && typedKeyOriginChanged(form, key);
 
-  const update =
-    (key: "baseUrl" | "model" | "timeoutMs") =>
-    (event: React.ChangeEvent<HTMLInputElement>): void => {
-      const value = event.target.value;
-      setForm((prev) => ({ ...prev, [key]: value }));
-    };
-
-  const handleSave = async () => {
-    const error = validateForm(form, storedKeyOrigin, keyMode, newKey);
-    if (error) {
-      setStatus({ kind: "error", ...error });
-      return;
-    }
-    setStatus({ kind: "saving" });
-    try {
-      const result = await commands.setLlmPreprocessSettings(
-        toSettings(form),
-        apiKeyPayload(keyAction(form, storedKeyOrigin, keyMode, newKey)),
-      );
-      if (result.status !== "ok") {
-        setStatus({
-          kind: "error",
-          key: `${P}.saveFailed`,
-          detail: describeBackendError(result.error),
-        });
-        return;
-      }
-    } catch (err) {
-      setStatus({
-        kind: "error",
-        key: `${P}.saveFailed`,
-        detail: describeBackendError(err),
-      });
-      return;
-    }
-    try {
-      applyStatus(await commands.getLlmPreprocessSettings());
-      setStatus({ kind: "success", key: `${P}.saved` });
-    } catch (err) {
-      // Saved, but the screen could not confirm it: say so instead of
-      // showing a stale form as if it were current.
-      setLoadFailed(true);
-      setStatus({
-        kind: "error",
-        key: `${P}.reloadFailed`,
-        detail: describeBackendError(err),
-      });
-    }
-  };
-
-  const keyInput = (placeholder: string) => (
+  const typedKeyWarningId = fieldId("apiKeyMoved");
+  const keyInput = (placeholder: string, describedBy: string[]) => (
     <Input
       id={fieldId("apiKey")}
       type="password"
       autoComplete="off"
       spellCheck={false}
-      value={newKey}
-      onChange={(e) => {
-        setNewKey(e.target.value);
-        setKeyMode("replace");
-      }}
+      value={key.value}
+      onChange={(e) =>
+        // A typed key belongs to the origin it was typed for.
+        editKey({
+          mode: "replace",
+          value: e.target.value,
+          origin: currentOrigin,
+        })
+      }
       placeholder={placeholder}
+      aria-describedby={[
+        ...describedBy,
+        ...(typedKeyMoved ? [typedKeyWarningId] : []),
+        hintId("apiKey"),
+      ].join(" ")}
       className="flex-1"
       disabled={disabled}
     />
   );
 
+  const typedKeyWarning = typedKeyMoved && (
+    <div className="flex flex-wrap items-center gap-2">
+      <p
+        id={typedKeyWarningId}
+        className="text-sm text-yellow-500"
+        role="status"
+        data-testid="preprocess-typed-key-moved"
+      >
+        {t(`${P}.apiKeyTypedForOtherOrigin`, { origin: key.origin ?? "" })}
+      </p>
+      <Button
+        variant="secondary"
+        size="sm"
+        onClick={() => editKey({ origin: currentOrigin })}
+        disabled={disabled}
+      >
+        {t(`${P}.apiKeyUseHere`, { origin: currentOrigin ?? "" })}
+      </Button>
+    </div>
+  );
+
   const renderKeyField = () => {
-    if (hasStoredKey && keyMode === "remove") {
+    if (hasStoredKey && key.mode === "remove") {
       return (
         <div className="flex items-center gap-2 text-sm">
           <span className="text-text/70">{t(`${P}.apiKeyWillBeRemoved`)}</span>
           <Button
             variant="secondary"
             size="sm"
-            onClick={() => setKeyMode("keep")}
+            onClick={() => editKey({ mode: "keep" })}
             disabled={disabled}
           >
             {t(`${P}.apiKeyUndo`)}
@@ -210,9 +161,11 @@ export const PreprocessSettings: React.FC = () => {
     if (originChanged) {
       // The stored key stays with its origin: ask for a new one, or for an
       // explicit choice to go without.
+      const warningId = fieldId("apiKeyOrigin");
       return (
         <div className="flex flex-col gap-2">
           <p
+            id={warningId}
             className="text-sm text-yellow-500"
             role="status"
             data-testid="preprocess-key-origin-changed"
@@ -220,23 +173,23 @@ export const PreprocessSettings: React.FC = () => {
             {t(`${P}.apiKeyOriginChanged`, { origin: storedKeyOrigin })}
           </p>
           <div className="flex items-center gap-2">
-            {keyInput(t(`${P}.apiKeyNewPlaceholder`))}
+            {keyInput(t(`${P}.apiKeyNewPlaceholder`), [warningId])}
             <Button
               variant="secondary"
               size="sm"
-              onClick={() => {
-                setNewKey("");
-                setKeyMode("remove");
-              }}
+              onClick={() =>
+                editKey({ mode: "remove", value: "", origin: null })
+              }
               disabled={disabled}
             >
               {t(`${P}.apiKeyGoWithout`)}
             </Button>
           </div>
+          {typedKeyWarning}
         </div>
       );
     }
-    if (hasStoredKey && keyMode === "keep") {
+    if (hasStoredKey && key.mode === "keep") {
       return (
         <div className="flex items-center gap-2 text-sm">
           <span className="text-text/70" data-testid="preprocess-key-saved">
@@ -245,7 +198,7 @@ export const PreprocessSettings: React.FC = () => {
           <Button
             variant="secondary"
             size="sm"
-            onClick={() => setKeyMode("replace")}
+            onClick={() => editKey({ mode: "replace" })}
             disabled={disabled}
           >
             {t(`${P}.apiKeyChange`)}
@@ -253,7 +206,7 @@ export const PreprocessSettings: React.FC = () => {
           <Button
             variant="danger-ghost"
             size="sm"
-            onClick={() => setKeyMode("remove")}
+            onClick={() => editKey({ mode: "remove" })}
             disabled={disabled}
           >
             {t(`${P}.apiKeyRemove`)}
@@ -262,25 +215,26 @@ export const PreprocessSettings: React.FC = () => {
       );
     }
     return (
-      <div className="flex items-center gap-2">
-        {keyInput(
-          hasStoredKey
-            ? t(`${P}.apiKeyNewPlaceholder`)
-            : t(`${P}.apiKeyPlaceholder`),
-        )}
-        {hasStoredKey && (
-          <Button
-            variant="secondary"
-            size="sm"
-            onClick={() => {
-              setNewKey("");
-              setKeyMode("keep");
-            }}
-            disabled={disabled}
-          >
-            {t(`${P}.apiKeyKeep`)}
-          </Button>
-        )}
+      <div className="flex flex-col gap-2">
+        <div className="flex items-center gap-2">
+          {keyInput(
+            hasStoredKey
+              ? t(`${P}.apiKeyNewPlaceholder`)
+              : t(`${P}.apiKeyPlaceholder`),
+            [],
+          )}
+          {hasStoredKey && (
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => editKey({ mode: "keep", value: "", origin: null })}
+              disabled={disabled}
+            >
+              {t(`${P}.apiKeyKeep`)}
+            </Button>
+          )}
+        </div>
+        {typedKeyWarning}
       </div>
     );
   };
@@ -292,7 +246,7 @@ export const PreprocessSettings: React.FC = () => {
       <SettingsGroup title={t(`${P}.title`)} description={t(`${P}.intro`)}>
         <ToggleSwitch
           checked={form.enabled}
-          onChange={(enabled) => setForm((prev) => ({ ...prev, enabled }))}
+          onChange={(enabled) => editForm({ enabled })}
           disabled={disabled}
           label={t(`${P}.enabled`)}
           description={t(`${P}.enabledDescription`)}
@@ -301,7 +255,7 @@ export const PreprocessSettings: React.FC = () => {
         />
         <div className="flex flex-col gap-3 px-4 py-3">
           <p className="text-xs text-text/60">{t(`${P}.privacyNote`)}</p>
-          {!loaded && (
+          {loading && (
             <p
               className="flex items-center gap-2 text-sm text-text/60"
               role="status"
@@ -320,8 +274,9 @@ export const PreprocessSettings: React.FC = () => {
               type="url"
               spellCheck={false}
               value={form.baseUrl}
-              onChange={update("baseUrl")}
+              onChange={(e) => editForm({ baseUrl: e.target.value })}
               placeholder="http://127.0.0.1:11434/v1"
+              aria-describedby={hintId("baseUrl")}
               disabled={disabled}
             />
           </Field>
@@ -334,7 +289,8 @@ export const PreprocessSettings: React.FC = () => {
               id={fieldId("model")}
               spellCheck={false}
               value={form.model}
-              onChange={update("model")}
+              onChange={(e) => editForm({ model: e.target.value })}
+              aria-describedby={hintId("model")}
               disabled={disabled}
             />
           </Field>
@@ -349,7 +305,7 @@ export const PreprocessSettings: React.FC = () => {
             id={fieldId("systemPrompt")}
             label={t(`${P}.systemPrompt`)}
             hint={
-              defaultPromptFailed
+              draft?.defaultPromptFailed
                 ? t(`${P}.defaultPromptFailed`)
                 : t(`${P}.systemPromptHint`)
             }
@@ -362,7 +318,12 @@ export const PreprocessSettings: React.FC = () => {
                 <Button
                   variant="ghost"
                   size="sm"
-                  onClick={() => setForm((prev) => restoreDefaultPrompt(prev))}
+                  onClick={() =>
+                    editPreprocessDraft((d) => ({
+                      ...d,
+                      form: restoreDefaultPrompt(d.form),
+                    }))
+                  }
                   disabled={disabled}
                   className="ml-auto"
                 >
@@ -376,8 +337,12 @@ export const PreprocessSettings: React.FC = () => {
               value={promptText(form, defaultPrompt)}
               onChange={(e) => {
                 const text = e.target.value;
-                setForm((prev) => editPrompt(prev, text, defaultPrompt));
+                editPreprocessDraft((d) => ({
+                  ...d,
+                  form: editPrompt(d.form, text, d.defaultPrompt),
+                }));
               }}
+              aria-describedby={hintId("systemPrompt")}
               className="min-h-[200px] font-mono"
               disabled={disabled}
             />
@@ -395,9 +360,10 @@ export const PreprocessSettings: React.FC = () => {
               type="number"
               min={MIN_TIMEOUT_MS}
               max={MAX_TIMEOUT_MS}
-              step={100}
+              step={1}
               value={form.timeoutMs}
-              onChange={update("timeoutMs")}
+              onChange={(e) => editForm({ timeoutMs: e.target.value })}
+              aria-describedby={hintId("timeout")}
               className="w-32"
               disabled={disabled}
             />
@@ -420,7 +386,11 @@ export const PreprocessSettings: React.FC = () => {
           )}
 
           <div className="flex items-center gap-2 pt-1">
-            <Button variant="primary" onClick={handleSave} disabled={disabled}>
+            <Button
+              variant="primary"
+              onClick={() => void savePreprocessDraft()}
+              disabled={disabled}
+            >
               {saving ? (
                 <Loader2 className="w-4 h-4 animate-spin" />
               ) : (

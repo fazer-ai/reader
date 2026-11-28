@@ -2143,9 +2143,6 @@ struct AudioPrep {
     history: ChunkJoiner,
     /// Joined for the history and not handed over yet.
     history_ready: Vec<f32>,
-    /// Samples the current chunk put into the joiner, at the read's rate
-    /// (after resampling, held ones included).
-    chunk_frames: u64,
     rate: Option<u32>,
     /// Converts the current chunk when its rate differs from the read's.
     resampler: Option<(u32, SincResampler)>,
@@ -2162,7 +2159,6 @@ impl AudioPrep {
             joiner: ChunkJoiner::default(),
             history: ChunkJoiner::default(),
             history_ready: Vec::new(),
-            chunk_frames: 0,
             rate: None,
             resampler: None,
             received_secs: 0.0,
@@ -2193,7 +2189,6 @@ impl AudioPrep {
 
     fn begin_chunk(&mut self) {
         self.resampler = None;
-        self.chunk_frames = 0;
         self.joiner.begin_chunk();
         self.history.begin_chunk();
     }
@@ -2241,7 +2236,6 @@ impl AudioPrep {
             }
             self.received_secs += piece_secs;
             if rate == read_rate {
-                self.chunk_frames += piece.len() as u64;
                 let ready = self.joiner.push(piece);
                 self.history_ready.extend(self.history.push(piece));
                 self.publish_held();
@@ -2261,10 +2255,8 @@ impl AudioPrep {
             let joiner = &mut self.joiner;
             let history = &mut self.history;
             let history_ready = &mut self.history_ready;
-            let chunk_frames = &mut self.chunk_frames;
             let mut ready = Vec::new();
             resampler.push(piece, &mut |frame| {
-                *chunk_frames += frame.len() as u64;
                 ready.extend(joiner.push(frame));
                 history_ready.extend(history.push(frame));
             });
@@ -2283,10 +2275,8 @@ impl AudioPrep {
             let joiner = &mut self.joiner;
             let history = &mut self.history;
             let history_ready = &mut self.history_ready;
-            let chunk_frames = &mut self.chunk_frames;
             let mut ready = Vec::new();
             resampler.finish(&mut |frame| {
-                *chunk_frames += frame.len() as u64;
                 ready.extend(joiner.push(frame));
                 history_ready.extend(history.push(frame));
             });
@@ -2450,9 +2440,6 @@ fn enqueue_if_current<E>(
 struct ReadOutput {
     prep: AudioPrep,
     sender: AudioSender,
-    /// Where the current chunk starts in the stream sent to the player,
-    /// once it contributed a sample to play (see [`ReadOutput::chunk_start`]).
-    chunk_start: Option<u64>,
 }
 
 /// The player end of [`ReadOutput`].
@@ -2493,7 +2480,6 @@ impl ReadOutput {
         };
         Self {
             prep,
-            chunk_start: None,
             sender: AudioSender {
                 sink,
                 gauge,
@@ -2537,22 +2523,16 @@ impl ReadOutput {
 
     fn begin_chunk(&mut self) {
         self.prep.begin_chunk();
-        self.chunk_start = None;
     }
 
-    /// Where the current chunk's audio starts in the stream sent to the
-    /// player, `None` while it has contributed nothing to play (no audio
-    /// yet, or audio that resampled to no sample at all). Only a chunk with
-    /// a start is something the player can reach and play past.
+    /// Where the first sample holding the current chunk's audio sits in the
+    /// stream sent to the player (after any prefix that is only the
+    /// previous chunk's held tail), `None` while the chunk has contributed
+    /// nothing to play (no audio yet, audio that resampled to no sample, or
+    /// a start still gathering for the crossfade). The player has played
+    /// some of the chunk once it consumed past this.
     fn chunk_start(&self) -> Option<u64> {
-        self.chunk_start
-    }
-
-    /// Commits the chunk's start once it has put samples into the joiner.
-    fn note_chunk_start(&mut self, appended_before: u64) {
-        if self.chunk_start.is_none() && self.prep.chunk_frames > 0 {
-            self.chunk_start = Some(appended_before);
-        }
+        self.prep.joiner.chunk_start()
     }
 
     fn push(
@@ -2563,12 +2543,10 @@ impl ReadOutput {
     ) -> Result<(), PushStop> {
         let read_rate = *self.prep.rate.get_or_insert(rate);
         self.sender.gauge.rate.store(read_rate, Ordering::Relaxed);
-        let before = self.appended();
         let sender = &mut self.sender;
         let pushed = self.prep.push(samples, rate, room, &mut |ready| {
             sender.send(ready, read_rate)
         });
-        self.note_chunk_start(before);
         self.record_history();
         pushed
     }
@@ -2577,11 +2555,9 @@ impl ReadOutput {
         let Some(rate) = self.prep.rate() else {
             return;
         };
-        let before = self.appended();
         let sender = &mut self.sender;
         self.prep
             .finish_chunk(&mut |ready| sender.send(ready, rate));
-        self.note_chunk_start(before);
         self.record_history();
     }
 
@@ -2792,12 +2768,27 @@ struct ChunkJoiner {
     /// Start of the current chunk, gathered until it is long enough to
     /// crossfade.
     head: Vec<f32>,
+    /// Samples handed out so far: positions in the joined stream.
+    emitted: u64,
+    /// Where the current chunk's first sample sits in the joined stream,
+    /// once that is settled (see [`ChunkJoiner::chunk_start`]).
+    chunk_start: Option<u64>,
 }
 
 impl ChunkJoiner {
     /// A new chunk starts: what is held back ends the previous one.
     fn begin_chunk(&mut self) {
         self.at_boundary = !self.tail.is_empty();
+        self.chunk_start = None;
+    }
+
+    /// Position, in the stream this joiner hands out, of the first sample
+    /// that holds any of the current chunk's audio (a blended one counts).
+    /// Samples before it are only the previous chunk's. `None` until the
+    /// chunk has audio placed in the stream (a start shorter than the
+    /// crossfade is placed when the chunk ends).
+    fn chunk_start(&self) -> Option<u64> {
+        self.chunk_start
     }
 
     /// Takes a piece of the current chunk; returns the audio ready to play.
@@ -2809,7 +2800,11 @@ impl ChunkJoiner {
             }
             return self.cross_boundary();
         }
-        self.hold_back_tail(samples.to_vec())
+        if self.chunk_start.is_none() && !samples.is_empty() {
+            self.chunk_start = Some(self.emitted + self.tail.len() as u64);
+        }
+        let out = self.hold_back_tail(samples.to_vec());
+        self.emit(out)
     }
 
     /// The current chunk ended: a start shorter than the crossfade is
@@ -2823,18 +2818,33 @@ impl ChunkJoiner {
 
     /// End of the read: whatever is held back.
     fn flush(&mut self) -> Vec<f32> {
+        if self.at_boundary && !self.head.is_empty() && self.chunk_start.is_none() {
+            self.chunk_start = Some(self.emitted + self.tail.len() as u64);
+        }
         self.at_boundary = false;
         let mut out = std::mem::take(&mut self.tail);
         out.append(&mut self.head);
+        self.emit(out)
+    }
+
+    fn emit(&mut self, out: Vec<f32>) -> Vec<f32> {
+        self.emitted += out.len() as u64;
         out
     }
 
     fn cross_boundary(&mut self) -> Vec<f32> {
         let mut head = std::mem::take(&mut self.head);
         let prev_tail = std::mem::take(&mut self.tail);
+        // A head shorter than the tail blends into its end: the tail's
+        // start comes out unblended, ahead of the chunk's first sample.
+        let prefix = prev_tail.len().saturating_sub(head.len()) as u64;
+        if self.chunk_start.is_none() {
+            self.chunk_start = Some(self.emitted + prefix);
+        }
         apply_crossfade(&prev_tail, &mut head);
         self.at_boundary = false;
-        self.hold_back_tail(head)
+        let out = self.hold_back_tail(head);
+        self.emit(out)
     }
 
     fn hold_back_tail(&mut self, samples: Vec<f32>) -> Vec<f32> {
@@ -3962,7 +3972,8 @@ mod tests {
         FIRST_CHUNK_TARGET_CHARS, STREAMING_CHUNK_LIMITS,
     };
     use super::{end_start_cue, enqueue_if_current, toggle_pause_locked, ActiveSink, Enqueue};
-    use super::{HistorySpool, HistoryStore, HistoryWriter};
+    use super::{HistorySpool, HistoryStore, HistoryWriter, SegmentQueue};
+    use crate::managers::continuation::PlaybackQueue;
     use crate::managers::engine_slot::{Checkout, EngineSlot};
     use crate::managers::request_state::RequestState;
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -5110,6 +5121,81 @@ Finally, the third paragraph closes the test. If you can hear this sentence, pla
         assert!(store.saved.lock().unwrap().is_empty());
         assert_eq!(store.files(), 0);
         let _ = std::fs::remove_dir_all(&store.dir);
+    }
+
+    #[test]
+    fn the_joiner_places_a_chunk_after_the_prefix_that_is_only_the_previous_one() {
+        let mut joiner = ChunkJoiner::default();
+        joiner.begin_chunk();
+        let first = joiner.push(&[1.0; 1000]);
+        assert_eq!(joiner.chunk_start(), Some(0));
+        // 760 out, 240 held back for the crossfade.
+        assert_eq!(first.len(), 760);
+        // A next chunk shorter than the held tail: it blends into the end
+        // of the tail, whose first 140 samples come out unblended.
+        joiner.begin_chunk();
+        assert!(joiner.push(&[-1.0; 100]).is_empty());
+        assert_eq!(joiner.chunk_start(), None, "not placed while gathering");
+        let joined = joiner.finish_chunk();
+        assert_eq!(joiner.chunk_start(), Some(760 + 140));
+        let mut stream = first;
+        stream.extend(joined);
+        stream.extend(joiner.flush());
+        assert!(
+            stream[..900].iter().all(|s| *s == 1.0),
+            "only the first chunk"
+        );
+        assert!(stream[900] < 1.0, "the next chunk starts here");
+        // A long next chunk crosses right at the tail.
+        let mut joiner = ChunkJoiner::default();
+        joiner.begin_chunk();
+        let first = joiner.push(&[1.0; 1000]);
+        joiner.begin_chunk();
+        let _ = joiner.push(&[-1.0; 500]);
+        assert_eq!(joiner.chunk_start(), Some(first.len() as u64));
+    }
+
+    #[test]
+    fn playing_only_the_previous_chunks_prefix_starts_nothing_of_the_next() {
+        let (player, mut queue) = rodio::Player::new();
+        let mut output = ReadOutput::new(Arc::new(player), None, None);
+        output.begin_chunk();
+        output.push(&[0.5; 2400], 24_000, &mut || true).unwrap();
+        output.finish_chunk();
+        let first_start = output.chunk_start().unwrap();
+        // The last chunk is shorter than the crossfade.
+        output.begin_chunk();
+        output.push(&[-0.5; 100], 24_000, &mut || true).unwrap();
+        output.finish_chunk();
+        let start = output.chunk_start().expect("placed at its end");
+        assert_eq!(start, 2160 + 140);
+        output.flush();
+        let played = output.played();
+        let entries = entries(&[
+            ChunkAudio::Started(0, first_start),
+            ChunkAudio::Finished(0, start),
+            ChunkAudio::Started(1, start),
+        ]);
+        // The player consumed everything before the last chunk's first
+        // sample: the prefix is only the previous chunk.
+        for _ in 0..start {
+            queue.next();
+        }
+        assert_eq!(played.load(Ordering::SeqCst), start);
+        let sink = rodio::Player::new().0;
+        let end = SegmentQueue {
+            sink: &sink,
+            played: &played,
+            last_chunk_start: Some(start),
+        };
+        assert!(!end.last_started(), "no selection lookup yet");
+        assert_eq!(playing_entry(&entries, start), Some(0), "overlay unchanged");
+        queue.next();
+        assert!(end.last_started());
+        assert_eq!(
+            playing_entry(&entries, played.load(Ordering::SeqCst)),
+            Some(1)
+        );
     }
 
     #[test]

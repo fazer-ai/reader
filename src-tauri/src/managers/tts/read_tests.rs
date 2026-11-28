@@ -1093,6 +1093,12 @@ fn every_read_ends_and_keeps_each_texts_audio_whatever_its_chunks() {
         (vec![vec![(2400, 24_000), (1, 96_000)]], false),
         (vec![vec![(2400, 24_000), (1, 96_000)]], true),
         (vec![vec![(0, 24_000)], vec![(2400, 24_000)]], true),
+        // A last chunk shorter than the crossfade, whose start blends into
+        // the end of the previous chunk's tail.
+        (
+            vec![vec![(2400, 24_000), (100, 24_000)], vec![(2400, 24_000)]],
+            true,
+        ),
     ];
     // A fixed pseudo-random sweep over sequences of chunks.
     let mut seed: u64 = 0x5eed;

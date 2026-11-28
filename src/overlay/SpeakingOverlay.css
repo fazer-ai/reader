@@ -141,7 +141,18 @@
   min-width: 0;
   padding: 12px 14px;
   display: flex;
-  align-items: center;
+  flex-direction: column;
+  justify-content: center;
+  gap: 4px;
+}
+
+/* Shown once the read will go on with the text selected meanwhile. */
+.continuing-label {
+  color: rgba(155, 232, 112, 0.85);
+  font-size: 11px;
+  font-family:
+    -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  line-height: 1.3;
 }
 
 .speaking-text {

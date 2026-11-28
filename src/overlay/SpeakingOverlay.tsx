@@ -24,6 +24,8 @@ const SpeakingOverlay: React.FC = () => {
   const [isTogglingPause, setIsTogglingPause] = useState(false);
   const [showCloseButton, setShowCloseButton] = useState<boolean>(true);
   const [spokenText, setSpokenText] = useState<string>("");
+  // The read will go on with the text selected meanwhile.
+  const [continuing, setContinuing] = useState(false);
   // Suppresses size transitions when the overlay reappears after being
   // hidden, so it snaps to the correct size instantly instead of animating
   // from the previous state's dimensions.
@@ -81,6 +83,7 @@ const SpeakingOverlay: React.FC = () => {
           setSpokenText("");
           setSpeakingPaused(false);
           setIsTogglingPause(false);
+          setContinuing(false);
         }
 
         setState(payload.state);
@@ -101,12 +104,20 @@ const SpeakingOverlay: React.FC = () => {
 
       const unlistenHide = await listen("hide-overlay", () => {
         setIsVisible(false);
+        setContinuing(false);
         wasVisibleRef.current = false;
       });
 
       const unlistenText = await listen<string>("overlay-text", (event) => {
         setSpokenText(event.payload);
       });
+
+      const unlistenContinuation = await listen<boolean>(
+        "tts-continuation",
+        (event) => {
+          setContinuing(event.payload);
+        },
+      );
 
       const unlistenPauseState = await listen<boolean>(
         "tts-pause-state",
@@ -119,6 +130,7 @@ const SpeakingOverlay: React.FC = () => {
         unlistenShow();
         unlistenHide();
         unlistenText();
+        unlistenContinuation();
         unlistenPauseState();
       };
     };
@@ -183,6 +195,11 @@ const SpeakingOverlay: React.FC = () => {
         <div className="speaking-content">
           <div className="speaking-text-section">
             <span className="speaking-text">{spokenText}</span>
+            {continuing && (
+              <span className="continuing-label">
+                {t("overlay.continuing")}
+              </span>
+            )}
           </div>
           <div className="speaking-controls">
             <div className="waveform-bars">

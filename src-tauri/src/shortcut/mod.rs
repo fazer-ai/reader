@@ -677,3 +677,13 @@ pub fn change_tts_shorten_first_chunk_setting(app: AppHandle, enabled: bool) -> 
     settings::update_settings(&app, |s| s.tts_shorten_first_chunk = enabled);
     Ok(())
 }
+
+#[tauri::command]
+#[specta::specta]
+pub fn change_tts_continue_with_selection_setting(
+    app: AppHandle,
+    enabled: bool,
+) -> Result<(), String> {
+    settings::update_settings(&app, |s| s.tts_continue_with_selection = enabled);
+    Ok(())
+}

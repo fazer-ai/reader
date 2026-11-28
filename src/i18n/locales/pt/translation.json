@@ -355,6 +355,11 @@
         "title": "Resposta inicial rápida",
         "description": "Sintetiza um primeiro trecho mais curto para a fala começar antes, depois usa trechos maiores."
       },
+      "continueWithSelection": {
+        "title": "Continuar com a nova seleção",
+        "description": "Quando a leitura chegar ao último trecho, selecione outro texto e ele será lido em seguida, sem pausa. A seleção é lida sem usar a área de transferência.",
+        "unavailable": "Ainda não disponível no Windows, porque lá o app não consegue ler a seleção sem usar a área de transferência."
+      },
       "startHidden": {
         "label": "Iniciar oculto",
         "description": "Iniciar na bandeja do sistema sem abrir a janela."
@@ -541,6 +546,7 @@
     "speaking": "Falando...",
     "processing": "Processando...",
     "reading": "Lendo:",
-    "close": "Fechar"
+    "close": "Fechar",
+    "continuing": "A seguir: texto selecionado"
   }
 }

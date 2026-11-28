@@ -37,6 +37,7 @@ export const defaultSettings = {
   sound_theme: "marimba",
   start_hidden: false,
   tts_shorten_first_chunk: true,
+  tts_continue_with_selection: true,
   tts_speed: 1.0,
   update_checks_enabled: true,
 };

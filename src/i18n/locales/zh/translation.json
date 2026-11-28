@@ -355,6 +355,11 @@
         "title": "Fast First Response",
         "description": "Synthesize a shorter first chunk for faster time-to-speech, then use longer chunks."
       },
+      "continueWithSelection": {
+        "title": "Continue with a new selection",
+        "description": "When a read reaches its last part, select other text and it is read next, with no pause. The selection is read without using the clipboard.",
+        "unavailable": "Not available on Windows yet: the app cannot read the selection there without the clipboard."
+      },
       "startHidden": {
         "label": "隐藏启动",
         "description": "启动到系统托盘而不打开窗口。"
@@ -541,6 +546,7 @@
     "speaking": "Speaking...",
     "processing": "处理中...",
     "reading": "Reading:",
-    "close": "Close"
+    "close": "Close",
+    "continuing": "Up next: selected text"
   }
 }

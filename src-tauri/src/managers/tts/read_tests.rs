@@ -1128,3 +1128,32 @@ fn every_read_ends_and_keeps_each_texts_audio_whatever_its_chunks() {
         .collect();
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+#[test]
+fn up_next_goes_away_only_when_its_own_continuation_starts() {
+    let host = FakeHost::new(None);
+    let up_next = UpNext::default();
+    // B is found, then starts.
+    up_next.announce(1, &host);
+    up_next.started(1, &host);
+    // C is found while the overlay has not caught up with B yet; its late
+    // update about B leaves C's label alone.
+    up_next.announce(2, &host);
+    up_next.started(1, &host);
+    up_next.started(0, &host);
+    assert_eq!(
+        host.events(),
+        [
+            "continuation: true",
+            "continuation: false",
+            "continuation: true"
+        ]
+    );
+    // C starts.
+    up_next.started(2, &host);
+    assert_eq!(
+        host.events().last().map(String::as_str),
+        Some("continuation: false")
+    );
+    assert_eq!(host.events().len(), 4);
+}

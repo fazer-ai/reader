@@ -1278,6 +1278,8 @@ fn play_read(ctx: ReadContext, first: Segment, host: Arc<dyn ReadHost>) {
     let mut started_playback = false;
     let mut total_audio_seconds = 0.0_f32;
     let overlay_texts: OverlayTexts = Arc::new(Mutex::new(overlay_chunks(&chunks, 0)));
+    // Which continuation the "Up next" label is for.
+    let up_next = Arc::new(UpNext::default());
     // Index of the current segment's first chunk among all the read's.
     let mut chunk_base = 0usize;
     let mut segment_number = 0usize;
@@ -1374,6 +1376,7 @@ fn play_read(ctx: ReadContext, first: Segment, host: Arc<dyn ReadHost>) {
             // with playback) and logs when that happens.
             if let Some(rx) = chunk_audio_rx.take() {
                 let overlay_texts = Arc::clone(&overlay_texts);
+                let overlay_up_next = Arc::clone(&up_next);
                 let overlay_lifecycle = Arc::clone(&lifecycle_state);
                 let overlay_generation = Arc::clone(&generation);
                 let overlay_host = Arc::clone(&host_arc);
@@ -1385,6 +1388,7 @@ fn play_read(ctx: ReadContext, first: Segment, host: Arc<dyn ReadHost>) {
                             played: overlay_played,
                         },
                         &overlay_texts,
+                        &overlay_up_next,
                         &overlay_lifecycle,
                         &overlay_generation,
                         request_id,
@@ -1844,7 +1848,8 @@ fn play_read(ctx: ReadContext, first: Segment, host: Arc<dyn ReadHost>) {
             request_id,
             next.text.len()
         );
-        host.emit_continuation(true);
+        let next_segment = segment_number + 1;
+        up_next.announce(next_segment, host);
         // The finished text goes to history as its own entry, off this thread:
         // writing it must not delay the next text's first chunk.
         let finished_text = std::mem::replace(&mut text, next.text);
@@ -1860,7 +1865,7 @@ fn play_read(ctx: ReadContext, first: Segment, host: Arc<dyn ReadHost>) {
         );
         if next_chunks.is_empty() {
             // Not expected: the text was checked non-empty.
-            host.emit_continuation(false);
+            up_next.started(next_segment, host);
             output.flush();
             break;
         }
@@ -2003,6 +2008,34 @@ fn player_starved(entries: &[OverlayEntry], played: u64) -> bool {
         .is_some_and(|end| played >= end)
 }
 
+/// The continuation the overlay's "Up next" label stands for. Found ones
+/// are announced by the read, and the label goes away only when that
+/// continuation (or a later one) starts playing: a late overlay update
+/// about an earlier text never clears the label of the next.
+#[derive(Default)]
+struct UpNext {
+    pending: Mutex<Option<usize>>,
+}
+
+impl UpNext {
+    /// Continuation `segment` was found: show "Up next".
+    fn announce(&self, segment: usize, host: &dyn ReadHost) {
+        let mut pending = self.pending.lock().unwrap_or_else(|p| p.into_inner());
+        *pending = Some(segment);
+        host.emit_continuation(true);
+    }
+
+    /// Text `segment` started playing (or was given up): the label goes
+    /// away if it stood for it or for an earlier one.
+    fn started(&self, segment: usize, host: &dyn ReadHost) {
+        let mut pending = self.pending.lock().unwrap_or_else(|p| p.into_inner());
+        if pending.is_some_and(|p| p <= segment) {
+            *pending = None;
+            host.emit_continuation(false);
+        }
+    }
+}
+
 /// Runs on a dedicated thread, spawned when playback starts. Follows the
 /// samples the player actually consumed (`played`) against where each
 /// chunk's audio starts ([`ChunkAudio`]), and emits `overlay-text` when a
@@ -2011,6 +2044,7 @@ fn player_starved(entries: &[OverlayEntry], played: u64) -> bool {
 fn overlay_text_updater(
     feed: OverlayFeed,
     texts: &Mutex<Vec<OverlayChunk>>,
+    up_next: &UpNext,
     lifecycle_state: &AtomicU8,
     generation: &AtomicU64,
     request_id: u64,
@@ -2025,9 +2059,6 @@ fn overlay_text_updater(
     let mut shown: usize = 0;
     let mut starved_since: Option<Instant> = None;
     let mut disconnected = false;
-    // The text being read: a continuation's starts with its first chunk's
-    // audio, and the "Up next" label goes away then.
-    let mut shown_segment = 0usize;
 
     loop {
         if generation.load(Ordering::SeqCst) != request_id {
@@ -2059,10 +2090,9 @@ fn overlay_text_updater(
                 let Some(chunk) = chunk else {
                     continue;
                 };
-                if chunk.segment != shown_segment {
-                    shown_segment = chunk.segment;
-                    host.emit_continuation(false);
-                }
+                // A continuation's text starts with its first chunk's
+                // audio, and its "Up next" label goes away then.
+                up_next.started(chunk.segment, host);
                 host.emit_overlay_text(&chunk.text);
                 let gap_ms = starved_since
                     .take()

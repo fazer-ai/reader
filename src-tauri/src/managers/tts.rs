@@ -978,13 +978,22 @@ impl TTSManager {
                         next.text.len()
                     );
                     let _ = app_handle.emit("tts-continuation", true);
-                    // The finished text goes to history as its own entry.
-                    save_history(
-                        &app_handle,
-                        std::mem::take(&mut collected_samples),
-                        std::mem::replace(&mut text, next.text),
-                        collected_sample_rate,
-                    );
+                    // The finished text goes to history as its own entry,
+                    // off this thread: writing it must not delay the next
+                    // text's first chunk.
+                    {
+                        let samples = std::mem::take(&mut collected_samples);
+                        let finished_text = std::mem::replace(&mut text, next.text);
+                        let history_app = app_handle.clone();
+                        thread::spawn(move || {
+                            save_history(
+                                &history_app,
+                                samples,
+                                finished_text,
+                                collected_sample_rate,
+                            )
+                        });
+                    }
                     normalized_text = next.normalized;
                     let (next_chunks, next_source) = prepare_continuation(
                         &app_handle,

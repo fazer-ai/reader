@@ -89,6 +89,15 @@ pub fn cache_key(text: &str, parts: &KeyParts) -> String {
     hex(&hasher.finalize())
 }
 
+/// Why a clear did not finish.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ClearError {
+    /// The directory could not be listed.
+    Unreadable(String),
+    /// This many files (entries or temp files) could not be deleted.
+    Left(u64),
+}
+
 /// Size of the cache on disk.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct CacheUsage {
@@ -348,25 +357,43 @@ impl PreprocessCache {
 
     /// Deletes every entry (and temp file). Returns the size left, which is
     /// zero unless a file could not be removed.
-    pub fn clear(&self) -> CacheUsage {
+    /// Deletes every entry and temp file. Fails when the directory cannot
+    /// be listed or a file cannot be deleted (one already gone counts as
+    /// deleted).
+    pub fn clear(&self) -> Result<(), ClearError> {
         let mut approx = self.approx_bytes.lock().unwrap_or_else(|p| p.into_inner());
         // Under the write lock: a completion that began before this point
         // can no longer write.
         self.generation.fetch_add(1, Ordering::SeqCst);
-        if let Ok(dir) = fs::read_dir(&self.dir) {
-            for entry in dir.filter_map(Result::ok) {
-                let path = entry.path();
-                let ours = path
-                    .extension()
-                    .is_some_and(|ext| ext == ENTRY_EXT || ext == TMP_EXT);
-                if ours {
-                    self.remove_file(&path);
+        *approx = None;
+        let dir = match fs::read_dir(&self.dir) {
+            Ok(dir) => dir,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(ClearError::Unreadable(e.to_string())),
+        };
+        let mut left = 0u64;
+        for entry in dir {
+            let entry = entry.map_err(|e| ClearError::Unreadable(e.to_string()))?;
+            let path = entry.path();
+            let ours = path
+                .extension()
+                .is_some_and(|ext| ext == ENTRY_EXT || ext == TMP_EXT);
+            if !ours {
+                continue;
+            }
+            match fs::remove_file(&path) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => {
+                    log::warn!("Could not remove a preprocessing cache file: {e}");
+                    left += 1;
                 }
             }
         }
-        let left = self.measure();
-        *approx = Some(left.bytes);
-        left
+        if left > 0 {
+            return Err(ClearError::Left(left));
+        }
+        Ok(())
     }
 }
 
@@ -549,7 +576,7 @@ mod tests {
         let cache = PreprocessCache::new(dir.clone());
         let key = cache_key("texto", &parts("p", "m", ORIGIN));
         let started = cache.generation();
-        cache.clear();
+        cache.clear().unwrap();
         cache.put_since(&key, "reescrito", started);
         assert_eq!(cache.get(&key), None);
         cache.put_since(&key, "reescrito", cache.generation());
@@ -564,11 +591,36 @@ mod tests {
         let dir = temp_dir("partial");
         let cache = PreprocessCache::new(dir.clone());
         cache.put(&cache_key("a", &parts("p", "m", ORIGIN)), "a");
+        // A temp file holding a rewrite counts too.
+        fs::write(dir.join(format!("{}.1.1.{TMP_EXT}", "a".repeat(64))), "x").unwrap();
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o500)).unwrap();
-        let left = cache.clear();
+        let result = cache.clear();
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
-        assert_eq!(left.entries, 1);
+        assert_eq!(result, Err(ClearError::Left(2)));
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn clear_fails_when_the_directory_cannot_be_listed() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = temp_dir("unlistable");
+        let cache = PreprocessCache::new(dir.clone());
+        cache.put(&cache_key("a", &parts("p", "m", ORIGIN)), "a");
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o000)).unwrap();
+        let result = cache.clear();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(
+            matches!(result, Err(ClearError::Unreadable(_))),
+            "{result:?}"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn clearing_a_cache_never_written_succeeds() {
+        let dir = temp_dir("never");
+        assert_eq!(PreprocessCache::new(dir).clear(), Ok(()));
     }
 
     #[test]
@@ -638,7 +690,7 @@ mod tests {
             );
         }
         assert_eq!(cache.usage().entries, 3);
-        assert_eq!(cache.clear(), CacheUsage::default());
+        assert_eq!(cache.clear(), Ok(()));
         assert_eq!(cache.usage(), CacheUsage::default());
         let _ = fs::remove_dir_all(&dir);
     }

@@ -590,7 +590,7 @@ mod tests {
             thread::spawn(move || {
                 // The request reached the server: the completion began.
                 rx.recv_timeout(Duration::from_secs(2)).unwrap();
-                cache.clear();
+                cache.clear().unwrap();
             })
         };
         let prepared = prepare(&pre, "Custa R$ 10,00.");

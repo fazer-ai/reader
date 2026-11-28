@@ -278,15 +278,17 @@ pub async fn set_preprocess_cache_enabled(
 /// matches it to show a translated message with the count.
 pub const CLEAR_INCOMPLETE: &str = "preprocessing cache entries could not be deleted:";
 
-fn clear_outcome(left: cache::CacheUsage) -> Result<(), String> {
-    if left.entries == 0 {
-        return Ok(());
+fn clear_outcome(result: Result<(), cache::ClearError>) -> Result<(), String> {
+    match result {
+        Ok(()) => Ok(()),
+        Err(cache::ClearError::Left(left)) => {
+            warn!("{left} preprocessing cache files could not be deleted");
+            Err(format!("{CLEAR_INCOMPLETE} {left}"))
+        }
+        Err(cache::ClearError::Unreadable(detail)) => Err(format!(
+            "the preprocessing cache folder could not be read: {detail}"
+        )),
     }
-    warn!(
-        "{} preprocessing cache entries could not be deleted",
-        left.entries
-    );
-    Err(format!("{CLEAR_INCOMPLETE} {}", left.entries))
 }
 
 /// Deletes every stored rewrite. An error when some could not be deleted.
@@ -326,13 +328,11 @@ mod tests {
 
     #[test]
     fn a_clear_that_leaves_entries_is_an_error_with_the_count() {
-        assert_eq!(clear_outcome(cache::CacheUsage::default()), Ok(()));
-        let err = clear_outcome(cache::CacheUsage {
-            bytes: 10,
-            entries: 2,
-        })
-        .unwrap_err();
+        assert_eq!(clear_outcome(Ok(())), Ok(()));
+        let err = clear_outcome(Err(cache::ClearError::Left(2))).unwrap_err();
         assert_eq!(err, format!("{CLEAR_INCOMPLETE} 2"));
+        let err = clear_outcome(Err(cache::ClearError::Unreadable("denied".into()))).unwrap_err();
+        assert!(err.contains("could not be read"), "{err}");
     }
 
     #[test]

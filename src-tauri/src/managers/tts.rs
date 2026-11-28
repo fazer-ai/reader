@@ -1900,10 +1900,14 @@ fn split_text_for_playback_protecting(
     }
     // The splitters only cut at punctuation and spaces, so those characters
     // are masked inside protected spans and restored in each chunk.
-    let Some(masked) = mask_protected_spans(&normalized, protected) else {
-        return split_normalized(normalized, shorten_first_chunk);
+    let Some((masked, spans)) = mask_protected_spans(&normalized, protected) else {
+        return split_normalized(&normalized, shorten_first_chunk, &Protected::NONE);
     };
-    split_normalized(masked, shorten_first_chunk)
+    let guard = Protected {
+        text: &masked,
+        spans: &spans,
+    };
+    split_normalized(&masked, shorten_first_chunk, &guard)
         .into_iter()
         .map(|chunk| unmask(&chunk))
         .collect()
@@ -1921,13 +1925,15 @@ const MASK_TARGETS: [char; 11] = ['.', ',', ';', ':', '!', '?', '…', ')', ']',
 fn mask_protected_spans(
     text: &str,
     rules: &[crate::pronunciation::PronunciationRule],
-) -> Option<String> {
+) -> Option<(String, Vec<(usize, usize)>)> {
     if text.chars().any(|c| unmask_char(c) != c) {
         return None;
     }
     let mut protect = vec![false; text.len()];
-    for (start, end) in crate::pronunciation::match_spans(text, rules) {
-        protect[start..end].iter_mut().for_each(|p| *p = true);
+    // Whole spans no cut may fall inside, in `text`'s offsets.
+    let mut spans = crate::pronunciation::match_spans(text, rules);
+    for (start, end) in &spans {
+        protect[*start..*end].iter_mut().for_each(|p| *p = true);
     }
     // A dot between two letters or digits is part of a token, never the
     // end of a sentence.
@@ -1938,23 +1944,74 @@ fn mask_protected_spans(
         };
         if before.is_alphanumeric() && after.is_alphanumeric() {
             protect[*idx] = true;
+            spans.push((*idx - before.len_utf8(), *idx + 1 + after.len_utf8()));
         }
     }
-    if !protect.iter().any(|p| *p) {
+    if spans.is_empty() {
         return None;
     }
-    Some(
-        text.char_indices()
-            .map(
-                |(idx, ch)| match MASK_TARGETS.iter().position(|t| *t == ch) {
-                    Some(slot) if protect[idx] => {
-                        char::from_u32(MASK_BASE + slot as u32).unwrap_or(ch)
-                    }
-                    _ => ch,
-                },
-            )
-            .collect(),
-    )
+    // Offsets move: a stand-in takes three bytes where '.' took one.
+    let mut masked = String::with_capacity(text.len() + 8);
+    let mut offset = vec![0usize; text.len() + 1];
+    for (idx, ch) in text.char_indices() {
+        offset[idx] = masked.len();
+        match MASK_TARGETS.iter().position(|t| *t == ch) {
+            Some(slot) if protect[idx] => {
+                masked.push(char::from_u32(MASK_BASE + slot as u32).unwrap_or(ch))
+            }
+            _ => masked.push(ch),
+        }
+    }
+    offset[text.len()] = masked.len();
+    let spans = spans
+        .into_iter()
+        .map(|(start, end)| (offset[start], offset[end]))
+        .collect();
+    Some((masked, spans))
+}
+
+/// Byte spans of the text being split that no cut may fall strictly
+/// inside. Splitters work on slices of that text and locate them by
+/// address.
+struct Protected<'a> {
+    text: &'a str,
+    spans: &'a [(usize, usize)],
+}
+
+impl Protected<'_> {
+    const NONE: Protected<'static> = Protected {
+        text: "",
+        spans: &[],
+    };
+
+    /// Offset of `slice` in the protected text, if it is a slice of it.
+    fn base(&self, slice: &str) -> Option<usize> {
+        let start = (slice.as_ptr() as usize).checked_sub(self.text.as_ptr() as usize)?;
+        (start + slice.len() <= self.text.len()).then_some(start)
+    }
+
+    /// Whether cutting `slice` at `idx` falls inside a protected span.
+    fn cuts(&self, slice: &str, idx: usize) -> bool {
+        let Some(base) = self.base(slice) else {
+            return false;
+        };
+        let at = base + idx;
+        self.spans
+            .iter()
+            .any(|(start, end)| *start < at && at < *end)
+    }
+
+    /// `idx` moved to the end of the protected span it falls inside.
+    fn past(&self, slice: &str, idx: usize) -> usize {
+        let Some(base) = self.base(slice) else {
+            return idx;
+        };
+        let at = base + idx;
+        self.spans
+            .iter()
+            .find(|(start, end)| *start < at && at < *end)
+            .map_or(idx, |(_, end)| (end - base).min(slice.len()))
+    }
 }
 
 fn unmask_char(ch: char) -> char {
@@ -1970,14 +2027,22 @@ fn unmask(text: &str) -> String {
     text.chars().map(unmask_char).collect()
 }
 
-fn split_normalized(normalized: String, shorten_first_chunk: bool) -> Vec<String> {
-    let sentences = split_into_sentences(&normalized);
+fn split_normalized(
+    normalized: &str,
+    shorten_first_chunk: bool,
+    protected: &Protected<'_>,
+) -> Vec<String> {
+    let sentences = split_into_sentences(normalized);
     let mut chunks: Vec<String> = Vec::new();
     let mut current_chunk = String::new();
 
     for sentence in sentences {
-        let sentence_parts =
-            split_long_segment(sentence, CHUNK_TARGET_CHARS, CHUNK_HARD_LIMIT_CHARS);
+        let sentence_parts = split_long_segment(
+            sentence,
+            CHUNK_TARGET_CHARS,
+            CHUNK_HARD_LIMIT_CHARS,
+            protected,
+        );
 
         for part in sentence_parts {
             if current_chunk.is_empty() {
@@ -2006,7 +2071,7 @@ fn split_normalized(normalized: String, shorten_first_chunk: bool) -> Vec<String
     push_ramped_chunk(&mut chunks, &current_chunk, shorten_first_chunk);
 
     if chunks.is_empty() {
-        vec![normalized]
+        vec![normalized.to_string()]
     } else {
         chunks
     }
@@ -2145,7 +2210,12 @@ fn split_into_sentences(text: &str) -> Vec<&str> {
     }
 }
 
-fn split_long_segment(segment: &str, target: usize, hard_limit: usize) -> Vec<&str> {
+fn split_long_segment<'t>(
+    segment: &'t str,
+    target: usize,
+    hard_limit: usize,
+    protected: &Protected<'_>,
+) -> Vec<&'t str> {
     if segment.len() <= hard_limit {
         return vec![segment];
     }
@@ -2159,7 +2229,7 @@ fn split_long_segment(segment: &str, target: usize, hard_limit: usize) -> Vec<&s
             break;
         }
 
-        let boundary = find_split_index(remaining, target, hard_limit);
+        let boundary = find_split_index_guarded(remaining, target, hard_limit, protected);
         let piece = remaining[..boundary].trim();
         if !piece.is_empty() {
             parts.push(piece);
@@ -2170,7 +2240,21 @@ fn split_long_segment(segment: &str, target: usize, hard_limit: usize) -> Vec<&s
     parts
 }
 
+#[cfg(test)]
 fn find_split_index(text: &str, target: usize, hard_limit: usize) -> usize {
+    find_split_index_guarded(text, target, hard_limit, &Protected::NONE)
+}
+
+/// Where to cut a long segment: the last sentence end, clause end or space
+/// before `hard_limit` (from `target / 2` on), else the hard limit itself.
+/// No cut falls inside a protected span: candidates inside one are skipped
+/// and the hard cut moves to its end.
+fn find_split_index_guarded(
+    text: &str,
+    target: usize,
+    hard_limit: usize,
+    protected: &Protected<'_>,
+) -> usize {
     let mut last_sentence = None;
     let mut last_clause = None;
     let mut last_space = None;
@@ -2180,6 +2264,9 @@ fn find_split_index(text: &str, target: usize, hard_limit: usize) -> usize {
             break;
         }
         let ch_len = ch.len_utf8();
+        if protected.cuts(text, idx) || protected.cuts(text, idx + ch_len) {
+            continue;
+        }
         let is_numeric_punctuation = is_punctuation_between_ascii_digits(text, idx, ch_len);
         if ch.is_whitespace() {
             last_space = Some(idx);
@@ -2209,6 +2296,7 @@ fn find_split_index(text: &str, target: usize, hard_limit: usize) -> usize {
         .map(|(idx, _)| idx)
         .unwrap_or(text.len());
 
+    let fallback = protected.past(text, fallback);
     adjust_split_index_for_numeric_connector(text, fallback)
 }
 
@@ -2340,6 +2428,28 @@ mod tests {
                     );
                     assert_eq!(words(&chunks.join(" ")), words(&text));
                 }
+            }
+        }
+    }
+
+    /// A long segment with no earlier break is cut at the hard limit. With
+    /// the dot of `2.0`, or a dictionary term, right at that byte, the cut
+    /// must move past the protected span instead of splitting it.
+    #[test]
+    fn hard_limit_cut_moves_past_a_protected_span() {
+        let rules = [dictionary_rule("C++Builder")];
+        let decimal = format!("{}2.0{}", "a".repeat(319), "b".repeat(60));
+        assert_eq!(decimal.find('.'), Some(320));
+        let term = format!("{}-C++Builder-{}", "a".repeat(317), "b".repeat(60));
+        assert_eq!(term.find('C'), Some(318));
+        for (text, token) in [(&decimal, "2.0"), (&term, "C++Builder")] {
+            for shorten in [true, false] {
+                let chunks = split_text_for_playback_protecting(text, shorten, &rules);
+                assert!(
+                    chunks.iter().any(|c| c.contains(token)),
+                    "{token:?} split: {chunks:?}"
+                );
+                assert_eq!(chunks.concat(), *text);
             }
         }
     }

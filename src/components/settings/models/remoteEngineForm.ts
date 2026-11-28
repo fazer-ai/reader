@@ -1,7 +1,14 @@
-import type { RemoteConfigInput, RemoteConfigView } from "@/bindings";
+import type {
+  AudioFormat,
+  RemoteConfigInput,
+  RemoteConfigView,
+} from "@/bindings";
 
 export const MAX_TIMEOUT_SECS = 600;
 export const DEFAULT_TIMEOUT_SECS = 120;
+export const DEFAULT_PCM_SAMPLE_RATE = 24000;
+export const MIN_PCM_SAMPLE_RATE = 8000;
+export const MAX_PCM_SAMPLE_RATE = 192000;
 
 export interface RemoteEngineFormState {
   baseUrl: string;
@@ -10,6 +17,8 @@ export interface RemoteEngineFormState {
   instructions: string;
   extraJson: string;
   timeoutSecs: string;
+  responseFormat: AudioFormat;
+  pcmSampleRate: string;
 }
 
 /**
@@ -31,6 +40,8 @@ export const emptyForm = (): RemoteEngineFormState => ({
   instructions: "",
   extraJson: "",
   timeoutSecs: String(DEFAULT_TIMEOUT_SECS),
+  responseFormat: "pcm",
+  pcmSampleRate: String(DEFAULT_PCM_SAMPLE_RATE),
 });
 
 export const formFromView = (
@@ -44,6 +55,8 @@ export const formFromView = (
         instructions: view.instructions,
         extraJson: view.extra_json,
         timeoutSecs: String(view.timeout_secs),
+        responseFormat: view.response_format,
+        pcmSampleRate: String(view.pcm_sample_rate),
       }
     : emptyForm();
 
@@ -161,6 +174,20 @@ export const validateForm = (
   if (!Number.isInteger(timeout) || timeout < 1 || timeout > MAX_TIMEOUT_SECS) {
     return { key: `${base}.invalidTimeout` };
   }
+  const rate = Number(form.pcmSampleRate);
+  if (
+    !Number.isInteger(rate) ||
+    rate < MIN_PCM_SAMPLE_RATE ||
+    rate > MAX_PCM_SAMPLE_RATE
+  ) {
+    return {
+      key: `${base}.invalidSampleRate`,
+      params: {
+        min: String(MIN_PCM_SAMPLE_RATE),
+        max: String(MAX_PCM_SAMPLE_RATE),
+      },
+    };
+  }
   return null;
 };
 
@@ -177,4 +204,6 @@ export const toInput = (
   api_key: apiKeyPayload(keyAction(hasStoredKey, mode, newKey)),
   extra_json: form.extraJson.trim(),
   timeout_secs: Number(form.timeoutSecs),
+  response_format: form.responseFormat,
+  pcm_sample_rate: Number(form.pcmSampleRate),
 });

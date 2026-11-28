@@ -6,6 +6,7 @@ import { commands, type RemoteConfigView, type UiError } from "@/bindings";
 import { useModelStore } from "@/stores/modelStore";
 import Badge from "../../ui/Badge";
 import { Button } from "../../ui/Button";
+import { Dropdown } from "../../ui/Dropdown";
 import { Input } from "../../ui/Input";
 import { Textarea } from "../../ui/Textarea";
 import {
@@ -13,7 +14,9 @@ import {
   type Message,
   type RemoteEngineFormState,
   formFromView,
+  MAX_PCM_SAMPLE_RATE,
   MAX_TIMEOUT_SECS,
+  MIN_PCM_SAMPLE_RATE,
   toInput,
   validateForm,
 } from "./remoteEngineForm";
@@ -449,6 +452,46 @@ export const RemoteEngineSettings: React.FC<RemoteEngineSettingsProps> = ({
               disabled={busy}
             />
           </Field>
+          <Field
+            id={fieldId("responseFormat")}
+            label={t(`${RE}.responseFormat`)}
+            hint={t(`${RE}.responseFormatHint`)}
+          >
+            <Dropdown
+              className="w-64"
+              options={[
+                { value: "pcm", label: t(`${RE}.formatPcm`) },
+                { value: "wav", label: t(`${RE}.formatWav`) },
+              ]}
+              selectedValue={form.responseFormat}
+              onSelect={(value) =>
+                setForm((prev) => ({
+                  ...prev,
+                  responseFormat: value === "wav" ? "wav" : "pcm",
+                }))
+              }
+              disabled={busy}
+            />
+          </Field>
+          {form.responseFormat === "pcm" && (
+            <Field
+              id={fieldId("pcmSampleRate")}
+              label={t(`${RE}.pcmSampleRate`)}
+              hint={t(`${RE}.pcmSampleRateHint`)}
+            >
+              <Input
+                id={fieldId("pcmSampleRate")}
+                type="number"
+                min={MIN_PCM_SAMPLE_RATE}
+                max={MAX_PCM_SAMPLE_RATE}
+                step={1}
+                value={form.pcmSampleRate}
+                onChange={update("pcmSampleRate")}
+                className="w-32"
+                disabled={busy}
+              />
+            </Field>
+          )}
 
           {saved?.pending_removal ? (
             <p className="text-sm text-yellow-500" role="status">

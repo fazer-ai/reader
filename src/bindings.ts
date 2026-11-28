@@ -669,6 +669,19 @@ async isLaptop() : Promise<Result<boolean, string>> {
 
 export type AppSettings = { bindings: Partial<{ [key in string]: ShortcutBinding }>; audio_feedback: boolean; audio_feedback_volume?: number; sound_theme?: SoundTheme; start_hidden?: boolean; autostart_enabled?: boolean; update_checks_enabled?: boolean; selected_model?: string; selected_output_device?: string | null; selected_language?: string; selected_kokoro_voice?: string | null; show_close_button?: boolean; overlay_position?: OverlayPosition; debug_mode?: boolean; log_level?: LogLevel; model_unload_timeout?: ModelUnloadTimeout; history_limit?: number; history_retention_period?: HistoryRetentionPeriod; app_language?: string; keyboard_implementation?: KeyboardImplementation; show_tray_icon?: boolean; tts_speed?: number; tts_shorten_first_chunk?: boolean; llm_preprocess?: LlmPreprocessSettings }
 export type AudioDevice = { index: string; name: string; is_default: boolean }
+/**
+ * Audio format requested from the server.
+ */
+export type AudioFormat = 
+/**
+ * Raw 16-bit little-endian mono PCM, streamed: playback starts with
+ * the first bytes. Falls back to WAV when the server does not support it.
+ */
+"pcm" | 
+/**
+ * A whole WAV file per chunk: playback waits for the full response.
+ */
+"wav"
 export type BindingResponse = { success: boolean; binding: ShortcutBinding | null; error: string | null }
 export type CustomSounds = { start: boolean; stop: boolean }
 export type EngineType = "Kokoro" | "Piper" | "OpenAiCompatible"
@@ -751,7 +764,7 @@ api_key: string | null;
 /**
  * JSON object merged into the request body, or empty.
  */
-extra_json: string; timeout_secs: number }
+extra_json: string; timeout_secs: number; response_format: AudioFormat; pcm_sample_rate: number }
 /**
  * What the settings screen reads back. Carries only whether a key is stored,
  * never the key itself.
@@ -772,7 +785,7 @@ pending_removal: boolean;
 /**
  * `extra` as pretty-printed JSON, or empty.
  */
-extra_json: string; timeout_secs: number }
+extra_json: string; timeout_secs: number; response_format: AudioFormat; pcm_sample_rate: number }
 /**
  * Outcome of a successful test synthesis.
  */

@@ -11,7 +11,9 @@
 //!   "instructions": "Speak Brazilian Portuguese with a native accent.",
 //!   "api_key_origin": "http://127.0.0.1:8765",
 //!   "api_key_account": "remote_engine_api_key:<origin hash>:<revision>",
-//!   "extra": { "lang_code": "pt" }
+//!   "extra": { "lang_code": "pt" },
+//!   "response_format": "pcm",
+//!   "pcm_sample_rate": 24000
 //! }
 //! ```
 //!
@@ -35,6 +37,24 @@ pub const MAX_TIMEOUT_SECS: u64 = 600;
 
 /// Prefix of the credential store accounts holding API keys.
 pub const API_KEY_ACCOUNT_PREFIX: &str = "remote_engine_api_key";
+
+/// Sample rate of the OpenAI `pcm` format (16-bit little-endian mono).
+pub const DEFAULT_PCM_SAMPLE_RATE: u32 = 24_000;
+/// Range of PCM sample rates the settings screen accepts, in Hz.
+pub const MIN_PCM_SAMPLE_RATE: u32 = 8_000;
+pub const MAX_PCM_SAMPLE_RATE: u32 = 192_000;
+
+/// Audio format requested from the server.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "lowercase")]
+pub enum AudioFormat {
+    /// Raw 16-bit little-endian mono PCM, streamed: playback starts with
+    /// the first bytes. Falls back to WAV when the server does not support it.
+    #[default]
+    Pcm,
+    /// A whole WAV file per chunk: playback waits for the full response.
+    Wav,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RemoteConfig {
@@ -67,10 +87,19 @@ pub struct RemoteConfig {
     pub extra: Option<serde_json::Map<String, serde_json::Value>>,
     #[serde(default = "default_timeout_secs")]
     pub timeout_secs: u64,
+    #[serde(default)]
+    pub response_format: AudioFormat,
+    /// Sample rate of the PCM the server streams (the format carries no header).
+    #[serde(default = "default_pcm_sample_rate")]
+    pub pcm_sample_rate: u32,
 }
 
 fn default_timeout_secs() -> u64 {
     120
+}
+
+fn default_pcm_sample_rate() -> u32 {
+    DEFAULT_PCM_SAMPLE_RATE
 }
 
 /// What the settings screen reads back. Carries only whether a key is stored,
@@ -91,6 +120,8 @@ pub struct RemoteConfigView {
     /// `extra` as pretty-printed JSON, or empty.
     pub extra_json: String,
     pub timeout_secs: u32,
+    pub response_format: AudioFormat,
+    pub pcm_sample_rate: u32,
 }
 
 /// What the settings screen sends to save or test a config.
@@ -105,6 +136,8 @@ pub struct RemoteConfigInput {
     /// JSON object merged into the request body, or empty.
     pub extra_json: String,
     pub timeout_secs: u32,
+    pub response_format: AudioFormat,
+    pub pcm_sample_rate: u32,
 }
 
 /// An error for the settings screen: a code the front end translates
@@ -189,6 +222,8 @@ impl RemoteConfig {
                 .and_then(|extra| serde_json::to_string_pretty(extra).ok())
                 .unwrap_or_default(),
             timeout_secs: u32::try_from(self.timeout_secs).unwrap_or(u32::MAX),
+            response_format: self.response_format,
+            pcm_sample_rate: self.pcm_sample_rate,
         }
     }
 }
@@ -498,6 +533,11 @@ pub fn build_config(
     if !(1..=MAX_TIMEOUT_SECS).contains(&timeout_secs) {
         return Err(UiError::new("timeoutRange").with("max", MAX_TIMEOUT_SECS));
     }
+    if !(MIN_PCM_SAMPLE_RATE..=MAX_PCM_SAMPLE_RATE).contains(&input.pcm_sample_rate) {
+        return Err(UiError::new("sampleRateRange")
+            .with("min", MIN_PCM_SAMPLE_RATE)
+            .with("max", MAX_PCM_SAMPLE_RATE));
+    }
     let origin = origin_of(&parse_url(&base_url)?);
 
     let (api_key, api_key_origin, action) = match input.api_key.as_deref().map(str::trim) {
@@ -538,6 +578,8 @@ pub fn build_config(
         disabled: false,
         extra,
         timeout_secs,
+        response_format: input.response_format,
+        pcm_sample_rate: input.pcm_sample_rate,
     };
     validate(&config)?;
     Ok((config, action))
@@ -741,6 +783,8 @@ pub(crate) mod tests {
             disabled: false,
             extra: None,
             timeout_secs: 5,
+            response_format: AudioFormat::Pcm,
+            pcm_sample_rate: DEFAULT_PCM_SAMPLE_RATE,
         }
     }
 
@@ -753,6 +797,8 @@ pub(crate) mod tests {
             api_key: key.map(String::from),
             extra_json: String::new(),
             timeout_secs: 30,
+            response_format: AudioFormat::Pcm,
+            pcm_sample_rate: DEFAULT_PCM_SAMPLE_RATE,
         }
     }
 
@@ -877,6 +923,34 @@ pub(crate) mod tests {
         let (c, _) = build_config(&blank, None).unwrap();
         assert_eq!(c.instructions, None);
         assert!(c.extra.is_none());
+    }
+
+    #[test]
+    fn audio_format_defaults_to_streamed_pcm_and_round_trips() {
+        // A config saved before the field existed streams PCM at 24 kHz.
+        let old: RemoteConfig =
+            serde_json::from_str(r#"{"base_url":"http://x/v1","model":"m","voice":"v"}"#).unwrap();
+        assert_eq!(old.response_format, AudioFormat::Pcm);
+        assert_eq!(old.pcm_sample_rate, 24_000);
+        let mut i = input("http://127.0.0.1:8765/v1", None);
+        i.response_format = AudioFormat::Wav;
+        i.pcm_sample_rate = 44_100;
+        let (c, _) = build_config(&i, None).unwrap();
+        let json = serde_json::to_value(&c).unwrap();
+        assert_eq!(json["response_format"], "wav");
+        assert_eq!(json["pcm_sample_rate"], 44_100);
+        let back: RemoteConfig = serde_json::from_value(json).unwrap();
+        assert_eq!(back.response_format, AudioFormat::Wav);
+        assert_eq!(back.view().pcm_sample_rate, 44_100);
+    }
+
+    #[test]
+    fn pcm_sample_rate_must_be_in_range() {
+        for rate in [0, MIN_PCM_SAMPLE_RATE - 1, MAX_PCM_SAMPLE_RATE + 1] {
+            let mut i = input("http://127.0.0.1:8765/v1", None);
+            i.pcm_sample_rate = rate;
+            assert_eq!(code(build_config(&i, None)), "sampleRateRange", "{rate}");
+        }
     }
 
     #[test]

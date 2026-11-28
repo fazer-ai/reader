@@ -42,6 +42,8 @@ pub struct LlmPreprocessor {
     model: String,
     api_key: Option<String>,
     system_prompt: String,
+    /// Deadline shared by the key lookup and the first completion.
+    first_call_deadline: std::sync::Mutex<Option<std::time::Instant>>,
 }
 
 const USERINFO_ERROR: &str =
@@ -89,14 +91,15 @@ pub fn resolve_api_key(
 
 /// Pairs `config` with its API key without holding the settings lock
 /// during keychain I/O: the key is fetched on its own thread (`fetch_key`,
-/// given the endpoint) with a deadline and the read's cancel token, then
-/// `recheck` (a read under the settings lock) must return the same config,
-/// so endpoint and key stay one coherent snapshot.
+/// given the endpoint) until `deadline` (shared with the first completion)
+/// or the read's cancel token, then `still_current` (a non-blocking check
+/// of the config revision) must confirm the config did not change, so
+/// endpoint and key stay one coherent snapshot.
 pub fn snapshot_with_key(
     config: LlmPreprocessSettings,
     fetch_key: impl FnOnce(String) -> Result<Option<String>, String> + Send + 'static,
-    recheck: impl FnOnce() -> LlmPreprocessSettings,
-    timeout: Duration,
+    still_current: impl FnOnce(&LlmPreprocessSettings) -> bool,
+    deadline: std::time::Instant,
     poll: Duration,
     cancel: &CancelToken,
 ) -> Result<(LlmPreprocessSettings, Option<String>), String> {
@@ -107,7 +110,6 @@ pub fn snapshot_with_key(
     std::thread::spawn(move || {
         let _ = tx.send(fetch_key(base_url));
     });
-    let deadline = std::time::Instant::now() + timeout;
     let key = loop {
         if cancel.is_cancelled() {
             return Err("cancelled".into());
@@ -126,7 +128,7 @@ pub fn snapshot_with_key(
     };
     // The key is bound to the origin it was fetched for: use it only if the
     // config is still the one it was fetched for.
-    if recheck() != config {
+    if !still_current(&config) {
         return Err("the preprocessing settings changed during the key lookup".into());
     }
     Ok((config, key))
@@ -171,7 +173,19 @@ impl LlmPreprocessor {
             model: settings.model.trim().to_string(),
             api_key,
             system_prompt,
+            first_call_deadline: std::sync::Mutex::new(None),
         })
+    }
+
+    /// The first completion must finish by `deadline` (shared with the key
+    /// lookup that preceded it), instead of getting a full timeout of its
+    /// own. Later completions get the configured timeout.
+    pub fn with_first_deadline(self, deadline: std::time::Instant) -> Self {
+        *self
+            .first_call_deadline
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some(deadline);
+        self
     }
 
     fn request_body(&self, text: &str) -> serde_json::Value {
@@ -196,11 +210,14 @@ fn max_tokens_for(text: &str) -> usize {
 }
 
 impl LlmPreprocessor {
-    async fn complete(&self, text: &str) -> Result<String, String> {
+    async fn complete(&self, text: &str, timeout: Option<Duration>) -> Result<String, String> {
         let mut request = self
             .client
             .post(&self.endpoint)
             .json(&self.request_body(text));
+        if let Some(timeout) = timeout {
+            request = request.timeout(timeout);
+        }
         if let Some(key) = &self.api_key {
             request = request.bearer_auth(key);
         }
@@ -259,7 +276,22 @@ impl TextPreprocessor for LlmPreprocessor {
         if cancel.is_cancelled() {
             return Err("cancelled".into());
         }
-        tauri::async_runtime::block_on(unless_cancelled(cancel, self.complete(text)))
+        let deadline = self
+            .first_call_deadline
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take();
+        let timeout = match deadline {
+            None => None,
+            Some(deadline) => {
+                let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+                if remaining.is_zero() {
+                    return Err("LLM endpoint timed out".into());
+                }
+                Some(remaining)
+            }
+        };
+        tauri::async_runtime::block_on(unless_cancelled(cancel, self.complete(text, timeout)))
     }
 }
 
@@ -583,11 +615,11 @@ mod tests {
                     );
                     Ok(Some("k".into()))
                 },
-                || {
+                |cfg| {
                     let _g = lock.lock().unwrap();
-                    settings("https://llm.example.com/v1")
+                    *cfg == settings("https://llm.example.com/v1")
                 },
-                Duration::from_secs(2),
+                Instant::now() + Duration::from_secs(2),
                 POLL,
                 &CancelToken::new(),
             )
@@ -605,8 +637,8 @@ mod tests {
                     thread::sleep(Duration::from_secs(3));
                     Ok(None)
                 },
-                || settings("https://llm.example.com/v1"),
-                Duration::from_millis(100),
+                |_| true,
+                Instant::now() + Duration::from_millis(100),
                 POLL,
                 &CancelToken::new(),
             );
@@ -631,8 +663,8 @@ mod tests {
                     thread::sleep(Duration::from_secs(3));
                     Ok(None)
                 },
-                || settings("https://llm.example.com/v1"),
-                Duration::from_secs(30),
+                |_| true,
+                Instant::now() + Duration::from_secs(30),
                 POLL,
                 &cancel,
             );
@@ -646,13 +678,48 @@ mod tests {
             let result = snapshot_with_key(
                 settings("https://a.example.com/v1"),
                 |_| Ok(Some("key-of-a".into())),
-                || settings("https://b.example.com/v1"),
-                Duration::from_secs(2),
+                |_| false,
+                Instant::now() + Duration::from_secs(2),
                 POLL,
                 &CancelToken::new(),
             );
             assert!(result.is_err());
         }
+    }
+
+    #[test]
+    fn the_first_completion_gets_only_what_is_left_of_the_shared_deadline() {
+        // The server answers after 600 ms; the configured timeout (2 s)
+        // would allow it, but the key lookup already used most of the
+        // shared budget.
+        let (base, _rx) = fake_server(
+            http("200 OK", "", &completion("Custa zero reais.")),
+            Duration::from_millis(600),
+        );
+        let pre = LlmPreprocessor::from_settings(&settings(&base), None)
+            .unwrap()
+            .with_first_deadline(Instant::now() + Duration::from_millis(150));
+        let t = Instant::now();
+        assert!(pre
+            .preprocess("Custa R$ 0,00.", &CancelToken::new())
+            .is_err());
+        assert!(
+            t.elapsed() < Duration::from_millis(500),
+            "{:?}",
+            t.elapsed()
+        );
+        // Later calls get the configured timeout again.
+        let (base2, _rx2) = fake_server(
+            http("200 OK", "", &completion("Custa zero reais.")),
+            Duration::from_millis(300),
+        );
+        let pre = LlmPreprocessor {
+            endpoint: endpoint_url(&base2, &["chat", "completions"]),
+            ..pre
+        };
+        assert!(pre
+            .preprocess("Custa R$ 0,00.", &CancelToken::new())
+            .is_ok());
     }
 
     #[test]

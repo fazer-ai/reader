@@ -11,7 +11,7 @@ use crate::preprocess::DEFAULT_SYSTEM_PROMPT;
 use crate::secrets::{self, SecretBackend};
 use crate::settings::{
     llm_preprocess_key_account, read_settings_consistent, try_update_settings,
-    LlmPreprocessSettings,
+    LlmPreprocessSettings, LLM_PREPROCESS_REVISION,
 };
 use log::warn;
 use serde::Serialize;
@@ -59,6 +59,9 @@ pub fn set_llm_preprocess_settings(
     settings: LlmPreprocessSettings,
     api_key: Option<String>,
 ) -> Result<(), String> {
+    // A read in progress pairs config and key only if no write started or
+    // finished meanwhile (checked without the settings lock).
+    let _revision = LLM_PREPROCESS_REVISION.begin_write();
     try_update_settings(&app, |s| {
         apply_api_key_change(
             &settings,

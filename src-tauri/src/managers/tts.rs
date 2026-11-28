@@ -20,11 +20,11 @@ use crate::managers::engine_slot::{CheckedOut, Checkout, EngineSlot, LoadWait};
 use crate::managers::history::HistoryManager;
 use crate::managers::model::{EngineType, ModelManager};
 use crate::managers::request_state::RequestState;
-use crate::preprocess::llm::{resolve_api_key, snapshot_with_key};
+use crate::preprocess::llm::{resolve_api_key, snapshot_with_key, MAX_TIMEOUT_MS, MIN_TIMEOUT_MS};
 use crate::preprocess::pipeline::PreprocessOutcome;
 use crate::preprocess::{CancelToken, ChunkSource, LlmPreprocessor, TextPreprocessor};
 use crate::settings::{
-    get_settings, peek_settings, read_settings_consistent, update_settings, ModelUnloadTimeout,
+    get_settings, peek_settings, update_settings, ModelUnloadTimeout, LLM_PREPROCESS_REVISION,
 };
 use crate::text_normalization::normalize_text_for_tts;
 use crate::utils::{hide_speaking_overlay, show_processing_overlay, show_speaking_overlay};
@@ -1417,21 +1417,32 @@ fn build_preprocessor(
     app_handle: &AppHandle,
     cancel: &CancelToken,
 ) -> Option<Arc<dyn TextPreprocessor>> {
+    // Revision first, then the config: a write in between is detected.
+    let revision = LLM_PREPROCESS_REVISION.snapshot();
     // Disabled: no settings lock, no keychain.
     let config = peek_settings(app_handle).llm_preprocess;
     if !config.enabled {
         return None;
     }
-    // The keychain is read off the settings lock, within the request
-    // timeout and cancellable by a stop; then the config is read again under
-    // the lock and must be unchanged, so the key (bound to the endpoint's
-    // origin) only goes to the endpoint it was fetched for.
-    let timeout = Duration::from_millis(config.timeout_ms);
+    let Some(revision) = revision else {
+        warn!("LLM preprocessing skipped for this read: its settings are being saved");
+        return None;
+    };
+    // Nothing here takes the settings lock (a save may hold it while
+    // waiting on the keychain). The key is fetched off it, cancellable by a
+    // stop, and used only if the config revision did not move (the key is
+    // bound to the endpoint's origin). Key lookup and first completion
+    // share one deadline.
+    let deadline = Instant::now()
+        + Duration::from_millis(config.timeout_ms.clamp(MIN_TIMEOUT_MS, MAX_TIMEOUT_MS));
     let snapshot = snapshot_with_key(
         config,
         |base_url| resolve_api_key(&base_url, crate::secrets::backend()),
-        || read_settings_consistent(app_handle, |s| s.llm_preprocess.clone()),
-        timeout,
+        |config| {
+            LLM_PREPROCESS_REVISION.unchanged(revision)
+                && peek_settings(app_handle).llm_preprocess == *config
+        },
+        deadline,
         KEY_LOOKUP_POLL,
         cancel,
     );
@@ -1446,7 +1457,7 @@ fn build_preprocessor(
         return None;
     }
     match LlmPreprocessor::from_settings(&settings, api_key) {
-        Ok(preprocessor) => Some(Arc::new(preprocessor)),
+        Ok(preprocessor) => Some(Arc::new(preprocessor.with_first_deadline(deadline))),
         Err(e) => {
             warn!("LLM preprocessing skipped for this read: {}", e);
             None

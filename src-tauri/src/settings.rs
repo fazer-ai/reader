@@ -3,6 +3,7 @@ use serde::de::{self, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 use specta::Type;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use tauri::AppHandle;
 use tauri_plugin_store::StoreExt;
@@ -263,6 +264,56 @@ impl std::fmt::Debug for LlmPreprocessSettings {
     }
 }
 
+/// Revision of the LLM preprocessing config (endpoint, model and the key
+/// bound to its origin), checked without blocking: a read pairs the config
+/// with a key fetched off the settings lock and uses it only if no write
+/// started or finished in between. Bumped by the preprocessing setter
+/// around its whole transaction (keychain change and settings save).
+pub struct ConfigRevision {
+    writers: AtomicU64,
+    revision: AtomicU64,
+}
+
+pub struct RevisionWrite<'a> {
+    revision: &'a ConfigRevision,
+}
+
+impl ConfigRevision {
+    pub const fn new() -> Self {
+        Self {
+            writers: AtomicU64::new(0),
+            revision: AtomicU64::new(0),
+        }
+    }
+
+    /// Marks a write in progress until the guard drops, which then
+    /// publishes a new revision.
+    pub fn begin_write(&self) -> RevisionWrite<'_> {
+        self.writers.fetch_add(1, Ordering::SeqCst);
+        RevisionWrite { revision: self }
+    }
+
+    /// The current revision, or `None` while a write is in progress.
+    pub fn snapshot(&self) -> Option<u64> {
+        let revision = self.revision.load(Ordering::SeqCst);
+        (self.writers.load(Ordering::SeqCst) == 0).then_some(revision)
+    }
+
+    /// No write started or finished since `snapshot`. Never blocks.
+    pub fn unchanged(&self, snapshot: u64) -> bool {
+        self.writers.load(Ordering::SeqCst) == 0 && self.revision.load(Ordering::SeqCst) == snapshot
+    }
+}
+
+impl Drop for RevisionWrite<'_> {
+    fn drop(&mut self) {
+        self.revision.revision.fetch_add(1, Ordering::SeqCst);
+        self.revision.writers.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+pub static LLM_PREPROCESS_REVISION: ConfigRevision = ConfigRevision::new();
+
 /// Prefix of the keychain accounts of the LLM preprocessing API key.
 pub const LLM_PREPROCESS_API_KEY_ACCOUNT: &str = "llm_preprocess_api_key";
 
@@ -398,6 +449,7 @@ pub fn migrate_legacy_preprocess_key(
 /// settings write (a typed write drops fields it does not know, such as a
 /// plaintext key from an earlier build). Call first thing at startup.
 pub fn migrate_settings_file(app: &AppHandle) {
+    let _revision = LLM_PREPROCESS_REVISION.begin_write();
     let _guard = SETTINGS_WRITE_LOCK
         .lock()
         .unwrap_or_else(|p| p.into_inner());
@@ -992,6 +1044,24 @@ mod tests {
             Some((String::new(), false))
         );
         assert_eq!(scrubbed("https://llm.example.com/v1?q=a@b"), None);
+    }
+
+    #[test]
+    fn config_revision_detects_writes_without_blocking() {
+        let rev = ConfigRevision::new();
+        let before = rev.snapshot().expect("no write in progress");
+        assert!(rev.unchanged(before));
+        {
+            let _write = rev.begin_write();
+            // A write in progress: no coherent snapshot, and an earlier one
+            // is no longer valid.
+            assert!(rev.snapshot().is_none());
+            assert!(!rev.unchanged(before));
+        }
+        // A write that started and finished in between is detected too.
+        assert!(!rev.unchanged(before));
+        let after = rev.snapshot().unwrap();
+        assert!(rev.unchanged(after));
     }
 
     #[test]

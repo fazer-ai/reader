@@ -357,7 +357,7 @@
       },
       "continueWithSelection": {
         "title": "Continuar com a nova seleção",
-        "description": "Quando a leitura chegar ao último trecho, selecione outro texto e ele será lido em seguida, sem pausa. A seleção é lida sem usar a área de transferência.",
+        "description": "Selecione outro texto durante a leitura. Ao começar o último trecho, o app verifica a seleção e lê o novo texto em seguida.",
         "unavailable": "Ainda não disponível no Windows, porque lá o app não consegue ler a seleção sem usar a área de transferência."
       },
       "startHidden": {

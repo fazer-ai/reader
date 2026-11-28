@@ -19,6 +19,10 @@
     border-color 300ms ease-out;
   box-sizing: border-box;
   border: 1px solid rgba(155, 232, 112, 0.3);
+  /* Never selectable: on Linux a selection becomes PRIMARY, which the
+     continuation would then read back. */
+  user-select: none;
+  -webkit-user-select: none;
 }
 
 /* Suppress size/layout transitions when reappearing after a hide so the

@@ -306,6 +306,17 @@
       "saveFailed": "Could not save: {{error}}",
       "reloadFailed": "Settings saved, but they could not be read back: {{error}}",
       "retry": "Try again",
+      "cache": {
+        "title": "Preprocessing cache",
+        "description": "Passages the model already rewrote are kept on this computer. When you read the same text again, fazer.ai reader uses them instead of calling the model.",
+        "enabled": "Keep rewritten passages",
+        "enabledDescription": "Reuses rewrites from earlier reads. Entries older than 30 days are deleted, and the cache stays under 50 MB.",
+        "size": "Current size: {{size}}",
+        "clear": "Clear cache",
+        "cleared": "Cache cleared.",
+        "loadFailed": "Could not read the cache: {{error}}",
+        "actionFailed": "Could not finish: {{error}}"
+      },
       "errors": {
         "baseUrlRequired": "Enter the base URL.",
         "invalidUrl": "Enter a valid http or https URL.",

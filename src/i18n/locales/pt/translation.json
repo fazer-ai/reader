@@ -306,6 +306,17 @@
       "saveFailed": "Não foi possível salvar: {{error}}",
       "reloadFailed": "As configurações foram salvas, mas não foi possível lê-las de volta: {{error}}",
       "retry": "Tentar de novo",
+      "cache": {
+        "title": "Cache do pré-processamento",
+        "description": "Os trechos que o modelo já reescreveu ficam guardados neste computador. Quando você lê o mesmo texto de novo, o fazer.ai reader usa o que está guardado e não chama o modelo outra vez.",
+        "enabled": "Guardar trechos reescritos",
+        "enabledDescription": "Reaproveita as reescritas de leituras anteriores. O que tem mais de 30 dias é apagado, e o cache não passa de 50 MB.",
+        "size": "Tamanho atual: {{size}}",
+        "clear": "Limpar cache",
+        "cleared": "Cache limpo.",
+        "loadFailed": "Não foi possível ler o cache: {{error}}",
+        "actionFailed": "Não foi possível concluir: {{error}}"
+      },
       "errors": {
         "baseUrlRequired": "Informe a URL base.",
         "invalidUrl": "Informe uma URL http ou https válida.",

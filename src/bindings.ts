@@ -446,6 +446,41 @@ async getDefaultLlmPreprocessPrompt() : Promise<string> {
     return await TAURI_INVOKE("get_default_llm_preprocess_prompt");
 },
 /**
+ * Whether the cache is on and how much it holds. Reads the directory off
+ * the UI thread.
+ */
+async getPreprocessCacheStatus() : Promise<Result<PreprocessCacheStatus, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_preprocess_cache_status") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Turns the cache on or off for the next reads. Turning it off keeps what
+ * is stored (see [`clear_preprocess_cache`]).
+ */
+async setPreprocessCacheEnabled(enabled: boolean) : Promise<Result<PreprocessCacheStatus, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("set_preprocess_cache_enabled", { enabled }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Deletes every stored rewrite.
+ */
+async clearPreprocessCache() : Promise<Result<PreprocessCacheStatus, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("clear_preprocess_cache") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
  * The saved config, without the API key (only whether one is stored and for
  * which origin). `None` when the remote engine is not configured.
  */
@@ -667,7 +702,12 @@ async isLaptop() : Promise<Result<boolean, string>> {
 
 /** user-defined types **/
 
-export type AppSettings = { bindings: Partial<{ [key in string]: ShortcutBinding }>; audio_feedback: boolean; audio_feedback_volume?: number; sound_theme?: SoundTheme; start_hidden?: boolean; autostart_enabled?: boolean; update_checks_enabled?: boolean; selected_model?: string; selected_output_device?: string | null; selected_language?: string; selected_kokoro_voice?: string | null; show_close_button?: boolean; overlay_position?: OverlayPosition; debug_mode?: boolean; log_level?: LogLevel; model_unload_timeout?: ModelUnloadTimeout; history_limit?: number; history_retention_period?: HistoryRetentionPeriod; app_language?: string; keyboard_implementation?: KeyboardImplementation; show_tray_icon?: boolean; tts_speed?: number; tts_shorten_first_chunk?: boolean; llm_preprocess?: LlmPreprocessSettings }
+export type AppSettings = { bindings: Partial<{ [key in string]: ShortcutBinding }>; audio_feedback: boolean; audio_feedback_volume?: number; sound_theme?: SoundTheme; start_hidden?: boolean; autostart_enabled?: boolean; update_checks_enabled?: boolean; selected_model?: string; selected_output_device?: string | null; selected_language?: string; selected_kokoro_voice?: string | null; show_close_button?: boolean; overlay_position?: OverlayPosition; debug_mode?: boolean; log_level?: LogLevel; model_unload_timeout?: ModelUnloadTimeout; history_limit?: number; history_retention_period?: HistoryRetentionPeriod; app_language?: string; keyboard_implementation?: KeyboardImplementation; show_tray_icon?: boolean; tts_speed?: number; tts_shorten_first_chunk?: boolean; llm_preprocess?: LlmPreprocessSettings; 
+/**
+ * Keep LLM preprocessing results on disk, so reading the same text
+ * again does not call the LLM (see `preprocess::cache`).
+ */
+preprocess_cache_enabled?: boolean }
 export type AudioDevice = { index: string; name: string; is_default: boolean }
 /**
  * Audio format requested from the server.
@@ -748,6 +788,10 @@ components?: ModelComponent[] }
 export type ModelStatus = { model_id: string; model_name: string; model_description: string; accuracy_score: number; speed_score: number; is_recommended: boolean; model_dir: string; model_files_present: boolean; model_loaded: boolean }
 export type ModelUnloadTimeout = "never" | "immediately" | "min_2" | "min_5" | "min_10" | "min_15" | "hour_1" | "sec_5"
 export type OverlayPosition = "none" | "top" | "bottom"
+/**
+ * The preprocessing cache as the settings screen shows it.
+ */
+export type PreprocessCacheStatus = { enabled: boolean; size_bytes: number; entries: number }
 export type PronunciationRule = { id: string; term: string; replacement: string; case_sensitive?: boolean; enabled?: boolean }
 /**
  * Fields the user edits. The id is assigned by the backend.

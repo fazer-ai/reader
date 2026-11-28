@@ -7,6 +7,7 @@ import { Input } from "../../ui/Input";
 import { SettingsGroup } from "../../ui/SettingsGroup";
 import { Textarea } from "../../ui/Textarea";
 import { ToggleSwitch } from "../../ui/ToggleSwitch";
+import { PreprocessCacheSettings } from "./PreprocessCacheSettings";
 import {
   type KeyDraft,
   type PreprocessFormState,
@@ -439,6 +440,7 @@ export const PreprocessSettings: React.FC = () => {
           </div>
         </div>
       </SettingsGroup>
+      <PreprocessCacheSettings />
     </div>
   );
 };

@@ -46,12 +46,23 @@ async function mockPreprocess(page: Page, initial: MockState) {
         delete gates[cmd];
       };
       w.__failNextSave = (message: string) => (state.saveError = message);
+      const cache = { enabled: true, size_bytes: 0, entries: 0 };
       const handlers: Record<string, (args: any) => unknown> = {
         get_llm_preprocess_settings: () => ({
           settings: { ...state.settings },
           has_api_key: keys.has(originOf(state.settings.base_url) ?? ""),
         }),
         get_default_llm_preprocess_prompt: () => defaultPrompt,
+        get_preprocess_cache_status: () => ({ ...cache }),
+        set_preprocess_cache_enabled: ({ enabled }) => {
+          cache.enabled = enabled;
+          return { ...cache };
+        },
+        clear_preprocess_cache: () => {
+          cache.size_bytes = 0;
+          cache.entries = 0;
+          return { ...cache };
+        },
         set_llm_preprocess_settings: ({ settings, apiKey }) => {
           if (state.saveError) {
             const message = state.saveError;

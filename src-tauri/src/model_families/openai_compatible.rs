@@ -141,6 +141,12 @@ impl RemoteEngine {
         })
     }
 
+    /// An engine for `config`, for tests outside this module.
+    #[cfg(test)]
+    pub(crate) fn for_tests(config: RemoteConfig) -> Result<Self, String> {
+        Self::new(config, None)
+    }
+
     #[cfg(test)]
     fn endpoint(&self) -> String {
         endpoint_url(&self.config.base_url, &["audio", "speech"])

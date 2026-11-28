@@ -1099,10 +1099,37 @@ fn prepare_segment(
     preview_rules: Option<Vec<crate::pronunciation::PronunciationRule>>,
 ) -> (Arc<Vec<String>>, ChunkSource) {
     let is_preview = preview_rules.is_some();
-    let text_rules = Arc::new(TextRules::new(
+    let rules =
+        preview_rules.unwrap_or_else(|| crate::settings::get_pronunciation_rules(app_handle));
+    segment_source(
         request_id,
-        preview_rules.unwrap_or_else(|| crate::settings::get_pronunciation_rules(app_handle)),
-    ));
+        normalized,
+        shorten_first_chunk,
+        limits,
+        rules,
+        cancel,
+        |cancel| {
+            if is_preview {
+                None
+            } else {
+                build_preprocessor(app_handle, cancel)
+            }
+        },
+    )
+}
+
+/// [`prepare_segment`] with the dictionary and the preprocessor given:
+/// `preprocessor` is asked only when there is text to read.
+fn segment_source(
+    request_id: u64,
+    normalized: &str,
+    shorten_first_chunk: bool,
+    limits: ChunkLimits,
+    rules: Vec<crate::pronunciation::PronunciationRule>,
+    cancel: &CancelToken,
+    preprocessor: impl FnOnce(&CancelToken) -> Option<Arc<dyn TextPreprocessor>>,
+) -> (Arc<Vec<String>>, ChunkSource) {
+    let text_rules = Arc::new(TextRules::new(request_id, rules));
     let chunks = Arc::new(split_text_with_limits(
         normalized,
         shorten_first_chunk,
@@ -1114,10 +1141,10 @@ fn prepare_segment(
     // one chunk ahead of synthesis, and the cancel token (cancelled by stop
     // and switch, and when the read ends) aborts a request in flight.
     // Without a preprocessor, chunks are prepared inline.
-    let preprocessor = if is_preview || chunks.is_empty() {
+    let preprocessor = if chunks.is_empty() {
         None
     } else {
-        build_preprocessor(app_handle, cancel)
+        preprocessor(cancel)
     };
     let source = ChunkSource::new(
         Arc::clone(&chunks),
@@ -1897,6 +1924,10 @@ fn play_read(ctx: ReadContext, first: Segment, host: Arc<dyn ReadHost>) {
 
 /// How often the end of a text checks on the player.
 const CONTINUATION_POLL: Duration = Duration::from_millis(10);
+
+#[cfg(test)]
+#[path = "tts/read_tests.rs"]
+mod read_tests;
 
 /// What the synthesis loop tells the overlay text updater about a chunk,
 /// with positions in the read's stream of samples sent to the player.

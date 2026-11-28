@@ -1,0 +1,41 @@
+name: "Publish release"
+
+# Publishes a draft made by the Release workflow, only when every installer
+# in it has the source assets it points at (scripts/release/release-manifest.ts).
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag of the draft release, e.g. v26.11.1"
+        required: true
+        type: string
+
+jobs:
+  publish:
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+
+      - name: Check the draft
+        id: check
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.tag }}
+        run: bun scripts/release/release-manifest.ts check --repo "${{ github.repository }}" --tag "$TAG"
+
+      - name: Publish the draft
+        uses: actions/github-script@v7
+        with:
+          script: |
+            await github.rest.repos.updateRelease({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              release_id: Number("${{ steps.check.outputs.release-id }}"),
+              draft: false,
+            })

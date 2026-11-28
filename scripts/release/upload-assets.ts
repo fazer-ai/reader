@@ -1,10 +1,15 @@
 // Uploads verified installers and source archives to a draft GitHub
-// release, replacing an asset with the same name (a re-run of the job).
-// Runs only after every installer of the build passed verify-bundle.ts, so
-// nothing unverified reaches the release.
+// release, and confirms GitHub holds every byte of each. Runs only after
+// every installer of the build passed verify-bundle.ts, so nothing
+// unverified reaches the release.
+//
+// An asset with the same name (a re-run of the job) is replaced, except with
+// --immutable: the source archives are named after what they hold, so one
+// already complete in the draft is kept, never replaced, and the installers
+// that point at it stay valid. A half-uploaded one is replaced.
 //
 // usage: GITHUB_TOKEN=... bun scripts/release/upload-assets.ts \
-//          --repo <owner/name> --release-id <id> <file>...
+//          --repo <owner/name> --release-id <id> [--immutable] <file>...
 
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { basename } from "node:path";
@@ -19,6 +24,8 @@ export interface UploadOptions {
   releaseId: string;
   files: string[];
   token: string;
+  /** Keep a complete asset of the same name instead of replacing it. */
+  immutable?: boolean;
   fetch?: typeof fetch;
 }
 
@@ -39,10 +46,18 @@ export async function uploadAssets(options: UploadOptions) {
     headers,
   });
   if (!listed.ok) throw new Error(`listing assets: HTTP ${listed.status}`);
-  const existing = (await listed.json()) as Array<{ id: number; name: string }>;
+  const existing = (await listed.json()) as Array<{
+    id: number;
+    name: string;
+    state?: string;
+  }>;
   for (const file of options.files) {
     const name = assetName(file);
     const old = existing.find((a) => a.name === name);
+    if (old && options.immutable && old.state === "uploaded") {
+      console.log(`${name} is already in the release, kept`);
+      continue;
+    }
     if (old) {
       const deleted = await http(`${api}/assets/${old.id}`, {
         method: "DELETE",
@@ -66,6 +81,15 @@ export async function uploadAssets(options: UploadOptions) {
         `uploading ${name}: HTTP ${uploaded.status} ${await uploaded.text()}`,
       );
     }
+    const confirmed = (await uploaded.json()) as {
+      state?: string;
+      size?: number;
+    };
+    if (confirmed.state !== "uploaded" || confirmed.size !== body.byteLength) {
+      throw new Error(
+        `uploading ${name}: GitHub holds ${confirmed.size} of ${body.byteLength} bytes (state ${confirmed.state})`,
+      );
+    }
     console.log(`${name} (${body.byteLength} bytes) uploaded`);
   }
 }
@@ -85,10 +109,17 @@ if (import.meta.main) {
   const repo = value("--repo");
   const releaseId = value("--release-id");
   const files = args.filter(
-    (a, i) => !a.startsWith("--") && !args[i - 1]?.startsWith("--"),
+    (a, i) =>
+      !a.startsWith("--") && !["--repo", "--release-id"].includes(args[i - 1]),
   );
   const token = process.env.GITHUB_TOKEN;
   if (!token) throw new Error("GITHUB_TOKEN is not set");
   if (files.length === 0) throw new Error("no files to upload");
-  await uploadAssets({ repo, releaseId, files, token });
+  await uploadAssets({
+    repo,
+    releaseId,
+    files,
+    token,
+    immutable: args.includes("--immutable"),
+  });
 }

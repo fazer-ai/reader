@@ -15,7 +15,10 @@ interface Call {
   body?: number;
 }
 
-function fakeGitHub(existing: Array<{ id: number; name: string }>) {
+function fakeGitHub(
+  existing: Array<{ id: number; name: string; state?: string }>,
+  uploadedSize?: number,
+) {
   const calls: Call[] = [];
   const fetcher = async (url: string | URL | Request, init?: RequestInit) => {
     const method = init?.method ?? "GET";
@@ -23,7 +26,10 @@ function fakeGitHub(existing: Array<{ id: number; name: string }>) {
     calls.push({ method, url: String(url), body: body?.byteLength });
     if (method === "GET") return Response.json(existing);
     if (method === "DELETE") return new Response(null, { status: 204 });
-    return Response.json({ id: 99 }, { status: 201 });
+    return Response.json(
+      { id: 99, state: "uploaded", size: uploadedSize ?? body?.byteLength },
+      { status: 201 },
+    );
   };
   return { calls, fetcher: fetcher as typeof fetch };
 }
@@ -112,5 +118,51 @@ describe("upload-assets", () => {
         fetch: fetcher,
       }),
     ).rejects.toThrow(/422/);
+  });
+
+  test("immutable assets already in the draft are kept, never replaced", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "upload-"));
+    dirs.push(dir);
+    const tar = join(dir, "x_gpl-sources-aaaaaaaaaaaa.tar");
+    const other = join(dir, "x_appimage-sources-bbbbbbbbbbbb.tar");
+    writeFileSync(tar, "tar");
+    writeFileSync(other, "other");
+    const gh = fakeGitHub([
+      { id: 7, name: "x_gpl-sources-aaaaaaaaaaaa.tar", state: "uploaded" },
+      { id: 8, name: "x_appimage-sources-bbbbbbbbbbbb.tar", state: "starter" },
+    ]);
+    await uploadAssets({
+      repo: "fazer-ai/reader",
+      releaseId: "1",
+      files: [tar, other],
+      token: "t",
+      immutable: true,
+      fetch: gh.fetcher,
+    });
+    // The complete one stays, the half-uploaded one is replaced.
+    expect(
+      gh.calls.map((c) => `${c.method} ${c.url.split("/").pop()}`),
+    ).toEqual([
+      "GET assets?per_page=100",
+      "DELETE 8",
+      "POST assets?name=x_appimage-sources-bbbbbbbbbbbb.tar",
+    ]);
+  });
+
+  test("an upload GitHub does not confirm complete fails", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "upload-"));
+    dirs.push(dir);
+    const deb = join(dir, "a.deb");
+    writeFileSync(deb, "12345");
+    const gh = fakeGitHub([], 3);
+    await expect(
+      uploadAssets({
+        repo: "fazer-ai/reader",
+        releaseId: "1",
+        files: [deb],
+        token: "t",
+        fetch: gh.fetcher,
+      }),
+    ).rejects.toThrow(/3 of 5 bytes/);
   });
 });

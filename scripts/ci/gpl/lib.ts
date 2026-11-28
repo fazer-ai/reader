@@ -59,6 +59,25 @@ export function espeakDataSource(): DataSource {
   );
 }
 
+/** Release asset name of a source archive: the build's prefix, the kind,
+ *  and a digest of the archives it holds. A rerun with the same sources gets
+ *  the same name (and keeps the asset already there), other sources get a
+ *  new name, so an asset an uploaded installer points at is never replaced. */
+export function sourceAssetName(
+  prefix: string,
+  kind: "gpl-sources" | "appimage-sources",
+  sources: SourceFile[],
+): string {
+  const lines = [
+    ...new Set(sources.map((s) => `${s.file} ${s.digest}`)),
+  ].sort();
+  const digest = createHash("sha256")
+    .update(lines.join("\n"))
+    .digest("hex")
+    .slice(0, 12);
+  return `${prefix}_${kind}-${digest}.tar`;
+}
+
 export const LICENSES: Record<string, { name: string; license: string }> = {
   "espeak-ng": { name: "eSpeak NG", license: "GPL-3.0-or-later" },
   pcaudiolib: { name: "pcaudiolib", license: "GPL-3.0-or-later" },

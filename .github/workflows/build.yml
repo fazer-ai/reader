@@ -81,8 +81,11 @@ jobs:
             echo "Build profile: release"
           fi
 
-      # Each build's GPL sources go to the release as one .tar named after the
-      # build. SOURCE.txt in every installer points at that asset.
+      # Each build's sources go to the release as .tar assets named
+      # <prefix>_gpl-sources-<digest>.tar (and appimage-sources on Linux),
+      # the digest taken from the archives they hold. The scripts that write
+      # SOURCE.txt and LIBRARIES.txt name them and export
+      # GPL_SOURCES_ASSET / APPIMAGE_SOURCES_ASSET.
       - name: Name the source assets
         shell: bash
         run: |
@@ -90,8 +93,7 @@ jobs:
           TARGET="${{ inputs.target }}"
           if [ -z "$TARGET" ]; then TARGET="${{ inputs.platform }}"; fi
           {
-            echo "GPL_SOURCES_ASSET=fazer-ai-reader_${VERSION}_${TARGET}_gpl-sources.tar"
-            echo "APPIMAGE_SOURCES_ASSET=fazer-ai-reader_${VERSION}_${TARGET}_appimage-sources.tar"
+            echo "SOURCE_ASSET_PREFIX=fazer-ai-reader_${VERSION}_${TARGET}"
             echo "RELEASE_DOWNLOAD=https://github.com/${{ github.repository }}/releases/download/v${VERSION}"
           } >> "$GITHUB_ENV"
 
@@ -362,7 +364,7 @@ jobs:
           otool -L "$DEST/espeak-ng"
 
           # License texts, SOURCE.txt and PROVENANCE.json next to the binaries.
-          bun scripts/ci/bundle-espeak-licenses.ts "$DEST" "$RUNNER_TEMP/gpl/provenance.json" --asset-url "$RELEASE_DOWNLOAD/$GPL_SOURCES_ASSET"
+          bun scripts/ci/bundle-espeak-licenses.ts "$DEST" "$RUNNER_TEMP/gpl/provenance.json" --release-download "$RELEASE_DOWNLOAD" --asset-prefix "$SOURCE_ASSET_PREFIX" --env-out "$GITHUB_ENV"
 
           # Codesign all bundled binaries with hardened runtime and secure
           # timestamp.  Apple notarization rejects unsigned executables and
@@ -430,7 +432,7 @@ jobs:
             echo "patchelf not available — relying on LD_LIBRARY_PATH at runtime"
           fi
 
-          bun scripts/ci/bundle-espeak-licenses.ts "$DEST" "$RUNNER_TEMP/gpl/provenance.json" --asset-url "$RELEASE_DOWNLOAD/$GPL_SOURCES_ASSET"
+          bun scripts/ci/bundle-espeak-licenses.ts "$DEST" "$RUNNER_TEMP/gpl/provenance.json" --release-download "$RELEASE_DOWNLOAD" --asset-prefix "$SOURCE_ASSET_PREFIX" --env-out "$GITHUB_ENV"
           LD_LIBRARY_PATH="$DEST" "$DEST/espeak-ng" --path=src-tauri/resources -q -x -v pt-br "teste de leitura"
 
       - name: Bundle espeak-ng binary (Windows)
@@ -471,7 +473,7 @@ jobs:
           for f in "$DEST"/*; do FILES+=("$(basename "$f")"); done
           # GPL-3: every copied file comes from the pinned MSI. Fails otherwise.
           bun scripts/ci/espeak-provenance.ts msi "$RUNNER_TEMP/gpl/provenance.json" --msi espeak-ng.msi "${FILES[@]}"
-          bun scripts/ci/bundle-espeak-licenses.ts "$DEST" "$RUNNER_TEMP/gpl/provenance.json" --asset-url "$RELEASE_DOWNLOAD/$GPL_SOURCES_ASSET"
+          bun scripts/ci/bundle-espeak-licenses.ts "$DEST" "$RUNNER_TEMP/gpl/provenance.json" --release-download "$RELEASE_DOWNLOAD" --asset-prefix "$SOURCE_ASSET_PREFIX" --env-out "$GITHUB_ENV"
           "$DEST/espeak-ng.exe" --path=src-tauri/resources -q -x -v pt-br "teste de leitura"
 
       # The exact GPL sources of this build, packed as its release asset.
@@ -536,7 +538,9 @@ jobs:
           bun "$GITHUB_WORKSPACE/scripts/ci/appimage-licenses.ts" squashfs-root \
             "$RUNNER_TEMP/gpl/appimage-provenance.json" \
             --main-binary "$MAIN_BINARY" \
-            --asset-url "$RELEASE_DOWNLOAD/$APPIMAGE_SOURCES_ASSET"
+            --release-download "$RELEASE_DOWNLOAD" \
+            --asset-prefix "$SOURCE_ASSET_PREFIX" \
+            --env-out "$GITHUB_ENV"
 
           if [[ "$(uname -m)" == "aarch64" ]]; then
             TOOL_ARCH="aarch64"
@@ -587,8 +591,13 @@ jobs:
             ubuntu*) EXTRA=(--appimage-sources "$RUNNER_TEMP/gpl/$APPIMAGE_SOURCES_ASSET") ;;
           esac
           bun scripts/release/verify-bundle.ts "${INSTALLERS[@]}" \
-            --sources "$RUNNER_TEMP/gpl/$GPL_SOURCES_ASSET" ${EXTRA[@]+"${EXTRA[@]}"}
+            --sources "$RUNNER_TEMP/gpl/$GPL_SOURCES_ASSET" ${EXTRA[@]+"${EXTRA[@]}"} \
+            --notices src-tauri/resources/THIRD-PARTY-NOTICES.txt
 
+      # Sources first, kept when already there (their names change with
+      # their content), then the manifest that maps each installer to its
+      # sources, then the installers. Every upload is confirmed complete, and
+      # a failure stops before any installer reaches the draft.
       - name: Upload to the release
         if: inputs.release-id != ''
         shell: bash
@@ -596,20 +605,34 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          FILES=()
+          REPO="${{ github.repository }}"
+          RELEASE_ID="${{ inputs.release-id }}"
+          SOURCES=("$RUNNER_TEMP/gpl/$GPL_SOURCES_ASSET")
+          APPIMAGE=()
+          case "${{ inputs.platform }}" in
+            ubuntu*)
+              SOURCES+=("$RUNNER_TEMP/gpl/$APPIMAGE_SOURCES_ASSET")
+              APPIMAGE=(--appimage "$APPIMAGE_SOURCES_ASSET")
+              ;;
+          esac
+          bun scripts/release/upload-assets.ts --repo "$REPO" --release-id "$RELEASE_ID" \
+            --immutable "${SOURCES[@]}"
+
+          INSTALLERS=()
           # The .app is verified, and ships inside the .dmg.
           while IFS= read -r f; do
             case "$f" in
               *.app) ;;
-              *) FILES+=("$f") ;;
+              *) INSTALLERS+=("$f") ;;
             esac
           done < "$RUNNER_TEMP/installers.txt"
-          FILES+=("$RUNNER_TEMP/gpl/$GPL_SOURCES_ASSET")
-          case "${{ inputs.platform }}" in
-            ubuntu*) FILES+=("$RUNNER_TEMP/gpl/$APPIMAGE_SOURCES_ASSET") ;;
-          esac
-          bun scripts/release/upload-assets.ts --repo "${{ github.repository }}" \
-            --release-id "${{ inputs.release-id }}" "${FILES[@]}"
+          MANIFEST="$RUNNER_TEMP/gpl/${SOURCE_ASSET_PREFIX}_sources.json"
+          bun scripts/release/release-manifest.ts write --out "$MANIFEST" \
+            --gpl "$GPL_SOURCES_ASSET" ${APPIMAGE[@]+"${APPIMAGE[@]}"} "${INSTALLERS[@]}"
+          bun scripts/release/upload-assets.ts --repo "$REPO" --release-id "$RELEASE_ID" "$MANIFEST"
+
+          bun scripts/release/upload-assets.ts --repo "$REPO" --release-id "$RELEASE_ID" \
+            "${INSTALLERS[@]}"
 
       - name: Upload artifacts (macOS)
         if: inputs.upload-artifacts && contains(inputs.platform, 'macos')
@@ -643,5 +666,5 @@ jobs:
           path: |
             src-tauri/target/${{ inputs.target != '' && inputs.target != 'x86_64-pc-windows-msvc' && format('{0}/{1}', inputs.target, steps.build-profile.outputs.profile) || steps.build-profile.outputs.profile }}/bundle/msi/*.msi
             src-tauri/target/${{ inputs.target != '' && inputs.target != 'x86_64-pc-windows-msvc' && format('{0}/{1}', inputs.target, steps.build-profile.outputs.profile) || steps.build-profile.outputs.profile }}/bundle/nsis/*.exe
-          retention-days: 30
             ${{ runner.temp }}/gpl/*.tar
+          retention-days: 30

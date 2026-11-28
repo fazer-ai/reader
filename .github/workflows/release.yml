@@ -72,3 +72,23 @@ jobs:
       upload-artifacts: false
       release-id: ${{ needs.create-release.outputs.release-id }}
     secrets: inherit
+
+  # Every installer in the draft has the source assets its SOURCE.txt and
+  # LIBRARIES.txt point at. Publish with the "Publish release" workflow,
+  # which runs the same check first.
+  check-release:
+    permissions:
+      contents: read
+    needs: [create-release, publish-tauri]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+
+      - name: Check the draft
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bun scripts/release/release-manifest.ts check --repo "${{ github.repository }}" --release-id "${{ needs.create-release.outputs.release-id }}"

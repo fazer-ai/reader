@@ -346,6 +346,9 @@ jobs:
           echo "--- espeak-ng dylib references ---"
           otool -L "$DEST/espeak-ng"
 
+          # GPL-3: ship the license texts and the source pointer with the binaries.
+          bash scripts/ci/bundle-espeak-licenses.sh src-tauri/resources/espeak-ng homebrew
+
           # Codesign all bundled binaries with hardened runtime and secure
           # timestamp.  Apple notarization rejects unsigned executables and
           # dylibs inside the app bundle.
@@ -390,6 +393,9 @@ jobs:
             echo "patchelf not available — relying on LD_LIBRARY_PATH at runtime"
           fi
 
+          # GPL-3: ship the license texts and the source pointer with the binaries.
+          bash scripts/ci/bundle-espeak-licenses.sh src-tauri/resources/espeak-ng debian
+
       - name: Bundle espeak-ng binary (Windows)
         if: contains(inputs.platform, 'windows')
         shell: pwsh
@@ -415,6 +421,15 @@ jobs:
             Write-Host "Bundled DLL: $($_.Name)"
           }
           Write-Host "Bundled espeak-ng from: $($bin.FullName)"
+
+      # Own step so Git Bash runs the script (a bare `bash` in pwsh can hit WSL).
+      - name: Bundle espeak-ng licenses (Windows)
+        if: contains(inputs.platform, 'windows')
+        shell: bash
+        run: |
+          set -euo pipefail
+          # GPL-3: ship the license texts and the source pointer with the binaries.
+          bash scripts/ci/bundle-espeak-licenses.sh src-tauri/resources/espeak-ng msi
 
       - name: Build with Tauri
         uses: tauri-apps/tauri-action@v0

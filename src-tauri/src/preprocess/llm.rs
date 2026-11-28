@@ -179,9 +179,17 @@ impl LlmPreprocessor {
         let body: serde_json::Value =
             serde_json::from_slice(&bytes).map_err(|_| "LLM response is not JSON".to_string())?;
         let choice = &body["choices"][0];
-        // Cut off by the token budget: the rewrite would silently drop text.
-        if choice["finish_reason"].as_str() == Some("length") {
-            return Err("LLM output truncated".into());
+        // Only a natural stop is a complete rewrite. "length" was cut off by
+        // the token budget (text would be silently dropped), others
+        // (content_filter, tool_calls) did not produce the rewrite. Servers
+        // that send no finish_reason are accepted.
+        match choice["finish_reason"].as_str() {
+            None | Some("stop") => {}
+            Some("length") => return Err("LLM output truncated".into()),
+            Some(other) => {
+                let other: String = other.chars().take(32).collect();
+                return Err(format!("LLM stopped with finish_reason {other:?}"));
+            }
         }
         choice["message"]["content"]
             .as_str()
@@ -198,14 +206,23 @@ impl TextPreprocessor for LlmPreprocessor {
         if cancel.is_cancelled() {
             return Err("cancelled".into());
         }
-        tauri::async_runtime::block_on(async {
-            let request = std::pin::pin!(self.complete(text));
-            let cancelled = std::pin::pin!(cancel.cancelled());
-            match futures_util::future::select(request, cancelled).await {
-                futures_util::future::Either::Left((result, _)) => result,
-                futures_util::future::Either::Right(_) => Err("cancelled".into()),
-            }
-        })
+        tauri::async_runtime::block_on(unless_cancelled(cancel, self.complete(text)))
+    }
+}
+
+/// Runs `work` unless `cancel` fires first. Cancellation is polled first on
+/// every wake, so a read stopped before the first poll never sends the
+/// request.
+async fn unless_cancelled<T>(
+    cancel: &CancelToken,
+    work: impl std::future::Future<Output = Result<T, String>>,
+) -> Result<T, String> {
+    let cancelled = std::pin::pin!(cancel.cancelled());
+    let request = std::pin::pin!(work);
+    // `select` polls its first future first.
+    match futures_util::future::select(cancelled, request).await {
+        futures_util::future::Either::Left(_) => Err("cancelled".into()),
+        futures_util::future::Either::Right((result, _)) => result,
     }
 }
 
@@ -453,6 +470,38 @@ mod tests {
             started.elapsed()
         );
         assert!(err.contains("cancel"), "{err}");
+    }
+
+    #[test]
+    fn a_cancelled_read_never_starts_the_request() {
+        let cancel = CancelToken::new();
+        cancel.cancel();
+        let started = std::sync::atomic::AtomicBool::new(false);
+        let result = tauri::async_runtime::block_on(unless_cancelled(&cancel, async {
+            started.store(true, std::sync::atomic::Ordering::SeqCst);
+            Ok(())
+        }));
+        assert!(result.unwrap_err().contains("cancel"));
+        assert!(!started.load(std::sync::atomic::Ordering::SeqCst));
+    }
+
+    #[test]
+    fn finish_reason_other_than_stop_is_rejected() {
+        for (reason, ok) in [
+            ("stop", true),
+            ("content_filter", false),
+            ("tool_calls", false),
+        ] {
+            let body = serde_json::json!({
+                "choices": [{"index": 0, "finish_reason": reason,
+                             "message": {"role": "assistant", "content": "Custa zero reais."}}]
+            })
+            .to_string();
+            let (base, _rx) = fake_server(http("200 OK", "", &body), Duration::ZERO);
+            let pre = LlmPreprocessor::from_settings(&settings(&base), None).unwrap();
+            let result = pre.preprocess("Custa R$ 0,00.", &CancelToken::new());
+            assert_eq!(result.is_ok(), ok, "{reason}: {result:?}");
+        }
     }
 
     #[test]

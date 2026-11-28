@@ -189,7 +189,7 @@
         "extraJsonHint": "Opcional. Objeto JSON adicionado a cada requisição, para opções específicas do servidor.",
         "timeout": "Tempo limite (segundos)",
         "responseFormat": "Formato do áudio",
-        "responseFormatHint": "Com PCM, o áudio chega aos poucos e começa a tocar assim que o primeiro pedaço chega. Se o servidor não aceitar, o fazer.ai reader passa para WAV sozinho.",
+        "responseFormatHint": "Com PCM, a reprodução começa enquanto o áudio ainda está chegando. Se o servidor não aceitar, o fazer.ai reader passa para WAV sozinho.",
         "formatPcm": "PCM (streaming)",
         "formatWav": "WAV (arquivo inteiro)",
         "pcmSampleRate": "Taxa de amostragem do PCM (Hz)",

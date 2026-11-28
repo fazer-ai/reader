@@ -313,8 +313,10 @@ fn network_error(e: reqwest::Error) -> FetchError {
 enum Fetched {
     /// PCM, already handed to the sink as it arrived.
     Streamed,
-    /// A whole WAV body, to decode.
-    Wav(Vec<u8>),
+    /// A whole WAV body, to decode. `from_pcm`: PCM was asked for and the
+    /// server refused it or sent WAV; once the WAV decodes, the server is
+    /// remembered as not streaming PCM.
+    Wav { bytes: Vec<u8>, from_pcm: bool },
 }
 
 /// How a response body is read, from its Content-Type.
@@ -381,35 +383,13 @@ async fn fetch_audio<F: FnMut(Vec<f32>, u32) + ?Sized, H: Fn() -> bool + ?Sized>
         has_room,
     )
     .await;
-    match pcm {
-        Err(FetchError::FormatIgnored) => {
-            remember_pcm_unsupported(config);
-        }
-        Err(FetchError::Status(status)) if format_rejected(status) => {
-            let wav = fetch_once(
-                client,
-                config,
-                text,
-                speed,
-                AudioFormat::Wav,
-                max_bytes,
-                on_audio,
-                has_room,
-            )
-            .await;
-            if wav.is_ok() {
-                remember_pcm_unsupported(config);
-            }
-            return wav;
-        }
-        Ok(Fetched::Wav(bytes)) => {
-            // The server ignored the format and sent WAV.
-            remember_pcm_unsupported(config);
-            return Ok(Fetched::Wav(bytes));
-        }
+    let wav_retry = match pcm {
+        Err(FetchError::FormatIgnored) => true,
+        Err(FetchError::Status(status)) if format_rejected(status) => true,
         other => return other,
-    }
-    fetch_once(
+    };
+    debug_assert!(wav_retry);
+    match fetch_once(
         client,
         config,
         text,
@@ -419,7 +399,14 @@ async fn fetch_audio<F: FnMut(Vec<f32>, u32) + ?Sized, H: Fn() -> bool + ?Sized>
         on_audio,
         has_room,
     )
-    .await
+    .await?
+    {
+        Fetched::Wav { bytes, .. } => Ok(Fetched::Wav {
+            bytes,
+            from_pcm: true,
+        }),
+        streamed => Ok(streamed),
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -470,7 +457,12 @@ async fn fetch_once<F: FnMut(Vec<f32>, u32) + ?Sized, H: Fn() -> bool + ?Sized>(
             )
             .await
         }
-        _ => read_whole(response, max_bytes).await.map(Fetched::Wav),
+        _ => read_whole(response, max_bytes)
+            .await
+            .map(|bytes| Fetched::Wav {
+                bytes,
+                from_pcm: format == AudioFormat::Pcm,
+            }),
     }
 }
 
@@ -487,6 +479,13 @@ fn pcm16_to_f32(bytes: &[u8]) -> Vec<f32> {
         .iter()
         .map(|pair| f32::from(i16::from_le_bytes(*pair)) / 32768.0)
         .collect()
+}
+
+/// "RIFF", size, "WAVE": the start of a WAV file.
+const WAV_SIGNATURE_BYTES: usize = 12;
+
+fn is_wav_header(bytes: &[u8]) -> bool {
+    bytes.len() >= WAV_SIGNATURE_BYTES && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WAVE"
 }
 
 /// Hands PCM to `on_audio` as it arrives. A body that turns out to be a WAV
@@ -522,13 +521,16 @@ async fn stream_pcm<F: FnMut(Vec<f32>, u32) + ?Sized, H: Fn() -> bool + ?Sized>(
         }
         pending.extend_from_slice(&chunk);
         if !sniffed {
-            if pending.len() < 4 {
+            if pending.len() < WAV_SIGNATURE_BYTES {
                 continue;
             }
             sniffed = true;
-            if pending.starts_with(b"RIFF") {
-                let rest = read_whole_stream(body, pending, max_bytes).await?;
-                return Ok(Fetched::Wav(rest));
+            if is_wav_header(&pending) {
+                let bytes = read_whole_stream(body, pending, max_bytes).await?;
+                return Ok(Fetched::Wav {
+                    bytes,
+                    from_pcm: true,
+                });
             }
         }
         // At most one batch per callback, with room awaited before each,
@@ -547,9 +549,6 @@ async fn stream_pcm<F: FnMut(Vec<f32>, u32) + ?Sized, H: Fn() -> bool + ?Sized>(
             pending.drain(..take);
             handed_over = true;
         }
-    }
-    if !sniffed && pending.starts_with(b"RIF") {
-        return Err(FetchError::BadAudio("truncated audio".into()));
     }
     if !pending.len().is_multiple_of(2) {
         return Err(FetchError::BadAudio(
@@ -649,10 +648,16 @@ pub async fn test_synthesis(config: &RemoteConfig, text: &str) -> Result<Synthes
             sample_rate,
         }),
         // Decoding up to 64 MiB is CPU work: keep it off the async workers.
-        Fetched::Wav(bytes) => tauri::async_runtime::spawn_blocking(move || decode_wav(&bytes))
-            .await
-            .map_err(|e| UiError::new("internal").with("detail", e))?
-            .map_err(|e| UiError::new("badAudio").with("detail", e)),
+        Fetched::Wav { bytes, from_pcm } => {
+            let decoded = tauri::async_runtime::spawn_blocking(move || decode_wav(&bytes))
+                .await
+                .map_err(|e| UiError::new("internal").with("detail", e))?
+                .map_err(|e| UiError::new("badAudio").with("detail", e))?;
+            if from_pcm {
+                remember_pcm_unsupported(config);
+            }
+            Ok(decoded)
+        }
     }
 }
 
@@ -727,8 +732,12 @@ impl SpeechEngine for RemoteEngine {
             control.keep_going,
         ))
         .map_err(|e| e.into_engine_error(self.config.timeout_secs))?;
-        if let Fetched::Wav(bytes) = fetched {
+        if let Fetched::Wav { bytes, from_pcm } = fetched {
             let result = decode_wav(&bytes)?;
+            // Only a WAV that decodes says the server does not stream PCM.
+            if from_pcm {
+                remember_pcm_unsupported(&self.config);
+            }
             if !result.samples.is_empty() {
                 on_audio(result.samples, result.sample_rate);
             }
@@ -1511,7 +1520,8 @@ mod tests {
         let (url, served) = scripted_server(vec![Scripted::ok(
             "audio/pcm",
             vec![
-                (ms(0), pcm(&[i16::MAX, 0])),
+                // At least the 12 bytes the WAV check needs.
+                (ms(0), pcm(&[i16::MAX, 0, 0, 0, 0, 0])),
                 (ms(300), pcm(&[i16::MIN, 0])),
                 (ms(300), pcm(&[16384, 0])),
             ],
@@ -1528,10 +1538,10 @@ mod tests {
             "audio waited for the body"
         );
         let samples: Vec<f32> = pieces.iter().flat_map(|p| p.1.clone()).collect();
-        assert_eq!(samples.len(), 6);
+        assert_eq!(samples.len(), 10);
         assert!((samples[0] - 1.0).abs() < 1e-3);
-        assert_eq!(samples[2], -1.0);
-        assert!((samples[4] - 0.5).abs() < 1e-3);
+        assert_eq!(samples[6], -1.0);
+        assert!((samples[8] - 0.5).abs() < 1e-3);
         assert!(pieces.iter().all(|p| p.2 == 24_000));
         let body = served.request.split("\r\n\r\n").nth(1).unwrap();
         let body: serde_json::Value = serde_json::from_str(body).unwrap();
@@ -1684,6 +1694,39 @@ mod tests {
         result.unwrap();
         assert_eq!(pieces.len(), 1, "decoded as one WAV, not played as PCM");
         assert_eq!(pieces[0].1.len(), 2400);
+    }
+
+    #[test]
+    fn pcm_that_starts_with_riff_is_still_pcm() {
+        // Two samples that happen to spell "RIFF", then more PCM.
+        let mut body = b"RIFF".to_vec();
+        body.extend(pcm(&[100; 50]));
+        let (url, _served) = scripted_server(vec![Scripted::ok(
+            "audio/pcm",
+            vec![(Duration::ZERO, body.clone())],
+        )]);
+        let mut engine = engine_for(&url);
+        let (result, pieces) = stream_with(&mut engine, &|| true);
+        result.expect("played as PCM");
+        assert_eq!(
+            pieces.iter().map(|p| p.1.len()).sum::<usize>(),
+            body.len() / 2
+        );
+        assert!(engine.streams(), "PCM not given up");
+    }
+
+    #[test]
+    fn a_wav_answer_that_does_not_decode_is_not_remembered() {
+        let mut broken = b"RIFF\x10\0\0\0WAVEjunk".to_vec();
+        broken.extend([0_u8; 16]);
+        let (url, _served) = scripted_server(vec![Scripted::ok(
+            "audio/wav",
+            vec![(Duration::ZERO, broken)],
+        )]);
+        let mut engine = engine_for(&url);
+        let (result, _) = stream_with(&mut engine, &|| true);
+        assert!(result.is_err());
+        assert!(engine.streams(), "a broken WAV is no reason to give up PCM");
     }
 
     #[test]

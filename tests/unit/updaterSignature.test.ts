@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   checkFeed,
+  compareSemver,
   configuredPublicKey,
   EXPECTED_PLATFORMS,
   makeFeed,
@@ -186,6 +187,43 @@ describe("release feed", () => {
     });
     expect(problems).toContain("latest.json is for 1.2.2, expected 1.2.3");
     expect(problems.some((p) => p.startsWith("linux-x86_64: URL"))).toBe(true);
+  });
+});
+
+describe("compareSemver", () => {
+  test("orders versions by SemVer precedence", () => {
+    const ordered = [
+      "1.0.0-alpha",
+      "1.0.0-alpha.1",
+      "1.0.0-alpha.beta",
+      "1.0.0-beta",
+      "1.0.0-beta.2",
+      "1.0.0-beta.11",
+      "1.0.0-rc.1",
+      "1.0.0",
+      "1.0.1",
+      "1.2.0",
+      "26.11.1",
+      "26.11.2",
+      "26.12.0",
+      "100.0.0",
+    ];
+    for (let i = 0; i < ordered.length; i++) {
+      for (let j = 0; j < ordered.length; j++) {
+        expect(Math.sign(compareSemver(ordered[i], ordered[j]))).toBe(
+          Math.sign(i - j),
+        );
+      }
+    }
+  });
+
+  test("ignores a leading v and build metadata", () => {
+    expect(compareSemver("v26.11.1", "26.11.1+build.5")).toBe(0);
+  });
+
+  test("refuses what is not SemVer", () => {
+    expect(() => compareSemver("26.11", "26.11.1")).toThrow("not a SemVer");
+    expect(() => compareSemver("26.11.01", "26.11.1")).toThrow("not a SemVer");
   });
 });
 

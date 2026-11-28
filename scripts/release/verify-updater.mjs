@@ -7,10 +7,15 @@
 //   node scripts/release/verify-updater.mjs file <file> <file.sig>
 //     Exits 0 when <file.sig> is a valid signature of <file>.
 //
-//   node scripts/release/verify-updater.mjs make <asset names> <sig dir> <version> <owner/repo>
+//   node scripts/release/verify-updater.mjs make <asset names> <sig dir> <version> <owner/repo> [pub_date]
 //     Prints latest.json for the release: for each platform in
 //     PLATFORM_ASSETS, the one asset in <asset names> (one name per line)
 //     that matches it, with the signature from <sig dir>/<asset>.sig.
+//     pub_date defaults to now. Passing the one of an existing manifest
+//     makes the output byte-comparable with it.
+//
+//   node scripts/release/verify-updater.mjs newer <candidate> <current>
+//     Exits 0 when <candidate> is a greater SemVer version than <current>.
 //
 //   node scripts/release/verify-updater.mjs feed <latest.json> <assets dir> <version> <owner/repo>
 //     Exits 0 when latest.json is for <version>, has exactly the platforms in
@@ -214,6 +219,44 @@ export function makeFeed({
   };
 }
 
+const SEMVER =
+  /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z.-]+)?$/;
+
+/**
+ * Compares two SemVer versions (a leading "v" is allowed) by precedence:
+ * negative when a < b, zero when equal, positive when a > b. Build metadata
+ * is ignored. Throws on anything that is not SemVer.
+ */
+export function compareSemver(a, b) {
+  const parse = (version) => {
+    const match = SEMVER.exec(String(version).replace(/^v/, ""));
+    if (!match) throw new Error(`not a SemVer version: ${version}`);
+    return {
+      core: match.slice(1, 4).map(BigInt),
+      pre: match[4] === undefined ? [] : match[4].split("."),
+    };
+  };
+  const x = parse(a);
+  const y = parse(b);
+  for (let i = 0; i < 3; i++) {
+    if (x.core[i] !== y.core[i]) return x.core[i] < y.core[i] ? -1 : 1;
+  }
+  // A version without a prerelease ranks above any prerelease of it.
+  if (x.pre.length === 0 || y.pre.length === 0) {
+    return y.pre.length - x.pre.length === 0 ? 0 : x.pre.length === 0 ? 1 : -1;
+  }
+  const numeric = /^\d+$/;
+  for (let i = 0; i < Math.min(x.pre.length, y.pre.length); i++) {
+    const [p, q] = [x.pre[i], y.pre[i]];
+    if (p === q) continue;
+    const [pn, qn] = [numeric.test(p), numeric.test(q)];
+    if (pn && qn) return BigInt(p) < BigInt(q) ? -1 : 1;
+    if (pn !== qn) return pn ? -1 : 1;
+    return p < q ? -1 : 1;
+  }
+  return Math.sign(x.pre.length - y.pre.length);
+}
+
 /** The updater public key configured in src-tauri/tauri.conf.json. */
 export function configuredPublicKey() {
   const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -235,8 +278,20 @@ function main([command, ...args]) {
     console.log(`${basename(file)}: signature verified`);
     return 0;
   }
-  if (command === "make" && args.length === 4) {
-    const [namesFile, sigDir, version, repo] = args;
+  if (command === "newer" && args.length === 2) {
+    const [candidate, current] = args;
+    if (compareSemver(candidate, current) > 0) {
+      console.log(`${candidate} is newer than ${current}`);
+      return 0;
+    }
+    console.error(`${candidate} is not newer than ${current}`);
+    return 1;
+  }
+  if (command === "make" && (args.length === 4 || args.length === 5)) {
+    const [namesFile, sigDir, version, repo, pubDate] = args;
+    if (pubDate !== undefined && Number.isNaN(Date.parse(pubDate))) {
+      throw new Error(`not a date: ${pubDate}`);
+    }
     const assetNames = readFileSync(namesFile, "utf8")
       .split(/\r?\n/)
       .filter(Boolean);
@@ -249,7 +304,7 @@ function main([command, ...args]) {
       },
       version,
       repo,
-      pubDate: new Date().toISOString(),
+      pubDate: pubDate ?? new Date().toISOString(),
     });
     console.log(JSON.stringify(feed, null, 2));
     return 0;
@@ -275,7 +330,7 @@ function main([command, ...args]) {
     return 0;
   }
   console.error(
-    "usage: verify-updater.mjs file <file> <file.sig> | make <asset names> <sig dir> <version> <owner/repo> | feed <latest.json> <assets dir> <version> <owner/repo>",
+    "usage: verify-updater.mjs file <file> <file.sig> | make <asset names> <sig dir> <version> <owner/repo> [pub_date] | feed <latest.json> <assets dir> <version> <owner/repo> | newer <candidate> <current>",
   );
   return 2;
 }

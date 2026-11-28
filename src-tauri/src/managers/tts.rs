@@ -16,12 +16,12 @@ use tauri::path::BaseDirectory;
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::audio_feedback;
-use crate::audio_toolkit::audio::FrameResampler;
 use crate::managers::chunk_timing::{format_chunk_playback, format_chunk_timing, ChunkTiming};
 use crate::managers::engine_slot::{CheckedOut, Checkout, EngineSlot, LoadWait};
 use crate::managers::history::HistoryManager;
 use crate::managers::model::{EngineType, ModelManager};
 use crate::managers::request_state::RequestState;
+use crate::managers::resample::SincResampler;
 use crate::preprocess::llm::{resolve_api_key, snapshot_with_key, MAX_TIMEOUT_MS, MIN_TIMEOUT_MS};
 use crate::preprocess::pipeline::PreprocessOutcome;
 use crate::preprocess::{CancelToken, ChunkSource, LlmPreprocessor, TextPreprocessor};
@@ -1157,6 +1157,19 @@ impl TTSManager {
                         // `has_room`), so this only waits for a large piece
                         // handed over whole (a WAV body, a local engine).
                         let mut room = || loop {
+                            // Playback starts as soon as enough is queued,
+                            // even in the middle of a large piece, so the
+                            // queue limit below always has a consumer.
+                            if !started_playback && gauge.queued_secs() >= STREAM_START_BUFFER_SECS
+                            {
+                                let synth_secs =
+                                    total_synth_secs + synth_start.elapsed().as_secs_f32();
+                                if !start_playback(chunk_index, gauge.queued_secs(), synth_secs) {
+                                    stopped.set(true);
+                                    return false;
+                                }
+                                started_playback = true;
+                            }
                             if !gauge.over(MAX_QUEUED_AHEAD_IN_PUSH_SECS) {
                                 return true;
                             }
@@ -1171,6 +1184,8 @@ impl TTSManager {
                                 over_budget.set(true);
                                 return;
                             }
+                            // Stopped, or starting playback found the read
+                            // stopped (`stopped` is set, cleaned up there).
                             Err(PushStop::Cancelled) => return,
                         }
                         if !started_playback && output.queued_secs() >= STREAM_START_BUFFER_SECS {
@@ -1548,8 +1563,6 @@ enum PushStop {
 /// Audio is handed on in blocks of at most this much (at the read's rate),
 /// so a long piece at another rate is never converted all at once.
 const PUSH_BLOCK_SECS: f64 = 0.25;
-/// Frames the resampler hands over (at the read's rate).
-const RESAMPLER_FRAME: Duration = Duration::from_millis(20);
 
 /// A read's audio before the player: brought to one sample rate (the first
 /// chunk's) with a band-limited resampler, checked against the read's audio
@@ -1558,9 +1571,12 @@ struct AudioPrep {
     joiner: ChunkJoiner,
     rate: Option<u32>,
     /// Converts the current chunk when its rate differs from the read's.
-    resampler: Option<(u32, FrameResampler)>,
+    resampler: Option<(u32, SincResampler)>,
     received_secs: f64,
     budget_secs: f64,
+    /// Samples held here (crossfade tail, resampler history, at the read's
+    /// rate), published after each block so the queue limit counts them.
+    held: Arc<AtomicU64>,
 }
 
 impl AudioPrep {
@@ -1571,7 +1587,24 @@ impl AudioPrep {
             resampler: None,
             received_secs: 0.0,
             budget_secs,
+            held: Arc::new(AtomicU64::new(0)),
         }
+    }
+
+    /// Samples held back (crossfade, resampler history), at the read's rate.
+    fn held(&self) -> u64 {
+        let joined = (self.joiner.tail.len() + self.joiner.head.len()) as u64;
+        let resampling = match (&self.resampler, self.rate) {
+            (Some((from, resampler)), Some(to)) => {
+                resampler.held() as u64 * u64::from(to) / u64::from((*from).max(1)) + 1
+            }
+            _ => 0,
+        };
+        joined + resampling
+    }
+
+    fn publish_held(&self) {
+        self.held.store(self.held(), Ordering::Relaxed);
     }
 
     fn rate(&self) -> Option<u32> {
@@ -1610,7 +1643,9 @@ impl AudioPrep {
             }
             self.received_secs += piece_secs;
             if rate == read_rate {
-                emit(self.joiner.push(piece));
+                let ready = self.joiner.push(piece);
+                self.publish_held();
+                emit(ready);
                 continue;
             }
             if self
@@ -1618,15 +1653,13 @@ impl AudioPrep {
                 .as_ref()
                 .is_none_or(|(from, _)| *from != rate)
             {
-                self.resampler = Some((
-                    rate,
-                    FrameResampler::new(rate as usize, read_rate as usize, RESAMPLER_FRAME),
-                ));
+                self.resampler = Some((rate, SincResampler::new(rate, read_rate)));
             }
             let (_, resampler) = self.resampler.as_mut().expect("set above");
             let joiner = &mut self.joiner;
             let mut ready = Vec::new();
-            resampler.push(piece, |frame| ready.extend(joiner.push(frame)));
+            resampler.push(piece, &mut |frame| ready.extend(joiner.push(frame)));
+            self.publish_held();
             emit(ready);
         }
         Ok(())
@@ -1638,14 +1671,19 @@ impl AudioPrep {
         if let Some((_, mut resampler)) = self.resampler.take() {
             let joiner = &mut self.joiner;
             let mut ready = Vec::new();
-            resampler.finish(|frame| ready.extend(joiner.push(frame)));
+            resampler.finish(&mut |frame| ready.extend(joiner.push(frame)));
+            self.publish_held();
             emit(ready);
         }
-        emit(self.joiner.finish_chunk());
+        let ready = self.joiner.finish_chunk();
+        self.publish_held();
+        emit(ready);
     }
 
     fn flush(&mut self) -> Vec<f32> {
-        self.joiner.flush()
+        let ready = self.joiner.flush();
+        self.publish_held();
+        ready
     }
 }
 
@@ -1659,6 +1697,8 @@ struct QueueGauge {
     played: Arc<AtomicU64>,
     /// The read's sample rate, 0 until the first audio.
     rate: Arc<std::sync::atomic::AtomicU32>,
+    /// Samples held before the player (see [`AudioPrep::held`]).
+    held: Arc<AtomicU64>,
 }
 
 impl QueueGauge {
@@ -1675,17 +1715,20 @@ impl QueueGauge {
     }
 
     /// Seconds of audio waiting in the player.
+    /// Seconds of audio waiting: in the player, plus what is held back
+    /// before it (crossfade tail, resampler history).
     fn ahead_secs(&self) -> f32 {
         let appended = self.appended.load(Ordering::Relaxed);
         let played = self.played.load(Ordering::Relaxed);
-        appended.saturating_sub(played) as f32 / self.rate() as f32
+        let held = self.held.load(Ordering::Relaxed);
+        (appended.saturating_sub(played) + held) as f32 / self.rate() as f32
     }
 
-    /// Whether more than `limit` seconds wait in a player that is playing
-    /// (before playback starts nothing is consumed, and the start must not
-    /// wait on itself).
+    /// Whether more than `limit` seconds are waiting. Applies from the first
+    /// sample on: playback starts long before (STREAM_START_BUFFER_SECS), so
+    /// a paused or stalled player is the only thing that makes this wait.
     fn over(&self, limit: f32) -> bool {
-        self.played.load(Ordering::Relaxed) > 0 && self.ahead_secs() > limit
+        self.ahead_secs() > limit
     }
 }
 
@@ -1744,11 +1787,24 @@ struct AudioSender {
 
 impl ReadOutput {
     fn new(sink: Arc<Player>, history: Option<Arc<HistoryManager>>) -> Self {
+        Self::with_budget(sink, history, MAX_READ_AUDIO_SECS)
+    }
+
+    fn with_budget(
+        sink: Arc<Player>,
+        history: Option<Arc<HistoryManager>>,
+        budget_secs: f64,
+    ) -> Self {
+        let prep = AudioPrep::new(budget_secs);
+        let gauge = QueueGauge {
+            held: Arc::clone(&prep.held),
+            ..QueueGauge::default()
+        };
         Self {
-            prep: AudioPrep::new(MAX_READ_AUDIO_SECS),
+            prep,
             sender: AudioSender {
                 sink,
-                gauge: QueueGauge::default(),
+                gauge,
                 history,
                 spool: None,
                 spool_failed: false,
@@ -2793,7 +2849,7 @@ fn split_breaks_numeric_connector(text: &str, idx: usize) -> bool {
 mod tests {
     use super::{
         apply_chunk_audio, player_starved, playing_entry, AudioPrep, ChunkAudio, OverlayEntry,
-        PushStop, ReadOutput,
+        PushStop, ReadOutput, PUSH_BLOCK_SECS,
     };
     use super::{
         apply_crossfade, chunk_target_chars, estimate_kokoro_style_index, find_split_index,
@@ -3166,6 +3222,70 @@ mod tests {
     }
 
     #[test]
+    fn a_short_chunk_at_an_odd_rate_reaches_the_player() {
+        // A 192 kHz read, then half a second of WAV at 191999 Hz.
+        let mut prep = AudioPrep::new(3600.0);
+        prep.begin_chunk();
+        push_all(&mut prep, &[0.0; 19_200], 192_000).unwrap();
+        finish_all(&mut prep);
+        prep.begin_chunk();
+        let mut out = push_all(&mut prep, &tone(1_000.0, 191_999, 0.5), 191_999).unwrap();
+        out.extend(finish_all(&mut prep));
+        out.extend(prep.flush());
+        let secs = out.len() as f32 / 192_000.0;
+        assert!((0.49..0.52).contains(&secs), "{secs}s reached the player");
+        assert!(rms(&out[20_000..out.len() - 20_000]) > 0.3);
+    }
+
+    /// Short high-rate chunks (held entirely in the crossfade tail), then a
+    /// long low-rate fallback, into a paused player that never consumes:
+    /// what waits (in the player plus held back) never passes the limit by
+    /// more than one block.
+    #[test]
+    fn queued_audio_never_passes_the_limit_with_a_paused_player() {
+        const LIMIT: f32 = 2.0;
+        /// Sample rate and length of a chunk's audio.
+        type Chunk = (u32, usize);
+        let scenarios: &[(&[Chunk], Chunk)] = &[
+            (&[(192_000, 100)], (8_000, 8_000 * 600)),
+            (&[(192_000, 50), (192_000, 200)], (8_000, 8_000 * 120)),
+            (&[(191_999, 150)], (22_050, 22_050 * 60)),
+            (&[(44_100, 4_410)], (8_000, 8_000 * 300)),
+            (&[(24_000, 100)], (192_000, 192_000 * 30)),
+            (&[(8_000, 100)], (191_999, 191_999 * 30)),
+        ];
+        for (first, fallback) in scenarios {
+            let (player, _queue) = rodio::Player::new();
+            player.pause();
+            let mut output = ReadOutput::with_budget(Arc::new(player), None, 7_200.0);
+            let gauge = output.gauge();
+            let worst = std::cell::Cell::new(0.0_f32);
+            let mut room = || {
+                worst.set(worst.get().max(gauge.ahead_secs()));
+                !gauge.over(LIMIT)
+            };
+            for (rate, len) in first.iter() {
+                output.begin_chunk();
+                output.push(&vec![0.1; *len], *rate, &mut room).unwrap();
+                output.finish_chunk();
+            }
+            output.begin_chunk();
+            let (rate, len) = fallback;
+            let stop = output.push(&vec![0.1; *len], *rate, &mut room);
+            assert_eq!(
+                stop,
+                Err(PushStop::Cancelled),
+                "{first:?} then {fallback:?}"
+            );
+            let worst = worst.get().max(gauge.ahead_secs());
+            assert!(
+                worst <= LIMIT + PUSH_BLOCK_SECS as f32 + 0.02,
+                "{first:?} then {fallback:?}: {worst:.2}s waiting"
+            );
+        }
+    }
+
+    #[test]
     fn queued_audio_is_measured_against_what_the_player_consumed() {
         let (player, mut queue) = rodio::Player::new();
         player.play();
@@ -3174,19 +3294,16 @@ mod tests {
         output.push(&[0.2; 48_240], 24_000, &mut || true).unwrap();
         // 240 samples are held back for the next crossfade.
         assert_eq!(output.appended(), 48_000);
-        assert!((output.queued_ahead_secs() - 2.0).abs() < 1e-3);
+        // The held crossfade tail counts as waiting, from the first sample.
+        assert!((output.queued_ahead_secs() - 48_240.0 / 24_000.0).abs() < 1e-3);
         let gauge = output.gauge();
-        assert!(
-            !gauge.over(1.0),
-            "nothing consumed yet: playback not started"
-        );
+        assert!(gauge.over(2.0) && !gauge.over(2.1));
         for _ in 0..12_000 {
             queue.next();
         }
         let played = output.played().load(std::sync::atomic::Ordering::SeqCst);
         assert_eq!(played, 12_000);
-        assert!((output.queued_ahead_secs() - 1.5).abs() < 1e-3);
-        assert!(gauge.over(1.0) && !gauge.over(2.0));
+        assert!(gauge.over(1.5) && !gauge.over(1.6));
         assert!(output.take_spool().is_none(), "no history manager, no file");
     }
 

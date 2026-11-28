@@ -973,11 +973,14 @@ impl TTSManager {
                         clear_sink_if_owned_by_request(&current_sink, request_id);
                         return false;
                     }
+                    // `chunk_index` is the first chunk with audio (one
+                    // without any never starts playback): its text is the
+                    // one the overlay updater counts as shown.
                     let entered = requests
                         .with_owned(request_id, || {
                             lifecycle_state
                                 .store(TtsLifecycleState::Speaking as u8, Ordering::SeqCst);
-                            show_speaking_overlay(&app_handle, chunks.first().cloned());
+                            show_speaking_overlay(&app_handle, chunks.get(chunk_index).cloned());
                         })
                         .is_some();
                     if !entered {

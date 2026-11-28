@@ -137,10 +137,12 @@ pub async fn set_llm_preprocess_settings(
             &PREPROCESS_WRITE_LOCK,
             || peek_settings(&app).llm_preprocess.base_url,
             |settings| update_settings(&app, |s| s.llm_preprocess = settings),
-            settings,
-            api_key.as_deref(),
+            SaveRequest {
+                settings,
+                api_key: api_key.as_deref(),
+                deadline,
+            },
             secrets::backend(),
-            deadline,
         )
     });
     // The worker gives up by itself while queued or before touching the
@@ -157,6 +159,14 @@ pub async fn set_llm_preprocess_settings(
     }
 }
 
+/// One preprocessing save: the new settings, the key change (see
+/// [`set_llm_preprocess_settings`]) and when the command stops waiting.
+struct SaveRequest<'a> {
+    settings: LlmPreprocessSettings,
+    api_key: Option<&'a str>,
+    deadline: Instant,
+}
+
 /// Applies the key change to the keychain, then publishes the settings,
 /// with a revision write in progress the whole time and other saves
 /// excluded, but without the global settings lock around the keychain I/O.
@@ -167,11 +177,14 @@ fn save_settings(
     serial: &Mutex<()>,
     previous_base_url: impl FnOnce() -> String,
     publish: impl FnOnce(LlmPreprocessSettings),
-    settings: LlmPreprocessSettings,
-    api_key: Option<&str>,
+    request: SaveRequest<'_>,
     secrets: &dyn SecretBackend,
-    deadline: Instant,
 ) -> Result<(), String> {
+    let SaveRequest {
+        settings,
+        api_key,
+        deadline,
+    } = request;
     // Waits for an earlier save only until `deadline`: past it, the command
     // already answered, and a save that then went through would change the
     // settings behind the person's back.
@@ -474,10 +487,12 @@ mod tests {
             &serial,
             || A.to_string(),
             |s| published = Some(s),
-            settings(B),
-            Some("sk-b"),
+            SaveRequest {
+                settings: settings(B),
+                api_key: Some("sk-b"),
+                deadline: Instant::now() + Duration::from_secs(5),
+            },
             &backend,
-            Instant::now() + Duration::from_secs(5),
         )
         .unwrap();
         assert_eq!(published, Some(settings(B)));
@@ -490,10 +505,12 @@ mod tests {
             &serial,
             || A.to_string(),
             |s| published = Some(s),
-            settings(A),
-            Some("sk"),
+            SaveRequest {
+                settings: settings(A),
+                api_key: Some("sk"),
+                deadline: Instant::now() + Duration::from_secs(5),
+            },
             &FailingBackend,
-            Instant::now() + Duration::from_secs(5),
         )
         .is_err());
         assert!(published.is_none());
@@ -516,10 +533,12 @@ mod tests {
                 serial,
                 || A.to_string(),
                 |s| *published.lock().unwrap() = Some(s),
-                settings(B),
-                Some("sk-b"),
+                SaveRequest {
+                    settings: settings(B),
+                    api_key: Some("sk-b"),
+                    deadline: Instant::now() + Duration::from_millis(50),
+                },
                 secrets,
-                Instant::now() + Duration::from_millis(50),
             )
         });
         std::thread::sleep(Duration::from_millis(200));

@@ -110,14 +110,19 @@ pub struct PreprocessCache {
     max_bytes: u64,
     max_age: Duration,
     /// Bytes on disk as last counted plus what this process wrote since,
-    /// `None` until the first write counts the directory. Writes and
-    /// eviction run under this lock.
+    /// `None` until the first write counts the directory. Writes, eviction,
+    /// clear and every inspect-then-delete (expiry, unreadable entries) run
+    /// under this lock, so a deletion never hits a rewrite made after the
+    /// inspection.
     approx_bytes: Mutex<Option<u64>>,
     /// Bumped by every clear: a write whose completion began before it is
     /// dropped (checked under `approx_bytes`).
     generation: AtomicU64,
     /// When expired entries were last swept; `None` until the first use.
     last_sweep: Mutex<Option<Instant>>,
+    /// Runs between the inspection and the deletion of [`Self::remove_if`].
+    #[cfg(test)]
+    before_remove: Mutex<Option<Box<dyn Fn() + Send>>>,
 }
 
 fn now_secs() -> u64 {
@@ -150,6 +155,8 @@ impl PreprocessCache {
             approx_bytes: Mutex::new(None),
             generation: AtomicU64::new(0),
             last_sweep: Mutex::new(None),
+            #[cfg(test)]
+            before_remove: Mutex::new(None),
         }
     }
 
@@ -174,14 +181,35 @@ impl PreprocessCache {
     }
 
     fn sweep_expired(&self) {
-        let now = now_secs();
         for file in self.scan() {
-            let expired = read_created(&file.path)
-                .is_none_or(|created| now.saturating_sub(created) > self.max_age.as_secs());
-            if expired {
-                self.remove_file(&file.path);
-            }
+            self.remove_if(&file.path, |path| {
+                read_created(path).is_none_or(|created| self.expired(created))
+            });
         }
+    }
+
+    fn expired(&self, created: u64) -> bool {
+        now_secs().saturating_sub(created) > self.max_age.as_secs()
+    }
+
+    /// Deletes `path` if `stale` holds for what is on disk now. The check
+    /// and the deletion run under the write lock: an entry rewritten after
+    /// an earlier look is judged again, and kept.
+    fn remove_if(&self, path: &Path, stale: impl FnOnce(&Path) -> bool) -> bool {
+        let _writes = self.approx_bytes.lock().unwrap_or_else(|p| p.into_inner());
+        if !stale(path) {
+            return false;
+        }
+        #[cfg(test)]
+        if let Some(hook) = self
+            .before_remove
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+        {
+            hook();
+        }
+        self.remove_file(path)
     }
 
     fn entry_path(&self, key: &str) -> Option<PathBuf> {
@@ -197,12 +225,18 @@ impl PreprocessCache {
             Err(_) => return None,
         };
         let Some((created, text)) = parse_entry(&raw) else {
-            log::warn!("Removing an unreadable preprocessing cache entry");
-            self.remove_file(&path);
+            let removed = self.remove_if(&path, |path| {
+                fs::read(path).is_ok_and(|raw| parse_entry(&raw).is_none())
+            });
+            if removed {
+                log::warn!("Removed an unreadable preprocessing cache entry");
+            }
             return None;
         };
-        if now_secs().saturating_sub(created) > self.max_age.as_secs() {
-            self.remove_file(&path);
+        if self.expired(created) {
+            self.remove_if(&path, |path| {
+                read_created(path).is_some_and(|created| self.expired(created))
+            });
             return None;
         }
         // Least recently used is judged by modification time.
@@ -584,6 +618,52 @@ mod tests {
         assert!(!old_path.exists(), "expired entry swept");
         assert!(reopened.entry_path(&new_key).unwrap().exists());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// An expired entry is rewritten while it is being removed (the
+    /// rewrite starts between the inspection and the deletion): the
+    /// rewrite survives.
+    fn rewrite_during_removal(name: &str, remove: impl FnOnce(&PreprocessCache, &str)) {
+        let dir = temp_dir(name);
+        let cache = std::sync::Arc::new(PreprocessCache::new(dir.clone()));
+        let key = cache_key("velho", &parts("p", "m", ORIGIN));
+        cache.put(&key, "velho");
+        let path = cache.entry_path(&key).unwrap();
+        let old = now_secs() - 31 * 24 * 60 * 60;
+        fs::write(&path, format!("{MAGIC}\n{FORMAT_VERSION}\n{old}\nvelho")).unwrap();
+        let writer: std::sync::Arc<Mutex<Option<std::thread::JoinHandle<()>>>> =
+            std::sync::Arc::default();
+        {
+            let weak = std::sync::Arc::downgrade(&cache);
+            let writer = std::sync::Arc::clone(&writer);
+            let key = key.clone();
+            *cache.before_remove.lock().unwrap() = Some(Box::new(move || {
+                let cache = weak.upgrade().unwrap();
+                let key = key.clone();
+                *writer.lock().unwrap() = Some(std::thread::spawn(move || {
+                    cache.put(&key, "novo");
+                }));
+                // Time for the rewrite to land, if nothing holds it off.
+                std::thread::sleep(Duration::from_millis(100));
+            }));
+        }
+        remove(&cache, &key);
+        writer.lock().unwrap().take().unwrap().join().unwrap();
+        *cache.before_remove.lock().unwrap() = None;
+        assert_eq!(cache.get(&key).as_deref(), Some("novo"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_sweep_never_deletes_a_rewrite_made_after_it_looked() {
+        rewrite_during_removal("sweep-race", |cache, _| cache.sweep_expired());
+    }
+
+    #[test]
+    fn a_read_never_deletes_a_rewrite_made_after_it_looked() {
+        rewrite_during_removal("get-race", |cache, key| {
+            assert_eq!(cache.get(key), None);
+        });
     }
 
     #[test]

@@ -54,9 +54,11 @@ const PASSES: &[Pass] = &[
     units,
     ranges,
     roman_numerals,
+    // Before numbers, so a number inside a domain is read with it in one
+    // pass ("loja-123.com"), as in a URL host.
+    domains,
     numbers,
     symbols,
-    domains,
     acronyms,
 ];
 
@@ -1446,6 +1448,8 @@ mod tests {
             "Escreva para suporte arroba fazer ponto êi ai ou para contato arroba empresa ponto com ponto bê erre com o assunto 'dúvida'.",
         ),
         ("www.google.com", "google ponto com"),
+        ("loja-123.com", "loja traço cento e vinte e três ponto com"),
+        ("Compre em loja-123.com.br hoje", "Compre em loja traço cento e vinte e três ponto com ponto bê erre hoje"),
         // Acronyms: spelled unless pronounceable as a word.
         (
             "A LGPD exige que o CNPJ e o CPF sejam tratados com cuidado pelo DPO da empresa.", // b11

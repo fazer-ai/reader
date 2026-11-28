@@ -350,7 +350,7 @@ pub fn read_config(dir: &Path) -> Result<Option<RemoteConfig>, UiError> {
 pub fn write_config(dir: &Path, config: &RemoteConfig) -> Result<(), UiError> {
     let json = serde_json::to_string_pretty(config)
         .map_err(|e| UiError::new("writeFailed").with("detail", e))?;
-    write_raw(dir, &format!("{json}\n"))
+    write_file(dir, CONFIG_FILE, &format!("{json}\n"))
 }
 
 #[cfg(test)]
@@ -358,11 +358,13 @@ thread_local! {
     /// Test seam: how many more config writes succeed on this thread
     /// before the rest fail (`None`: all succeed).
     static WRITES_LEFT: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+    /// Test seam: everything written to a temp file on this thread.
+    static WRITTEN: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
-/// Replace `config.json` with `json` (as is), atomically, readable only by
-/// the owner.
-fn write_raw(dir: &Path, json: &str) -> Result<(), UiError> {
+/// Replace `name` in `dir` with `contents`, atomically through a temp file
+/// unique to this write, readable only by the owner.
+fn write_file(dir: &Path, name: &str, json: &str) -> Result<(), UiError> {
     use std::io::Write;
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -375,9 +377,11 @@ fn write_raw(dir: &Path, json: &str) -> Result<(), UiError> {
         }
         WRITES_LEFT.with(|w| w.set(Some(left - 1)));
     }
+    #[cfg(test)]
+    WRITTEN.with(|w| w.borrow_mut().push(json.to_string()));
     std::fs::create_dir_all(dir).map_err(|e| failed(&e))?;
     let tmp = dir.join(format!(
-        "{CONFIG_FILE}.{}.{}.tmp",
+        "{name}.{}.{}.tmp",
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)
     ));
@@ -394,7 +398,7 @@ fn write_raw(dir: &Path, json: &str) -> Result<(), UiError> {
             file.write_all(json.as_bytes())?;
             file.sync_all()
         })
-        .and_then(|_| std::fs::rename(&tmp, config_path(dir)));
+        .and_then(|_| std::fs::rename(&tmp, dir.join(name)));
     if let Err(e) = result {
         let _ = std::fs::remove_file(&tmp);
         return Err(failed(&e));
@@ -457,99 +461,145 @@ pub fn load_config(dir: &Path, store: &dyn SecretStore) -> Result<Option<RemoteC
     let Some(mut config) = read_config(dir)? else {
         return Ok(None);
     };
-    let mut rewrite = false;
-    // The key and the account it moved to in this call, if any.
-    let mut moved: Option<(String, String)> = None;
+    clear_abandoned_temps(dir);
+    // Deletions already recorded go first, whatever happens next (even
+    // with nothing writable): the stale accounts of the config, and the
+    // accounts of migrations that did not finish. A result that cannot be
+    // written leaves the ids on file, and deleting again is harmless.
+    let mut rewrite = retry_stale_deletions(&mut config, store).changed;
+    let mut journal = read_journal(dir);
+    let recorded = journal.len();
+    let current = config.api_key_account.clone();
+    journal.retain(|account| {
+        if current.as_deref() == Some(account.as_str()) {
+            return false;
+        }
+        match store.delete(account) {
+            Ok(()) => false,
+            Err(e) => {
+                log::warn!("could not delete the key of an unfinished migration: {e}");
+                true
+            }
+        }
+    });
+    if journal.len() != recorded {
+        if let Err(e) = write_journal(dir, &journal) {
+            log::warn!("could not record the remote engine key cleanup: {e:?}");
+        }
+    }
+
     match config.api_key.clone().filter(|k| !k.is_empty()) {
         None => config.api_key = None,
         Some(key) => {
+            // The config still holds the key, so it is never rewritten
+            // until the key is in the store (the rewrite drops it).
             let origin = origin_of(&parse_url(&config.base_url)?);
             let account = new_key_account(&origin);
-            // The account goes on file (among the stale ones, the legacy
-            // key kept) before anything is stored under it: if the move
-            // does not finish, a later load deletes the entry, and never
-            // loses track of it.
-            let unstaged = match stage_key_account(dir, &account) {
-                Ok(unstaged) => unstaged,
-                Err(e) => {
-                    log::warn!(
-                        "API key left in config.json, the config could not be written: {e:?}"
-                    );
-                    config.api_key_origin = Some(origin);
-                    return Ok(Some(config));
-                }
-            };
-            config.stale_key_accounts.push(account.clone());
-            match store.set(&account, &key) {
-                Ok(()) => {
-                    // The key is never serialized: the rewrite drops it.
-                    config.api_key = None;
-                    config.api_key_origin = Some(origin);
-                    config.api_key_account = Some(account.clone());
-                    moved = Some((key, account));
-                    rewrite = true;
-                    log::info!("Moved the remote engine API key to the system credential store");
-                }
-                Err(e) => {
-                    log::warn!("API key left in config.json, credential store unavailable: {e}");
-                    // Nothing was stored: the file goes back as it was (if
-                    // that fails too, a later load deletes the account,
-                    // which holds nothing).
-                    let _ = write_raw(dir, &unstaged);
-                    config.stale_key_accounts.retain(|a| *a != account);
-                    config.api_key_origin = Some(origin);
-                    return Ok(Some(config));
-                }
+            config.api_key_origin = Some(origin);
+            // Only the account id goes on file before anything is stored
+            // under it, never the key: if the move does not finish, a
+            // later load deletes the entry instead of losing track of it.
+            journal.push(account.clone());
+            if let Err(e) = write_journal(dir, &journal) {
+                log::warn!(
+                    "API key left in config.json, the migration could not be recorded: {e:?}"
+                );
+                return Ok(Some(config));
             }
+            if let Err(e) = store.set(&account, &key) {
+                log::warn!("API key left in config.json, credential store unavailable: {e}");
+                journal.pop();
+                let _ = write_journal(dir, &journal);
+                return Ok(Some(config));
+            }
+            config.api_key = None;
+            config.api_key_account = Some(account.clone());
+            if let Err(e) = write_config(dir, &config) {
+                // The file still holds the key and will move it again on
+                // the next load, to a new account: take this one back, and
+                // keep the engine working with the key from the file. A
+                // deletion the store refuses stays recorded for later loads.
+                log::warn!("API key left in config.json, the config could not be rewritten: {e:?}");
+                match store.delete(&account) {
+                    Ok(()) => {
+                        journal.pop();
+                        let _ = write_journal(dir, &journal);
+                    }
+                    Err(e) => {
+                        log::warn!("could not delete the remote engine API key just stored: {e}")
+                    }
+                }
+                config.api_key = Some(key);
+                config.api_key_account = None;
+                return Ok(Some(config));
+            }
+            log::info!("Moved the remote engine API key to the system credential store");
+            rewrite = false;
+            // If this fails, the next load finds the account in use and
+            // drops it from the journal.
+            journal.pop();
+            let _ = write_journal(dir, &journal);
         }
     }
-    rewrite |= retry_stale_deletions(&mut config, store).changed;
-    if config.disabled && config.stale_key_accounts.is_empty() {
+    if config.disabled && config.stale_key_accounts.is_empty() && journal.is_empty() {
         remove_config(dir)?;
         return Ok(None);
     }
     if rewrite {
         if let Err(e) = write_config(dir, &config) {
-            let Some((key, account)) = moved else {
-                return Err(e);
-            };
-            // The file still holds the key and will move it again on the
-            // next load, to a new account: take this one back, and keep the
-            // engine working with the key from the file. A deletion the
-            // store refuses is retried by later loads: the account is on
-            // file among the stale ones.
-            log::warn!("API key left in config.json, the config could not be rewritten: {e:?}");
-            if let Err(e) = store.delete(&account) {
-                log::warn!("could not delete the remote engine API key just stored: {e}");
-            }
-            config.api_key = Some(key);
-            config.api_key_account = None;
-            return Ok(Some(config));
+            log::warn!("could not record the remote engine key cleanup: {e:?}");
         }
     }
     Ok(Some(config))
 }
 
-/// Add `account` to the stale accounts of the config on file, leaving the
-/// rest of the file (a legacy key included) as it is. Returns the file as
-/// it was before.
-fn stage_key_account(dir: &Path, account: &str) -> Result<String, UiError> {
-    let failed = |e: &dyn std::fmt::Display| UiError::new("writeFailed").with("detail", e);
-    let raw = std::fs::read_to_string(config_path(dir)).map_err(|e| failed(&e))?;
-    let mut value: serde_json::Value = serde_json::from_str(&raw).map_err(|e| failed(&e))?;
-    let object = value
-        .as_object_mut()
-        .ok_or_else(|| failed(&"config.json is not an object"))?;
-    let stale = object
-        .entry("stale_key_accounts")
-        .or_insert_with(|| serde_json::Value::Array(Vec::new()));
-    let Some(stale) = stale.as_array_mut() else {
-        return Err(failed(&"stale_key_accounts is not a list"));
+/// Accounts of key migrations that did not finish, one per line (ids only,
+/// never a key). Entries are deleted from the store by later loads.
+const JOURNAL_FILE: &str = "staged_key_accounts";
+
+fn read_journal(dir: &Path) -> Vec<String> {
+    std::fs::read_to_string(dir.join(JOURNAL_FILE))
+        .map(|raw| {
+            raw.lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Replace the journal with `accounts`, or delete it when there are none.
+fn write_journal(dir: &Path, accounts: &[String]) -> Result<(), UiError> {
+    if accounts.is_empty() {
+        return match std::fs::remove_file(dir.join(JOURNAL_FILE)) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(UiError::new("writeFailed").with("detail", e)),
+        };
+    }
+    write_file(dir, JOURNAL_FILE, &format!("{}\n", accounts.join("\n")))
+}
+
+/// Removes temp files of writes that were killed before their rename (a
+/// legacy config's may hold a key). Runs under the config lock, so no write
+/// of this app is in flight.
+fn clear_abandoned_temps(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
     };
-    stale.push(serde_json::Value::String(account.to_string()));
-    let json = serde_json::to_string_pretty(&value).map_err(|e| failed(&e))?;
-    write_raw(dir, &format!("{json}\n"))?;
-    Ok(raw)
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        let ours = [CONFIG_FILE, JOURNAL_FILE]
+            .iter()
+            .any(|file| name.starts_with(&format!("{file}.")));
+        if ours && name.ends_with(".tmp") {
+            if let Err(e) = std::fs::remove_file(entry.path()) {
+                log::warn!("could not remove an abandoned temp file {name}: {e}");
+            }
+        }
+    }
 }
 
 /// Fill in `api_key` from the store when the config says a key is stored.
@@ -752,10 +802,17 @@ pub fn remove_all(dir: &Path, store: &dyn SecretStore) -> Result<bool, UiError> 
     };
     let current = config.api_key_account.take();
     config.stale_key_accounts.extend(current);
+    // Accounts of unfinished migrations go with the others.
+    for account in read_journal(dir) {
+        if !config.stale_key_accounts.contains(&account) {
+            config.stale_key_accounts.push(account);
+        }
+    }
     config.api_key = None;
     config.api_key_origin = None;
     config.disabled = true;
     write_config(dir, &config)?;
+    write_journal(dir, &[])?;
     let cleanup = retry_stale_deletions(&mut config, store);
     if !config.stale_key_accounts.is_empty() {
         write_config(dir, &config)?;
@@ -1485,6 +1542,71 @@ pub(crate) mod tests {
         let raw = std::fs::read_to_string(config_path(&dir)).unwrap();
         assert!(!raw.contains("sk-old"), "{raw}");
         assert!(!raw.contains("stale_key_accounts"), "{raw}");
+    }
+
+    #[test]
+    fn a_migration_never_writes_the_key_to_a_temp_file_and_clears_abandoned_ones() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().to_path_buf();
+        let legacy =
+            r#"{"base_url":"http://127.0.0.1:8765/v1","model":"m","voice":"v","api_key":"sk-old"}"#;
+        std::fs::write(config_path(&dir), legacy).unwrap();
+        // Left by a write killed before its rename.
+        let abandoned = dir.join(format!("{CONFIG_FILE}.4242.7.tmp"));
+        std::fs::write(&abandoned, legacy).unwrap();
+        let store = MemoryStore::default();
+        WRITTEN.with(|w| w.borrow_mut().clear());
+        let c = load_config(&dir, &store).unwrap().unwrap();
+        assert!(c.view().has_api_key);
+        let written = WRITTEN.with(|w| w.borrow().clone());
+        assert!(!written.is_empty());
+        for contents in &written {
+            assert!(!contents.contains("sk-old"), "key written: {contents}");
+        }
+        assert!(!abandoned.exists(), "abandoned temp file left");
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            let raw = std::fs::read_to_string(&path).unwrap_or_default();
+            assert!(!raw.contains("sk-old"), "{path:?}: {raw}");
+        }
+    }
+
+    #[test]
+    fn recorded_deletions_are_retried_even_when_nothing_can_be_written() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().to_path_buf();
+        let store = MemoryStore::default();
+        store.set("stranded", "sk-stale").unwrap();
+        let legacy = r#"{"base_url":"http://127.0.0.1:8765/v1","model":"m","voice":"v","api_key":"sk-old","stale_key_accounts":["stranded"]}"#;
+        std::fs::write(config_path(&dir), legacy).unwrap();
+        WRITES_LEFT.with(|w| w.set(Some(0)));
+        let c = load_config(&dir, &store).unwrap().unwrap();
+        WRITES_LEFT.with(|w| w.set(None));
+        assert_eq!(c.api_key.as_deref(), Some("sk-old"), "still usable");
+        assert_eq!(store.count(), 0, "{:?}", store.keys.borrow());
+        // The outcome could not be written: the id stays on file, and
+        // deleting it again is harmless.
+        assert_eq!(std::fs::read_to_string(config_path(&dir)).unwrap(), legacy);
+        let c = load_config(&dir, &store).unwrap().unwrap();
+        assert!(c.view().has_api_key);
+        assert_eq!(store.count(), 1);
+        let raw = std::fs::read_to_string(config_path(&dir)).unwrap();
+        assert!(!raw.contains("stranded"), "{raw}");
+    }
+
+    #[test]
+    fn removing_the_config_deletes_the_keys_of_unfinished_migrations() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("remote");
+        let store = MemoryStore::default();
+        let mut on_disk = config("https://api.example.com/v1", None);
+        on_disk.api_key = None;
+        write_config(&dir, &on_disk).unwrap();
+        store.set("unfinished", "sk").unwrap();
+        write_journal(&dir, &["unfinished".to_string()]).unwrap();
+        assert!(remove_all(&dir, &store).unwrap());
+        assert_eq!(store.count(), 0);
+        assert!(!dir.exists(), "journal or config left behind");
     }
 
     #[test]

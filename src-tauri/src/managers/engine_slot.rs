@@ -150,13 +150,15 @@ impl<E> EngineSlot<E> {
     /// synthesis is in flight and invalidates the slot when it returns true.
     /// Waits for the synthesis in flight, so callers cancel the active read
     /// first. After this returns, no synthesis on the previous engine starts.
-    pub fn switch(&self, change: impl FnOnce() -> bool) -> bool {
+    /// Returns the generation the invalidation created (for the events
+    /// about it), or `None` when nothing changed.
+    pub fn switch(&self, change: impl FnOnce() -> bool) -> Option<u64> {
         let _write = self.gate.write().unwrap_or_else(|p| p.into_inner());
-        let changed = change();
-        if changed {
-            self.invalidate();
+        if change() {
+            Some(self.invalidate())
+        } else {
+            None
         }
-        changed
     }
 
     /// Waits for a load of the current generation, giving up when
@@ -413,20 +415,20 @@ impl<E> EngineSlot<E> {
     }
 
     /// Idle unload: only when the engine sits in the slot, never mid-synthesis.
-    pub fn unload_idle(&self) -> bool {
-        let dropped = {
+    pub fn unload_idle(&self) -> Option<u64> {
+        let (generation, dropped) = {
             let mut state = self.lock();
             let idle = state.resident.as_ref().is_some_and(|r| r.engine.is_some());
             if !idle {
-                return false;
+                return None;
             }
             state.generation = state.generation.wrapping_add(1);
             state.loading = None;
-            state.resident.take()
+            (state.generation, state.resident.take())
         };
         self.changed.notify_all();
         drop(dropped);
-        true
+        Some(generation)
     }
 }
 
@@ -573,10 +575,31 @@ mod tests {
     fn idle_unload_skips_a_checked_out_engine() {
         let (slot, generation) = loaded_slot("kokoro", "k");
         let c = checkout_ready(&slot, generation);
-        assert!(!slot.unload_idle());
+        assert!(slot.unload_idle().is_none());
         assert!(slot.give_back(c));
-        assert!(slot.unload_idle());
+        assert!(slot.unload_idle().is_some());
         assert!(slot.loaded().is_none());
+    }
+
+    #[test]
+    fn mutations_report_the_generation_they_created() {
+        let (slot, loaded) = loaded_slot("kokoro", "k");
+        // A switch reports the generation it created, even if another
+        // switch lands before its event is emitted.
+        let switched = slot.switch(|| true).expect("changed");
+        assert!(switched > loaded);
+        let later = slot.invalidate();
+        assert!(later > switched);
+        assert_eq!(slot.switch(|| false), None);
+
+        let generation = slot.begin_load().unwrap();
+        slot.publish(generation, "kokoro".into(), vec![], Engine("k2"))
+            .unwrap();
+        slot.end_load(generation);
+        let unloaded = slot.unload_idle().expect("idle engine unloaded");
+        assert!(unloaded > generation);
+        slot.invalidate();
+        assert_ne!(slot.generation(), unloaded);
     }
 
     #[derive(Debug, PartialEq, Clone, Copy)]

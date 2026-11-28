@@ -145,8 +145,8 @@ impl TTSManager {
                             // mid-synthesis: unload_idle skips a checked-out engine.
                             let unloaded = requests_clone
                                 .when_idle(None, || slot_clone.unload_idle())
-                                .unwrap_or(false);
-                            if unloaded {
+                                .flatten();
+                            if let Some(unloaded_generation) = unloaded {
                                 debug!("Unloaded TTS model due to inactivity");
                                 let _ = app_handle_clone.emit(
                                     "model-state-changed",
@@ -155,7 +155,7 @@ impl TTSManager {
                                         model_id: None,
                                         model_name: None,
                                         error: None,
-                                        generation: slot_clone.generation(),
+                                        generation: unloaded_generation,
                                     },
                                 );
                                 info!("TTS model unloaded due to inactivity");
@@ -388,7 +388,7 @@ impl TTSManager {
                         model_id: None,
                         model_name: None,
                         error: None,
-                        generation: slot.generation(),
+                        generation: load_generation,
                     },
                 );
             } else {
@@ -420,16 +420,18 @@ impl TTSManager {
     /// on a stalled chunk, and no read is admitted until the commit (it
     /// would be bound to the old selection).
     pub fn switch_model(&self, model_id: &str) {
-        {
+        let switched = {
             let _pending = self.begin_switch();
             self.slot.switch(|| {
                 update_settings(&self.app_handle, |s| {
                     s.selected_model = model_id.to_string()
                 });
                 true
-            });
+            })
+        };
+        if let Some(generation) = switched {
+            self.emit_unloaded(generation);
         }
-        self.emit_unloaded();
         self.initiate_model_load();
     }
 
@@ -451,10 +453,13 @@ impl TTSManager {
                 })
             })
         };
-        if cleared {
-            self.emit_unloaded();
+        match cleared {
+            Some(generation) => {
+                self.emit_unloaded(generation);
+                true
+            }
+            None => false,
         }
-        cleared
     }
 
     /// Stops the active read and marks a switch pending, then releases the
@@ -465,7 +470,9 @@ impl TTSManager {
         self.requests.begin_switch_locked()
     }
 
-    fn emit_unloaded(&self) {
+    /// `generation`: the one the unloading mutation created, captured at
+    /// the mutation (sampling it later could stamp a newer switch's).
+    fn emit_unloaded(&self, generation: u64) {
         let _ = self.app_handle.emit(
             "model-state-changed",
             ModelStateEvent {
@@ -473,7 +480,7 @@ impl TTSManager {
                 model_id: None,
                 model_name: None,
                 error: None,
-                generation: self.slot.generation(),
+                generation,
             },
         );
     }

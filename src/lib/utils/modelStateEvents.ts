@@ -9,18 +9,44 @@ export interface ModelStateEvent {
 }
 
 /**
+ * Order of the events within one generation: the mutation that created it
+ * (switch, unload) emits `unloaded`, then its load emits `loading_started`
+ * and finally `loaded` or `loading_failed`.
+ */
+function phase(eventType: string): number {
+  switch (eventType) {
+    case "unloaded":
+      return 0;
+    case "loading_started":
+      return 1;
+    default:
+      return 2;
+  }
+}
+
+/**
  * Returns a predicate that accepts an event only if it is not older than
- * the newest one accepted so far. Events can arrive out of order: a load
- * descheduled before announcing itself can emit `loading_started` after a
- * newer selection already loaded, which would leave the selector on
- * Loading.
+ * the newest one accepted so far, by generation and then by phase within
+ * the generation. Events can arrive out of order: a load descheduled
+ * before announcing itself can emit `loading_started` after a newer
+ * selection already loaded (the selector would stay on Loading), and a
+ * switch can emit its `unloaded` after its own load finished (the
+ * selector would show the loaded model as unloaded).
  */
 export function createModelStateFilter(): (event: ModelStateEvent) => boolean {
-  let newest = -1;
+  let newestGeneration = -1;
+  let newestPhase = -1;
   return (event) => {
     if (typeof event.generation !== "number") return true;
-    if (event.generation < newest) return false;
-    newest = event.generation;
+    const eventPhase = phase(event.event_type);
+    if (
+      event.generation < newestGeneration ||
+      (event.generation === newestGeneration && eventPhase < newestPhase)
+    ) {
+      return false;
+    }
+    newestGeneration = event.generation;
+    newestPhase = eventPhase;
     return true;
   };
 }

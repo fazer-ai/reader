@@ -14,7 +14,8 @@
 //! 3. In `tauri.conf.json`, add `plugins.updater` with that public key and
 //!    feed URL, and set `bundle.createUpdaterArtifacts` to true.
 //! 4. Restore `"updater:default"` in `capabilities/default.json` and
-//!    `capabilities/desktop.json`.
+//!    `capabilities/desktop.json`, add `tauri-plugin-updater` back to
+//!    `Cargo.toml` and register its plugin in `lib.rs`.
 //! 5. Set [`ENABLED`] here and `UPDATES_ENABLED` in `src/lib/updates.ts` to
 //!    true, and update the test below to check the new feed.
 

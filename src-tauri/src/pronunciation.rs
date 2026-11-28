@@ -319,11 +319,12 @@ fn segment(text: &str) -> Vec<Segment> {
             // (U+0600 before a digit is a digit): a symbol followed by a
             // variation selector (a mark) is still a symbol. A mark that
             // starts its own grapheme (nothing to attach to) counts as a
-            // word character.
-            is_word: grapheme
-                .chars()
-                .find(|c| !is_prepend(*c))
-                .is_some_and(is_word_char),
+            // word character. A grapheme of Prepend characters only is
+            // classified by them (U+0D4E is a letter).
+            is_word: match grapheme.chars().find(|c| !is_prepend(*c)) {
+                Some(base) => is_word_char(base),
+                None => grapheme.chars().any(is_word_char),
+            },
         });
     }
     segments
@@ -640,6 +641,10 @@ mod tests {
         assert_eq!(apply("cat\u{600}1", &rules), "cat\u{600}1");
         assert_eq!(apply("1\u{600}cat", &rules), "1\u{600}cat");
         assert_eq!(apply("cat \u{600}1", &rules), "gato \u{600}1");
+        // A grapheme of Prepend characters only is classified by them:
+        // U+0D4E (Malayalam letter dot reph) at the end is a letter.
+        assert_eq!(apply("cat\u{D4E}", &rules), "cat\u{D4E}");
+        assert_eq!(apply("cat\u{600}", &rules), "gato\u{600}");
         // Before a symbol it does not make a word character either.
         let rules = [rule("\u{2600}\u{FE0F}", "sol")];
         assert_eq!(apply("Sol\u{2600}\u{FE0F}", &rules), "Solsol");

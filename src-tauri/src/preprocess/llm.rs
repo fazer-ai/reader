@@ -192,10 +192,9 @@ impl LlmPreprocessor {
         match choice["finish_reason"].as_str() {
             None | Some("stop") => {}
             Some("length") => return Err("LLM output truncated".into()),
-            Some(other) => {
-                let other: String = other.chars().take(32).collect();
-                return Err(format!("LLM stopped with finish_reason {other:?}"));
-            }
+            // The value is not logged: a server may echo the text or
+            // credentials in it.
+            Some(_) => return Err("LLM did not finish the rewrite".into()),
         }
         choice["message"]["content"]
             .as_str()
@@ -497,6 +496,7 @@ mod tests {
             ("stop", true),
             ("content_filter", false),
             ("tool_calls", false),
+            ("sk-leaked Custa R$", false),
         ] {
             let body = serde_json::json!({
                 "choices": [{"index": 0, "finish_reason": reason,
@@ -507,6 +507,11 @@ mod tests {
             let pre = LlmPreprocessor::from_settings(&settings(&base), None).unwrap();
             let result = pre.preprocess("Custa R$ 0,00.", &CancelToken::new());
             assert_eq!(result.is_ok(), ok, "{reason}: {result:?}");
+            // The field may echo the text or credentials: never in the
+            // error, which is logged.
+            if let Err(e) = result {
+                assert!(!e.contains(reason), "{e}");
+            }
         }
     }
 

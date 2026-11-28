@@ -9,13 +9,16 @@
 //! the rate goes down, the cutoff follows the new Nyquist frequency, so
 //! nothing above it folds back into the audible band.
 
-/// Zero crossings of the sinc kept on each side of the center.
-const ZERO_CROSSINGS: usize = 16;
+/// Zero crossings of the sinc kept on each side of the center. With the
+/// Blackman-Harris window the transition from passband to stopband spans
+/// about a quarter of the cutoff frequency at 32.
+const ZERO_CROSSINGS: usize = 32;
 /// Kernel table resolution, in points per zero crossing.
 const TABLE_RES: usize = 512;
-/// Cutoff as a fraction of the lower Nyquist frequency, leaving room for
-/// the filter's transition band.
-const CUTOFF: f64 = 0.92;
+/// Cutoff as a fraction of the lower Nyquist frequency, placed so the
+/// transition band ends at that Nyquist frequency: at least 60 dB down from
+/// there on, with speech kept up to about three quarters of it.
+const CUTOFF: f64 = 0.88;
 
 pub struct SincResampler {
     from: u64,
@@ -24,7 +27,7 @@ pub struct SincResampler {
     cutoff: f64,
     /// Reach of the filter on each side, in input samples.
     half_width: usize,
-    /// `sinc(u) * blackman(u / ZERO_CROSSINGS)` for `u` in
+    /// `sinc(u) * blackman_harris(u / ZERO_CROSSINGS)` for `u` in
     /// `[0, ZERO_CROSSINGS]`, `TABLE_RES` points per unit.
     table: Vec<f32>,
     /// Input still within reach; `history[0]` is input sample `base`.
@@ -51,9 +54,12 @@ impl SincResampler {
                     (std::f64::consts::PI * u).sin() / (std::f64::consts::PI * u)
                 };
                 let t = (u / ZERO_CROSSINGS as f64).min(1.0);
-                let window = 0.42
-                    + 0.5 * (std::f64::consts::PI * t).cos()
-                    + 0.08 * (2.0 * std::f64::consts::PI * t).cos();
+                // Blackman-Harris (4 terms): about 92 dB sidelobes.
+                let pi = std::f64::consts::PI;
+                let window = 0.35875
+                    + 0.48829 * (pi * t).cos()
+                    + 0.14128 * (2.0 * pi * t).cos()
+                    + 0.01168 * (3.0 * pi * t).cos();
                 (sinc * window) as f32
             })
             .collect();
@@ -179,9 +185,14 @@ mod tests {
         out
     }
 
+    /// A sine computed in f64: in f32 the phase of a long tone loses
+    /// precision, which shows up as broadband noise around -60 dB.
     fn tone(freq: f32, rate: u32, secs: f32) -> Vec<f32> {
         (0..(rate as f32 * secs) as usize)
-            .map(|i| (std::f32::consts::TAU * freq * i as f32 / rate as f32).sin() * 0.5)
+            .map(|i| {
+                let phase = std::f64::consts::TAU * f64::from(freq) * i as f64 / f64::from(rate);
+                (phase.sin() * 0.5) as f32
+            })
             .collect()
     }
 
@@ -254,6 +265,35 @@ mod tests {
         );
         let out = run(&tone(10_000.0, 192_000, 1.0), 192_000, 8_000, 9_999);
         assert!(rms(&out[500..7_500]) < 0.01);
+    }
+
+    fn db(ratio: f32) -> f32 {
+        20.0 * ratio.max(1e-12).log10()
+    }
+
+    /// At least 60 dB down just above the output Nyquist frequency, and
+    /// speech frequencies kept, in the down conversions a read can hit.
+    #[test]
+    fn stopband_starts_at_the_output_nyquist_frequency() {
+        let input_rms = 0.5 / std::f32::consts::SQRT_2;
+        for (from, to, stop_hz, pass_hz) in [
+            (192_000, 8_000, 4_050.0, 3_000.0),
+            (48_000, 24_000, 12_150.0, 9_000.0),
+            (44_100, 22_050, 11_100.0, 8_000.0),
+            (191_999, 24_000, 12_150.0, 9_000.0),
+        ] {
+            let out = run(&tone(stop_hz, from, 1.0), from, to, 4_096);
+            let middle = &out[out.len() / 5..out.len() * 4 / 5];
+            let attenuation = db(rms(middle) / input_rms);
+            assert!(
+                attenuation <= -60.0,
+                "{from}->{to}: {stop_hz} Hz only {attenuation:.1} dB down"
+            );
+            let out = run(&tone(pass_hz, from, 1.0), from, to, 4_096);
+            let middle = &out[out.len() / 5..out.len() * 4 / 5];
+            let gain = db(rms(middle) / input_rms);
+            assert!(gain > -1.0, "{from}->{to}: {pass_hz} Hz at {gain:.1} dB");
+        }
     }
 
     #[test]

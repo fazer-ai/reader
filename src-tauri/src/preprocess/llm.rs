@@ -87,6 +87,51 @@ pub fn resolve_api_key(
     Ok(secrets.get(&account)?.filter(|k| !k.is_empty()))
 }
 
+/// Pairs `config` with its API key without holding the settings lock
+/// during keychain I/O: the key is fetched on its own thread (`fetch_key`,
+/// given the endpoint) with a deadline and the read's cancel token, then
+/// `recheck` (a read under the settings lock) must return the same config,
+/// so endpoint and key stay one coherent snapshot.
+pub fn snapshot_with_key(
+    config: LlmPreprocessSettings,
+    fetch_key: impl FnOnce(String) -> Result<Option<String>, String> + Send + 'static,
+    recheck: impl FnOnce() -> LlmPreprocessSettings,
+    timeout: Duration,
+    poll: Duration,
+    cancel: &CancelToken,
+) -> Result<(LlmPreprocessSettings, Option<String>), String> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let base_url = config.base_url.clone();
+    // Detached: a keychain stuck on an unlock prompt cannot be interrupted,
+    // but the read no longer waits for it.
+    std::thread::spawn(move || {
+        let _ = tx.send(fetch_key(base_url));
+    });
+    let deadline = std::time::Instant::now() + timeout;
+    let key = loop {
+        if cancel.is_cancelled() {
+            return Err("cancelled".into());
+        }
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        if remaining.is_zero() {
+            return Err("the system keychain did not answer in time".into());
+        }
+        match rx.recv_timeout(remaining.min(poll)) {
+            Ok(result) => break result?,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                return Err("the system keychain lookup failed".into())
+            }
+        }
+    };
+    // The key is bound to the origin it was fetched for: use it only if the
+    // config is still the one it was fetched for.
+    if recheck() != config {
+        return Err("the preprocessing settings changed during the key lookup".into());
+    }
+    Ok((config, key))
+}
+
 /// The endpoint rules of the remote engine, plus: no user name or password
 /// in the URL (it would sit in the webview-readable settings file and in
 /// requests' logs). The key goes in the keychain instead.
@@ -515,6 +560,98 @@ mod tests {
             if let Err(e) = result {
                 assert!(!e.contains(reason), "{e}");
             }
+        }
+    }
+
+    mod key_snapshot {
+        use super::*;
+        use std::sync::{Arc, Mutex};
+
+        const POLL: Duration = Duration::from_millis(5);
+
+        #[test]
+        fn the_key_is_fetched_without_the_settings_lock() {
+            let lock = Arc::new(Mutex::new(()));
+            let cfg = settings("https://llm.example.com/v1");
+            let probe = Arc::clone(&lock);
+            let (got, key) = snapshot_with_key(
+                cfg.clone(),
+                move |_| {
+                    assert!(
+                        probe.try_lock().is_ok(),
+                        "settings lock held during keychain I/O"
+                    );
+                    Ok(Some("k".into()))
+                },
+                || {
+                    let _g = lock.lock().unwrap();
+                    settings("https://llm.example.com/v1")
+                },
+                Duration::from_secs(2),
+                POLL,
+                &CancelToken::new(),
+            )
+            .unwrap();
+            assert_eq!(got, cfg);
+            assert_eq!(key.as_deref(), Some("k"));
+        }
+
+        #[test]
+        fn a_stuck_keychain_gives_up_at_the_deadline() {
+            let t = Instant::now();
+            let result = snapshot_with_key(
+                settings("https://llm.example.com/v1"),
+                |_| {
+                    thread::sleep(Duration::from_secs(3));
+                    Ok(None)
+                },
+                || settings("https://llm.example.com/v1"),
+                Duration::from_millis(100),
+                POLL,
+                &CancelToken::new(),
+            );
+            assert!(result.is_err());
+            assert!(t.elapsed() < Duration::from_secs(1), "{:?}", t.elapsed());
+        }
+
+        #[test]
+        fn a_stop_abandons_the_key_lookup() {
+            let cancel = CancelToken::new();
+            let canceller = {
+                let cancel = cancel.clone();
+                thread::spawn(move || {
+                    thread::sleep(Duration::from_millis(50));
+                    cancel.cancel();
+                })
+            };
+            let t = Instant::now();
+            let result = snapshot_with_key(
+                settings("https://llm.example.com/v1"),
+                |_| {
+                    thread::sleep(Duration::from_secs(3));
+                    Ok(None)
+                },
+                || settings("https://llm.example.com/v1"),
+                Duration::from_secs(30),
+                POLL,
+                &cancel,
+            );
+            canceller.join().unwrap();
+            assert!(result.unwrap_err().contains("cancel"));
+            assert!(t.elapsed() < Duration::from_secs(1), "{:?}", t.elapsed());
+        }
+
+        #[test]
+        fn a_key_fetched_for_an_endpoint_that_changed_is_not_used() {
+            let result = snapshot_with_key(
+                settings("https://a.example.com/v1"),
+                |_| Ok(Some("key-of-a".into())),
+                || settings("https://b.example.com/v1"),
+                Duration::from_secs(2),
+                POLL,
+                &CancelToken::new(),
+            );
+            assert!(result.is_err());
         }
     }
 

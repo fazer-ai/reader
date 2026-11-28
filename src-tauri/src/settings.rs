@@ -751,9 +751,15 @@ pub fn try_update_settings<R, E>(
     Ok(result)
 }
 
+/// Reads the settings without the write lock and without writing back
+/// defaults: for hot paths that must not wait behind a settings command
+/// (which may be doing keychain I/O under the lock).
+pub fn peek_settings(app: &AppHandle) -> AppSettings {
+    load_settings(app).0
+}
+
 /// Reads settings and runs `read` under the settings write lock, so state
-/// published together with them (an origin-bound keychain entry) is seen
-/// as one consistent snapshot.
+/// published together with them is seen as one consistent snapshot.
 pub fn read_settings_consistent<R>(app: &AppHandle, read: impl FnOnce(&AppSettings) -> R) -> R {
     let _guard = SETTINGS_WRITE_LOCK
         .lock()

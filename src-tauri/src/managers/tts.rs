@@ -20,11 +20,11 @@ use crate::managers::engine_slot::{CheckedOut, Checkout, EngineSlot, LoadWait};
 use crate::managers::history::HistoryManager;
 use crate::managers::model::{EngineType, ModelManager};
 use crate::managers::request_state::RequestState;
-use crate::preprocess::llm::resolve_api_key;
+use crate::preprocess::llm::{resolve_api_key, snapshot_with_key};
 use crate::preprocess::pipeline::PreprocessOutcome;
 use crate::preprocess::{CancelToken, ChunkSource, LlmPreprocessor, TextPreprocessor};
 use crate::settings::{
-    get_settings, read_settings_consistent, update_settings, ModelUnloadTimeout,
+    get_settings, peek_settings, read_settings_consistent, update_settings, ModelUnloadTimeout,
 };
 use crate::text_normalization::normalize_text_for_tts;
 use crate::utils::{hide_speaking_overlay, show_processing_overlay, show_speaking_overlay};
@@ -748,7 +748,7 @@ impl TTSManager {
             // aborts a request in flight. Without a preprocessor, chunks are
             // prepared inline.
             let chunks = Arc::new(chunks);
-            let preprocessor = build_preprocessor(&app_handle);
+            let preprocessor = build_preprocessor(&app_handle, &read_cancel);
             let mut chunk_source =
                 ChunkSource::new(Arc::clone(&chunks), preprocessor, read_cancel.clone());
 
@@ -1386,21 +1386,31 @@ fn request_is_active(
 
 /// Builds the LLM preprocessor for one read, `None` when disabled or
 /// misconfigured (the read then goes ahead without preprocessing).
-fn build_preprocessor(app_handle: &AppHandle) -> Option<Arc<dyn TextPreprocessor>> {
-    // Endpoint, model and key as one snapshot, under the lock the settings
-    // command publishes them with. The key comes from the account bound to
-    // this snapshot's endpoint origin, so it can only go to that server.
-    let snapshot = read_settings_consistent(app_handle, |s| {
-        let settings = s.llm_preprocess.clone();
-        if !settings.enabled {
-            return None;
-        }
-        Some(
-            resolve_api_key(&settings.base_url, crate::secrets::backend())
-                .map(|key| (settings, key)),
-        )
-    })?;
-    // A keychain we cannot read would send the request without the key.
+/// Polling interval of the key lookup wait (cancellation latency).
+const KEY_LOOKUP_POLL: Duration = Duration::from_millis(20);
+
+fn build_preprocessor(
+    app_handle: &AppHandle,
+    cancel: &CancelToken,
+) -> Option<Arc<dyn TextPreprocessor>> {
+    // Disabled: no settings lock, no keychain.
+    let config = peek_settings(app_handle).llm_preprocess;
+    if !config.enabled {
+        return None;
+    }
+    // The keychain is read off the settings lock, within the request
+    // timeout and cancellable by a stop; then the config is read again under
+    // the lock and must be unchanged, so the key (bound to the endpoint's
+    // origin) only goes to the endpoint it was fetched for.
+    let timeout = Duration::from_millis(config.timeout_ms);
+    let snapshot = snapshot_with_key(
+        config,
+        |base_url| resolve_api_key(&base_url, crate::secrets::backend()),
+        || read_settings_consistent(app_handle, |s| s.llm_preprocess.clone()),
+        timeout,
+        KEY_LOOKUP_POLL,
+        cancel,
+    );
     let (settings, api_key) = match snapshot {
         Ok(snapshot) => snapshot,
         Err(e) => {
@@ -1408,6 +1418,9 @@ fn build_preprocessor(app_handle: &AppHandle) -> Option<Arc<dyn TextPreprocessor
             return None;
         }
     };
+    if !settings.enabled {
+        return None;
+    }
     match LlmPreprocessor::from_settings(&settings, api_key) {
         Ok(preprocessor) => Some(Arc::new(preprocessor)),
         Err(e) => {

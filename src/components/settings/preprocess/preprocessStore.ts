@@ -38,8 +38,6 @@ interface PreprocessStore {
   /** `null` until the saved config has been read. */
   draft: Draft | null;
   loading: boolean;
-  /** The save went through but could not be read back: editing stops. */
-  locked: boolean;
   status: Status;
 }
 
@@ -52,7 +50,6 @@ interface PreprocessStore {
 export const usePreprocessStore = create<PreprocessStore>(() => ({
   draft: null,
   loading: false,
-  locked: false,
   status: { kind: "idle" },
 }));
 
@@ -84,11 +81,7 @@ const fromStatus = (
  */
 export const loadPreprocessDraft = async (): Promise<void> => {
   const state = usePreprocessStore.getState();
-  if (state.loading) return;
-  // After a save that could not be read back, the draft is not trusted:
-  // the next visit reads the saved config again.
-  if (state.locked) usePreprocessStore.setState({ draft: null, locked: false });
-  else if (state.draft) return;
+  if (state.loading || state.draft) return;
   usePreprocessStore.setState({ loading: true, status: { kind: "idle" } });
   const [settings, prompt] = await Promise.allSettled([
     commands.getLlmPreprocessSettings(),
@@ -156,6 +149,10 @@ export const savePreprocessDraft = async (): Promise<void> => {
     failed(err);
     return;
   }
+  // Saved: the typed key leaves memory now, whatever the read back does.
+  usePreprocessStore.setState({
+    draft: { ...draft, key: { ...key, value: "" } },
+  });
   try {
     const view = await commands.getLlmPreprocessSettings();
     usePreprocessStore.setState({
@@ -163,10 +160,11 @@ export const savePreprocessDraft = async (): Promise<void> => {
       status: { kind: "success", key: `${P}.saved` },
     });
   } catch (err) {
-    // Saved, but the screen could not confirm it: say so instead of
-    // showing a stale form as if it were current.
+    // Saved, but the screen could not confirm it: the pre-save draft is
+    // dropped instead of shown as if it were current, and the screen
+    // offers to read the saved config again.
     usePreprocessStore.setState({
-      locked: true,
+      draft: null,
       status: {
         kind: "error",
         key: `${P}.reloadFailed`,

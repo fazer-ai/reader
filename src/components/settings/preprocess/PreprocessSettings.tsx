@@ -18,6 +18,8 @@ import {
   promptText,
   restoreDefaultPrompt,
   typedKeyOriginChanged,
+  typeKey,
+  confirmKeyOrigin,
 } from "./preprocessForm";
 import {
   editPreprocessDraft,
@@ -62,7 +64,6 @@ export const PreprocessSettings: React.FC = () => {
   const idPrefix = useId();
   const draft = usePreprocessStore((s) => s.draft);
   const loading = usePreprocessStore((s) => s.loading);
-  const locked = usePreprocessStore((s) => s.locked);
   const status = usePreprocessStore((s) => s.status);
 
   // Reads the saved config unless a draft is already in memory. Nothing
@@ -74,7 +75,7 @@ export const PreprocessSettings: React.FC = () => {
   const saving = status.kind === "saving";
   // Fields stay disabled until the saved config has been read, so a late
   // read never overwrites what the person typed.
-  const disabled = !draft || saving || locked;
+  const disabled = !draft || saving;
   const fieldId = (name: string) => `${idPrefix}-${name}`;
   const hintId = (name: string) => `${fieldId(name)}-hint`;
 
@@ -102,14 +103,14 @@ export const PreprocessSettings: React.FC = () => {
       autoComplete="off"
       spellCheck={false}
       value={key.value}
-      onChange={(e) =>
+      onChange={(e) => {
         // A typed key belongs to the origin it was typed for.
-        editKey({
-          mode: "replace",
-          value: e.target.value,
-          origin: currentOrigin,
-        })
-      }
+        const value = e.target.value;
+        editPreprocessDraft((d) => ({
+          ...d,
+          key: typeKey(d.key, value, originOf(d.form.baseUrl)),
+        }));
+      }}
       placeholder={placeholder}
       aria-describedby={[
         ...describedBy,
@@ -129,12 +130,19 @@ export const PreprocessSettings: React.FC = () => {
         role="status"
         data-testid="preprocess-typed-key-moved"
       >
-        {t(`${P}.apiKeyTypedForOtherOrigin`, { origin: key.origin ?? "" })}
+        {key.origin === null
+          ? t(`${P}.apiKeyTypedBeforeUrl`)
+          : t(`${P}.apiKeyTypedForOtherOrigin`, { origin: key.origin })}
       </p>
       <Button
         variant="secondary"
         size="sm"
-        onClick={() => editKey({ origin: currentOrigin })}
+        onClick={() =>
+          editPreprocessDraft((d) => ({
+            ...d,
+            key: confirmKeyOrigin(d.key, originOf(d.form.baseUrl)),
+          }))
+        }
         disabled={disabled}
       >
         {t(`${P}.apiKeyUseHere`, { origin: currentOrigin ?? "" })}
@@ -240,6 +248,40 @@ export const PreprocessSettings: React.FC = () => {
   };
 
   const usingDefaultPrompt = form.systemPrompt === null;
+
+  const errorMessage = status.kind === "error" && (
+    <p className="text-sm text-red-400 break-words" role="alert">
+      {t(status.key, {
+        ...status.params,
+        error: status.detail ? t(status.detail.key, status.detail.params) : "",
+      })}
+    </p>
+  );
+
+  // No config to edit (the read failed, or a save could not be read back):
+  // show the error and a retry instead of fields that would not be current.
+  if (!draft && !loading && status.kind === "error") {
+    return (
+      <div className="max-w-3xl w-full mx-auto space-y-6">
+        <SettingsGroup title={t(`${P}.title`)} description={t(`${P}.intro`)}>
+          <div
+            className="flex flex-col gap-3 px-4 py-3"
+            data-testid="preprocess-unavailable"
+          >
+            {errorMessage}
+            <div>
+              <Button
+                variant="secondary"
+                onClick={() => void loadPreprocessDraft()}
+              >
+                {t(`${P}.retry`)}
+              </Button>
+            </div>
+          </div>
+        </SettingsGroup>
+      </div>
+    );
+  }
 
   return (
     <div className="max-w-3xl w-full mx-auto space-y-6">
@@ -374,16 +416,7 @@ export const PreprocessSettings: React.FC = () => {
               {t(status.key, status.params)}
             </p>
           )}
-          {status.kind === "error" && (
-            <p className="text-sm text-red-400 break-words" role="alert">
-              {t(status.key, {
-                ...status.params,
-                error: status.detail
-                  ? t(status.detail.key, status.detail.params)
-                  : "",
-              })}
-            </p>
-          )}
+          {errorMessage}
 
           <div className="flex items-center gap-2 pt-1">
             <Button

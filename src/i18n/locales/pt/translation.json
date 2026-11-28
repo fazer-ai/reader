@@ -168,6 +168,7 @@
       "apiKeyOriginChanged": "A chave salva pertence a {{origin}} e será descartada ao salvar outro servidor. Digite uma nova chave ou escolha ficar sem chave.",
       "apiKeyGoWithout": "Ficar sem chave",
       "apiKeyTypedForOtherOrigin": "Esta chave foi digitada para {{origin}}, mas a URL base agora aponta para outro servidor.",
+      "apiKeyTypedBeforeUrl": "Você digitou a chave antes de informar uma URL base válida. Confirme o uso da chave com o servidor atual.",
       "apiKeyUseHere": "Usar com {{origin}}",
       "systemPrompt": "Prompt de sistema",
       "systemPromptHint": "Instruções que o modelo segue para reescrever cada trecho.",
@@ -180,6 +181,7 @@
       "loadFailed": "Não foi possível carregar as configurações salvas: {{error}}",
       "saveFailed": "Não foi possível salvar: {{error}}",
       "reloadFailed": "As configurações foram salvas, mas não foi possível lê-las de volta: {{error}}",
+      "retry": "Tentar de novo",
       "errors": {
         "baseUrlRequired": "Informe a URL base.",
         "invalidUrl": "Informe uma URL http ou https válida.",
@@ -194,6 +196,7 @@
         "keyNeedsUrl": "Informe uma URL base válida antes da chave de API. A chave fica vinculada a esse servidor.",
         "urlCredentials": "A URL base não pode ter usuário nem senha. Coloque a chave no campo de chave de API.",
         "typedKeyOriginChanged": "A chave digitada era para {{origin}}. Digite de novo ou confirme o uso com o servidor atual antes de salvar.",
+        "typedKeyBeforeUrl": "Você digitou a chave antes de informar uma URL base válida. Confirme o uso da chave com o servidor atual antes de salvar.",
         "unknown": "{{detail}}"
       }
     },

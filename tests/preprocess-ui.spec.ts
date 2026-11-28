@@ -278,6 +278,14 @@ test.describe("LLM preprocessing settings", () => {
     );
     expect(await saveCalls(page)).toHaveLength(0);
 
+    // A stray keystroke does not authorize the key for B.
+    const keyField = page.getByPlaceholder(
+      "Leave empty if the server needs no key",
+    );
+    await keyField.press("End");
+    await keyField.pressSequentially(" ");
+    await expect(page.getByTestId("preprocess-typed-key-moved")).toBeVisible();
+
     await page
       .getByRole("button", { name: "Use it with https://b.example" })
       .click();

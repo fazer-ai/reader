@@ -18,6 +18,8 @@ import {
   storedKeyOriginOf,
   toSettings,
   typedKeyOriginChanged,
+  typeKey,
+  confirmKeyOrigin,
   validateForm,
   validateTimeout,
 } from "../../src/components/settings/preprocess/preprocessForm";
@@ -186,11 +188,41 @@ describe("a typed key is bound to the origin it was typed for", () => {
     );
   });
 
-  test("a key typed before any valid URL needs confirming", () => {
+  test("a key typed before any valid URL needs confirming, with its own message", () => {
     const draft = key("replace", "sk", null);
-    expect(validateForm(form({ baseUrl: `${B}/v1` }), null, draft)?.key).toBe(
+    expect(validateForm(form({ baseUrl: `${B}/v1` }), null, draft)).toEqual({
+      key: "settings.preprocess.errors.typedKeyBeforeUrl",
+    });
+  });
+
+  test("editing a moved key keeps its original origin", () => {
+    const moved = key("replace", "sk-a", A);
+    // An accidental space, or any partial edit, does not rebind it to B.
+    const edited = typeKey(moved, "sk-a ", B);
+    expect(edited).toEqual({ mode: "replace", value: "sk-a ", origin: A });
+    expect(validateForm(form({ baseUrl: `${B}/v1` }), null, edited)?.key).toBe(
       "settings.preprocess.errors.typedKeyOriginChanged",
     );
+    expect(typeKey(moved, "sk", B).origin).toBe(A);
+  });
+
+  test("only a key typed from an empty field binds to the current origin", () => {
+    const cleared = typeKey(key("replace", "sk-a", A), "", B);
+    expect(cleared.value).toBe("");
+    const fresh = typeKey(cleared, "sk-b", B);
+    expect(fresh).toEqual({ mode: "replace", value: "sk-b", origin: B });
+    // From "keep" (field not shown before) it is a fresh key too.
+    expect(typeKey(key("keep", "", null), "sk-c", B).origin).toBe(B);
+    // A blank value counts as empty.
+    expect(typeKey(key("replace", "  ", A), "sk-d", B).origin).toBe(B);
+  });
+
+  test("confirming binds it to the current origin", () => {
+    expect(confirmKeyOrigin(key("replace", "sk-a", A), B)).toEqual({
+      mode: "replace",
+      value: "sk-a",
+      origin: B,
+    });
   });
 
   test("retyping or confirming binds it to the current origin", () => {

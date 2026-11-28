@@ -101,6 +101,31 @@ export interface KeyDraft {
   origin: string | null;
 }
 
+/**
+ * Applies typing in the key field. A key typed into an empty field is
+ * bound to the current origin. Editing a key already there keeps its
+ * origin, so a stray keystroke never authorizes it for another server:
+ * that takes clearing the field and typing a new key, or confirming.
+ */
+export const typeKey = (
+  draft: KeyDraft,
+  value: string,
+  currentOrigin: string | null,
+): KeyDraft => {
+  const wasEmpty = draft.mode !== "replace" || draft.value.trim() === "";
+  return {
+    mode: "replace",
+    value,
+    origin: wasEmpty ? currentOrigin : draft.origin,
+  };
+};
+
+/** The person confirmed the typed key for the current origin. */
+export const confirmKeyOrigin = (
+  draft: KeyDraft,
+  currentOrigin: string | null,
+): KeyDraft => ({ ...draft, origin: currentOrigin });
+
 /** A typed key exists and the URL now points to another origin. */
 export const typedKeyOriginChanged = (
   form: PreprocessFormState,
@@ -251,10 +276,12 @@ export const validateForm = (
     return { key: `${P}.errors.urlCredentials` };
   }
   if (action.kind === "unconfirmed") {
-    return {
-      key: `${P}.errors.typedKeyOriginChanged`,
-      params: { origin: draft.origin ?? "" },
-    };
+    return draft.origin === null
+      ? { key: `${P}.errors.typedKeyBeforeUrl` }
+      : {
+          key: `${P}.errors.typedKeyOriginChanged`,
+          params: { origin: draft.origin },
+        };
   }
   if (action.kind === "missing") {
     return keyOriginChanged(form, storedKeyOrigin)

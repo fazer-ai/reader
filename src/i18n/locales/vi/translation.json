@@ -168,6 +168,7 @@
       "apiKeyOriginChanged": "The saved key belongs to {{origin}} and will be discarded when you save another server. Type a new key or choose to go without one.",
       "apiKeyGoWithout": "Go without a key",
       "apiKeyTypedForOtherOrigin": "This key was typed for {{origin}}, but the base URL now points to another server.",
+      "apiKeyTypedBeforeUrl": "You typed the key before entering a valid base URL. Confirm the key for the current server.",
       "apiKeyUseHere": "Use it with {{origin}}",
       "systemPrompt": "System prompt",
       "systemPromptHint": "Instructions the model follows to rewrite each passage.",
@@ -180,6 +181,7 @@
       "loadFailed": "Could not load the saved settings: {{error}}",
       "saveFailed": "Could not save: {{error}}",
       "reloadFailed": "Settings saved, but they could not be read back: {{error}}",
+      "retry": "Try again",
       "errors": {
         "baseUrlRequired": "Enter the base URL.",
         "invalidUrl": "Enter a valid http or https URL.",
@@ -194,6 +196,7 @@
         "keyNeedsUrl": "Enter a valid base URL before the API key. The key is tied to that server.",
         "urlCredentials": "The base URL must not contain a user name or password. Put the key in the API key field.",
         "typedKeyOriginChanged": "The key you typed was meant for {{origin}}. Type it again or confirm it for the current server before saving.",
+        "typedKeyBeforeUrl": "You typed the key before entering a valid base URL. Confirm the key for the current server before saving.",
         "unknown": "{{detail}}"
       }
     },

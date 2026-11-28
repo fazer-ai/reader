@@ -1,7 +1,7 @@
 /**
- * In-app updates are off until fazer.ai reader has its own update feed and
- * signing key (the inherited ones are Parrot's). Keep in sync with
- * `ENABLED` in `src-tauri/src/updates.rs`, which lists what is needed to
- * turn them back on.
+ * Whether in-app updates are available in this build. They come from
+ * fazer.ai reader's own release feed. Keep in sync with `ENABLED` in
+ * `src-tauri/src/updates.rs`, whose tests check that the two match and
+ * that the feed and signing key are fazer.ai reader's.
  */
-export const UPDATES_ENABLED: boolean = false;
+export const UPDATES_ENABLED: boolean = true;

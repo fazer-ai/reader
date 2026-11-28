@@ -22,7 +22,7 @@ const UpdateChecker: React.FC<UpdateCheckerProps> = ({ className = "" }) => {
 
   const { settings, isLoading } = useSettings();
   const settingsLoaded = !isLoading && settings !== null;
-  // Never with the inherited Parrot feed (see lib/updates).
+  // Off when a build ships without in-app updates (see lib/updates).
   const updateChecksEnabled =
     UPDATES_ENABLED && (settings?.update_checks_enabled ?? false);
 

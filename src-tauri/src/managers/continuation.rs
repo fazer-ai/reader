@@ -148,6 +148,9 @@ impl Baseline {
 /// A clean read of the selection, taken now and waited for at most
 /// `deadline` (on a helper thread, so a slow app cannot hold the caller):
 /// `Unknown` if it does not answer in time.
+/// (The macOS shortcut has a clean read of its own, see
+/// `actions::selection_for_shortcut`.)
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 pub fn snapshot(source: &Arc<dyn SelectionSource>, deadline: Duration) -> SelectionRead {
     let (tx, rx) = mpsc::channel();
     let source = Arc::clone(source);

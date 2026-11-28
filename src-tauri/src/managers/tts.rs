@@ -2039,6 +2039,7 @@ impl UpNext {
 /// chunk's audio starts ([`ChunkAudio`]), and emits `overlay-text` when a
 /// chunk starts playing, so the overlay shows the text being read aloud.
 /// A pause or an underrun stops the player's count, and the overlay with it.
+#[allow(clippy::too_many_arguments)]
 fn overlay_text_updater(
     feed: OverlayFeed,
     texts: &Mutex<Vec<OverlayChunk>>,

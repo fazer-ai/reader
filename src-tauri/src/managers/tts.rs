@@ -1770,6 +1770,13 @@ fn play_read(ctx: ReadContext, first: Segment, host: Arc<dyn ReadHost>) {
         if budget_hit || !started_playback {
             break;
         }
+        // A last chunk shorter than the crossfade is held back whole: none
+        // of it reached the player, which would stop at its start and
+        // never play it. It goes out now (without a crossfade into what
+        // may follow).
+        if last_chunk_start.is_some_and(|start| output.appended() <= start) {
+            output.flush();
+        }
         // Every chunk of this text is queued. Once the last one plays, the read
         // may go on with the text selected meanwhile.
         let is_active = || request_is_active(&generation, &active_request, request_id);
@@ -2083,6 +2090,12 @@ const PUSH_BLOCK_SECS: f64 = 0.25;
 /// budget and joined with crossfades, block by block.
 struct AudioPrep {
     joiner: ChunkJoiner,
+    /// The same audio joined for the history, per text: the playback
+    /// crossfades a text into the next, the history keeps each text's own
+    /// audio (see [`AudioPrep::end_text`]).
+    history: ChunkJoiner,
+    /// Joined for the history and not handed over yet.
+    history_ready: Vec<f32>,
     rate: Option<u32>,
     /// Converts the current chunk when its rate differs from the read's.
     resampler: Option<(u32, SincResampler)>,
@@ -2097,6 +2110,8 @@ impl AudioPrep {
     fn new(budget_secs: f64) -> Self {
         Self {
             joiner: ChunkJoiner::default(),
+            history: ChunkJoiner::default(),
+            history_ready: Vec::new(),
             rate: None,
             resampler: None,
             received_secs: 0.0,
@@ -2128,6 +2143,23 @@ impl AudioPrep {
     fn begin_chunk(&mut self) {
         self.resampler = None;
         self.joiner.begin_chunk();
+        self.history.begin_chunk();
+    }
+
+    /// The history's audio joined so far.
+    fn take_history(&mut self) -> Vec<f32> {
+        std::mem::take(&mut self.history_ready)
+    }
+
+    /// The current text is over for the history: what its joiner holds
+    /// back is its own, and the next text starts fresh (never blended with
+    /// this one, whatever the playback does at the seam).
+    fn end_text(&mut self) -> Vec<f32> {
+        let tail = self.history.flush();
+        self.history = ChunkJoiner::default();
+        let mut ready = self.take_history();
+        ready.extend(tail);
+        ready
     }
 
     /// Takes a piece of the current chunk. Before each block, checks the
@@ -2158,6 +2190,7 @@ impl AudioPrep {
             self.received_secs += piece_secs;
             if rate == read_rate {
                 let ready = self.joiner.push(piece);
+                self.history_ready.extend(self.history.push(piece));
                 self.publish_held();
                 if !emit(ready) {
                     return Err(PushStop::Cancelled);
@@ -2173,8 +2206,13 @@ impl AudioPrep {
             }
             let (_, resampler) = self.resampler.as_mut().expect("set above");
             let joiner = &mut self.joiner;
+            let history = &mut self.history;
+            let history_ready = &mut self.history_ready;
             let mut ready = Vec::new();
-            resampler.push(piece, &mut |frame| ready.extend(joiner.push(frame)));
+            resampler.push(piece, &mut |frame| {
+                ready.extend(joiner.push(frame));
+                history_ready.extend(history.push(frame));
+            });
             self.publish_held();
             if !emit(ready) {
                 return Err(PushStop::Cancelled);
@@ -2188,13 +2226,20 @@ impl AudioPrep {
     fn finish_chunk(&mut self, emit: &mut dyn FnMut(Vec<f32>) -> bool) {
         if let Some((_, mut resampler)) = self.resampler.take() {
             let joiner = &mut self.joiner;
+            let history = &mut self.history;
+            let history_ready = &mut self.history_ready;
             let mut ready = Vec::new();
-            resampler.finish(&mut |frame| ready.extend(joiner.push(frame)));
+            resampler.finish(&mut |frame| {
+                ready.extend(joiner.push(frame));
+                history_ready.extend(history.push(frame));
+            });
             self.publish_held();
             if !emit(ready) {
                 return;
             }
         }
+        let history_start = self.history.finish_chunk();
+        self.history_ready.extend(history_start);
         let ready = self.joiner.finish_chunk();
         self.publish_held();
         let _ = emit(ready);
@@ -2442,9 +2487,11 @@ impl ReadOutput {
         let read_rate = *self.prep.rate.get_or_insert(rate);
         self.sender.gauge.rate.store(read_rate, Ordering::Relaxed);
         let sender = &mut self.sender;
-        self.prep.push(samples, rate, room, &mut |ready| {
+        let pushed = self.prep.push(samples, rate, room, &mut |ready| {
             sender.send(ready, read_rate)
-        })
+        });
+        self.record_history();
+        pushed
     }
 
     fn finish_chunk(&mut self) {
@@ -2454,6 +2501,16 @@ impl ReadOutput {
         let sender = &mut self.sender;
         self.prep
             .finish_chunk(&mut |ready| sender.send(ready, rate));
+        self.record_history();
+    }
+
+    /// Hands the history what was joined for it, while the read's audio
+    /// is still accepted.
+    fn record_history(&mut self) {
+        let ready = self.prep.take_history();
+        if let (Some(rate), None) = (self.prep.rate(), self.sender.refused.as_ref()) {
+            self.sender.record(&ready, rate);
+        }
     }
 
     fn flush(&mut self) {
@@ -2466,6 +2523,10 @@ impl ReadOutput {
     /// The text read so far is over: its audio becomes a history entry
     /// with `text`, saved by the history worker.
     fn save_history(&mut self, text: String) {
+        let own_tail = self.prep.end_text();
+        if let (Some(rate), None) = (self.prep.rate(), self.sender.refused.as_ref()) {
+            self.sender.record(&own_tail, rate);
+        }
         if let Some(history) = self.sender.history.as_mut() {
             history.save(text);
         }
@@ -2473,9 +2534,9 @@ impl ReadOutput {
 }
 
 impl AudioSender {
-    /// Queues `ready` on the player (see [`enqueue_if_current`]) and then
-    /// writes it to the history. `false` once audio was refused: nothing
-    /// more is queued (or written) for this read.
+    /// Queues `ready` on the player (see [`enqueue_if_current`]). `false`
+    /// once audio was refused: nothing more is queued for this read. The
+    /// history gets its own join of the audio (see [`AudioPrep::end_text`]).
     fn send(&mut self, ready: Vec<f32>, rate: u32) -> bool {
         if self.refused.is_some() {
             return false;
@@ -2484,7 +2545,6 @@ impl AudioSender {
             return true;
         }
         let len = ready.len() as u64;
-        let history = ready.clone();
         let outcome = match &mut self.gate {
             Some(gate) => gate(&self.sink, &self.gauge.played, rate, ready),
             None => {
@@ -2497,7 +2557,6 @@ impl AudioSender {
             return false;
         }
         self.gauge.appended.fetch_add(len, Ordering::Relaxed);
-        self.record(&history, rate);
         true
     }
 

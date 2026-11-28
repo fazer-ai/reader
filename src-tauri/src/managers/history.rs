@@ -172,7 +172,7 @@ impl HistorySpool {
 
     /// Completes the WAV file and returns its path.
     /// The file stays listed as active: the caller moves it right away.
-    fn finish(mut self) -> Result<(PathBuf, Option<ActiveSpools>)> {
+    pub(crate) fn finish(mut self) -> Result<(PathBuf, Option<ActiveSpools>)> {
         if let Some(writer) = self.writer.take() {
             writer.finalize()?;
         }

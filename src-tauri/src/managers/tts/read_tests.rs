@@ -28,6 +28,40 @@ struct SpeechServer {
     inputs: Arc<Mutex<Vec<String>>>,
     /// Delay between two pieces of a response.
     piece_delay_ms: Arc<AtomicU64>,
+    voicing: Arc<Mutex<Voicing>>,
+}
+
+/// How the fake server voices a text: how many samples, at what level.
+#[derive(Default, Clone)]
+struct Voicing {
+    /// Texts voiced with [`TINY_SAMPLES`] only (less than a crossfade).
+    tiny: Vec<String>,
+    /// Every text voiced with [`TINY_SAMPLES`].
+    all_tiny: bool,
+    /// Texts voiced at a negative level (the rest are positive), so the
+    /// history of each text can be told apart.
+    negative: Vec<String>,
+}
+
+/// Fewer samples than the crossfade holds back.
+const TINY_SAMPLES: usize = 100;
+
+impl Voicing {
+    fn samples(&self, input: &str) -> usize {
+        if self.all_tiny || self.tiny.iter().any(|t| t == input) {
+            TINY_SAMPLES
+        } else {
+            input.chars().count() * SAMPLES_PER_CHAR
+        }
+    }
+
+    fn level(&self, input: &str) -> i16 {
+        if self.negative.iter().any(|t| t.contains(input.trim())) {
+            -3000
+        } else {
+            3000
+        }
+    }
 }
 
 impl SpeechServer {
@@ -36,9 +70,11 @@ impl SpeechServer {
         let url = format!("http://{}/v1", listener.local_addr().unwrap());
         let inputs: Arc<Mutex<Vec<String>>> = Arc::default();
         let piece_delay_ms = Arc::new(AtomicU64::new(0));
+        let voicing: Arc<Mutex<Voicing>> = Arc::default();
         {
             let inputs = Arc::clone(&inputs);
             let piece_delay_ms = Arc::clone(&piece_delay_ms);
+            let voicing = Arc::clone(&voicing);
             thread::spawn(move || {
                 for stream in listener.incoming() {
                     let Ok(stream) = stream else {
@@ -46,7 +82,8 @@ impl SpeechServer {
                     };
                     let inputs = Arc::clone(&inputs);
                     let delay = Duration::from_millis(piece_delay_ms.load(Ordering::SeqCst));
-                    thread::spawn(move || serve_speech(stream, &inputs, delay));
+                    let voicing = voicing.lock().unwrap().clone();
+                    thread::spawn(move || serve_speech(stream, &inputs, delay, &voicing));
                 }
             });
         }
@@ -54,6 +91,7 @@ impl SpeechServer {
             url,
             inputs,
             piece_delay_ms,
+            voicing,
         }
     }
 
@@ -89,14 +127,20 @@ fn read_request(stream: &mut TcpStream) -> String {
     String::from_utf8_lossy(&request).into_owned()
 }
 
-fn serve_speech(mut stream: TcpStream, inputs: &Mutex<Vec<String>>, delay: Duration) {
+fn serve_speech(
+    mut stream: TcpStream,
+    inputs: &Mutex<Vec<String>>,
+    delay: Duration,
+    voicing: &Voicing,
+) {
     let request = read_request(&mut stream);
     let body = request.split("\r\n\r\n").nth(1).unwrap_or_default();
     let input = serde_json::from_str::<serde_json::Value>(body)
         .ok()
         .and_then(|v| v["input"].as_str().map(str::to_string))
         .unwrap_or_default();
-    let samples = input.chars().count() * SAMPLES_PER_CHAR;
+    let samples = voicing.samples(&input);
+    let level = voicing.level(&input);
     inputs.lock().unwrap().push(input);
     let head = "HTTP/1.1 200 OK\r\nContent-Type: audio/pcm\r\n\
                 Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n";
@@ -107,7 +151,7 @@ fn serve_speech(mut stream: TcpStream, inputs: &Mutex<Vec<String>>, delay: Durat
     while left > 0 {
         let n = left.min(PIECE_SAMPLES);
         left -= n;
-        let piece: Vec<u8> = (0..n).flat_map(|_| 3000_i16.to_le_bytes()).collect();
+        let piece: Vec<u8> = (0..n).flat_map(|_| level.to_le_bytes()).collect();
         let mut frame = format!("{:x}\r\n", piece.len()).into_bytes();
         frame.extend_from_slice(&piece);
         frame.extend_from_slice(b"\r\n");
@@ -201,6 +245,7 @@ struct FakeHost {
     continue_on: AtomicBool,
     model: Mutex<String>,
     preprocessor: Option<Arc<dyn TextPreprocessor>>,
+    history: Option<Arc<RecordingHistory>>,
 }
 
 impl FakeHost {
@@ -210,6 +255,7 @@ impl FakeHost {
             continue_on: AtomicBool::new(true),
             model: Mutex::new("remote".into()),
             preprocessor,
+            history: None,
         }
     }
 
@@ -281,11 +327,57 @@ impl ReadHost for FakeHost {
     }
 
     fn history(&self) -> Option<Arc<dyn HistoryStore>> {
-        None
+        self.history.clone().map(|h| h as Arc<dyn HistoryStore>)
     }
 
     fn unload_after(&self, _request_id: u64) {
         self.push("unload".into());
+    }
+}
+
+/// A history in a temp dir that keeps each saved entry's text and samples.
+struct RecordingHistory {
+    dir: std::path::PathBuf,
+    saved: Mutex<Vec<(String, Vec<f32>)>>,
+}
+
+impl RecordingHistory {
+    fn new() -> Arc<Self> {
+        let dir = std::env::temp_dir().join(format!(
+            "parrot-read-tests-history-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        Arc::new(Self {
+            dir,
+            saved: Mutex::default(),
+        })
+    }
+}
+
+impl Drop for RecordingHistory {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+impl HistoryStore for RecordingHistory {
+    fn begin(&self, sample_rate: u32) -> anyhow::Result<HistorySpool> {
+        HistorySpool::create(&self.dir, sample_rate, None)
+    }
+
+    fn save(&self, spool: HistorySpool, text: String) -> anyhow::Result<()> {
+        let (path, _) = spool.finish()?;
+        let samples = hound::WavReader::open(&path)?
+            .samples::<i16>()
+            .map(|s| f32::from(s.unwrap()) / 32768.0)
+            .collect();
+        self.saved.lock().unwrap().push((text, samples));
+        Ok(())
     }
 }
 
@@ -337,6 +429,14 @@ struct Harness {
 }
 
 impl Harness {
+    fn with_history(history: Arc<RecordingHistory>) -> Self {
+        let mut h = Self::new(None);
+        let mut host = FakeHost::new(None);
+        host.history = Some(history);
+        h.host = Arc::new(host);
+        h
+    }
+
     fn new(preprocessor: Option<Arc<dyn TextPreprocessor>>) -> Self {
         let server = SpeechServer::start();
         let config: RemoteConfig = serde_json::from_value(serde_json::json!({
@@ -658,4 +758,108 @@ fn a_continuation_uses_the_local_preprocessing_cache() {
         assert!(cache.get(&key(chunk)).is_some(), "{chunk}");
     }
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Reads `text` and waits for it to end, with continuing on or off. The
+/// read must end (it never waits forever on a chunk held back whole).
+fn read_to_the_end(h: &Harness, text: &str, continue_on: bool, then: Option<&str>) {
+    h.host.continue_on.store(continue_on, Ordering::SeqCst);
+    let read = h.start(text);
+    if let Some(next) = then {
+        h.selection.select(next);
+    }
+    h.join(read);
+    let events = h.host.events();
+    assert!(!events.iter().any(|e| e.starts_with("error")), "{events:?}");
+    assert_eq!(
+        events.last().map(String::as_str),
+        Some("unload"),
+        "{events:?}"
+    );
+}
+
+#[test]
+fn a_read_of_only_chunks_shorter_than_the_crossfade_ends() {
+    for continue_on in [false, true] {
+        let h = Harness::new(None);
+        h.server.voicing.lock().unwrap().all_tiny = true;
+        read_to_the_end(&h, FIRST, continue_on, None);
+        assert_eq!(h.server.inputs(), normalized_chunks(FIRST));
+    }
+}
+
+#[test]
+fn a_read_whose_last_chunk_is_shorter_than_the_crossfade_ends() {
+    for continue_on in [false, true] {
+        let h = Harness::new(None);
+        let last = normalized_chunks(FIRST).last().unwrap().clone();
+        h.server.voicing.lock().unwrap().tiny.push(last);
+        read_to_the_end(&h, FIRST, continue_on, None);
+    }
+}
+
+#[test]
+fn a_continuation_after_a_last_chunk_shorter_than_the_crossfade() {
+    let h = Harness::new(None);
+    let last = normalized_chunks(FIRST).last().unwrap().clone();
+    h.server.voicing.lock().unwrap().tiny.push(last);
+    read_to_the_end(&h, FIRST, true, Some(SECOND));
+    let expected: Vec<String> = normalized_chunks(FIRST)
+        .into_iter()
+        .chain(normalized_chunks(SECOND))
+        .collect();
+    assert_eq!(h.server.inputs(), expected);
+}
+
+#[test]
+fn each_text_of_a_continued_read_keeps_its_own_audio_in_the_history() {
+    let history = RecordingHistory::new();
+    let h = Harness::with_history(Arc::clone(&history));
+    // The first text is voiced positive, the continuation negative.
+    h.server
+        .voicing
+        .lock()
+        .unwrap()
+        .negative
+        .push(SECOND.to_string());
+    read_to_the_end(&h, FIRST, true, Some(SECOND));
+
+    let started = Instant::now();
+    while history.saved.lock().unwrap().len() < 2 && started.elapsed() < TIMEOUT {
+        thread::sleep(Duration::from_millis(5));
+    }
+    let saved = history.saved.lock().unwrap().clone();
+    assert_eq!(saved.len(), 2, "one entry per text");
+    let (first_text, first) = &saved[0];
+    let (second_text, second) = &saved[1];
+    assert_eq!(first_text, FIRST);
+    assert_eq!(second_text, SECOND);
+    let first_len: usize = normalized_chunks(FIRST)
+        .iter()
+        .map(|c| c.chars().count() * SAMPLES_PER_CHAR)
+        .sum();
+    let second_len: usize = normalized_chunks(SECOND)
+        .iter()
+        .map(|c| c.chars().count() * SAMPLES_PER_CHAR)
+        .sum();
+    // All of each text's audio, and nothing of the other's: no tail left
+    // behind, no blend across the seam.
+    assert!(
+        first.iter().all(|s| *s > 0.0),
+        "the first entry has audio of the second"
+    );
+    assert!(
+        second.iter().all(|s| *s < 0.0),
+        "the second entry has audio of the first"
+    );
+    // Crossfades inside a text overlap its chunks' audio.
+    let crossfaded = |len: usize, chunks: usize| len - (chunks - 1) * CROSSFADE_SAMPLES;
+    assert_eq!(
+        first.len(),
+        crossfaded(first_len, normalized_chunks(FIRST).len())
+    );
+    assert_eq!(
+        second.len(),
+        crossfaded(second_len, normalized_chunks(SECOND).len())
+    );
 }

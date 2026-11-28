@@ -5,7 +5,9 @@
 //!
 //! `instructions` is sent both as `instructions` (OpenAI) and `instruct`
 //! (mlx-audio). `extra` is merged into the request body as-is, for
-//! server-specific fields (a `null` value drops a field).
+//! server-specific fields. It cannot touch the fields the engine controls
+//! ([`RESERVED_FIELDS`]), and a `null` only drops an optional one
+//! ([`REMOVABLE_FIELDS`]).
 //!
 //! Audio comes as streamed PCM by default (16-bit little-endian mono, the
 //! OpenAI `pcm` format): it is handed to the player as it arrives, so
@@ -180,10 +182,14 @@ fn request_body(
     }
     if let Some(extra) = &config.extra {
         for (key, value) in extra {
-            // `null` drops a field this engine sends, for a server that
-            // refuses it (e.g. `"stream": null`).
+            if RESERVED_FIELDS.contains(&key.as_str()) {
+                continue;
+            }
             if value.is_null() {
-                body.remove(key);
+                // Only optional compatibility fields can be dropped.
+                if REMOVABLE_FIELDS.contains(&key.as_str()) {
+                    body.remove(key);
+                }
             } else {
                 body.insert(key.clone(), value.clone());
             }
@@ -191,6 +197,15 @@ fn request_body(
     }
     serde_json::Value::Object(body)
 }
+
+/// Fields the engine controls: `extra` can neither override nor drop them
+/// (a missing model could let a gateway route the text elsewhere, and the
+/// format drives how the body is read and the WAV retry).
+const RESERVED_FIELDS: &[&str] = &["model", "input", "voice", "response_format", "stream"];
+
+/// Optional compatibility fields a `null` in `extra` drops, for a server
+/// that refuses them.
+const REMOVABLE_FIELDS: &[&str] = &["instructions", "instruct", "streaming_interval", "speed"];
 
 /// Servers (base URL and model) that answered a PCM request with another
 /// format or refused it: for the rest of the session they get WAV.
@@ -960,14 +975,36 @@ mod tests {
     }
 
     #[test]
+    fn extra_cannot_override_or_drop_the_fields_the_engine_controls() {
+        let config: RemoteConfig = serde_json::from_str(
+            r#"{"base_url":"http://x/v1","model":"m","voice":"v",
+                "extra":{"model":null,"input":"outro texto","voice":null,
+                         "response_format":"mp3","stream":false,"lang_code":"pt"}}"#,
+        )
+        .unwrap();
+        let pcm = request_body(&config, "oi", 1.0, AudioFormat::Pcm);
+        assert_eq!(pcm["model"], "m");
+        assert_eq!(pcm["input"], "oi");
+        assert_eq!(pcm["voice"], "v");
+        assert_eq!(pcm["response_format"], "pcm");
+        assert_eq!(pcm["stream"], true);
+        assert_eq!(pcm["lang_code"], "pt");
+        let wav = request_body(&config, "oi", 1.0, AudioFormat::Wav);
+        assert_eq!(wav["response_format"], "wav");
+        assert_eq!(wav["model"], "m");
+    }
+
+    #[test]
     fn null_in_extra_drops_a_field() {
         let config: RemoteConfig = serde_json::from_str(
             r#"{"base_url":"http://x/v1","model":"m","voice":"v",
-                "extra":{"stream":null,"streaming_interval":null,"seed":7}}"#,
+                "instructions":"fale pt-br",
+                "extra":{"instruct":null,"streaming_interval":null,"seed":7}}"#,
         )
         .unwrap();
         let body = request_body(&config, "oi", 1.0, AudioFormat::Pcm);
-        assert!(body.get("stream").is_none(), "{body}");
+        assert!(body.get("instruct").is_none(), "{body}");
+        assert_eq!(body["instructions"], "fale pt-br");
         assert!(body.get("streaming_interval").is_none(), "{body}");
         assert_eq!(body["seed"], 7);
         assert_eq!(body["response_format"], "pcm");

@@ -127,6 +127,9 @@ pub struct RemoteEngine {
     /// right away instead of reading to the end.
     client: reqwest::Client,
     max_response_bytes: u64,
+    /// Added to each WAV decode, to test a slow one.
+    #[cfg(test)]
+    decode_pause: Duration,
 }
 
 impl RemoteEngine {
@@ -138,6 +141,8 @@ impl RemoteEngine {
             config_path,
             client,
             max_response_bytes: MAX_RESPONSE_BYTES,
+            #[cfg(test)]
+            decode_pause: Duration::ZERO,
         })
     }
 
@@ -600,6 +605,8 @@ async fn hand_over_in_batches<F: FnMut(Vec<f32>, u32) + ?Sized, H: Fn() -> bool 
     for piece in samples.chunks(batch) {
         wait_for_room(has_room).await;
         on_audio(piece.to_vec(), sample_rate);
+        // Lets a stop or the deadline in between two batches.
+        tokio::task::yield_now().await;
     }
 }
 
@@ -763,9 +770,15 @@ impl SpeechEngine for RemoteEngine {
         let client = &self.client;
         let max_bytes = self.max_response_bytes;
         let has_room = control.has_room;
+        let keep_going = control.keep_going;
+        let deadline_at = std::time::Instant::now() + deadline;
+        #[cfg(test)]
+        let decode_pause = self.decode_pause;
         // One deadline and one stop for the whole chunk: the request, the
-        // body and the handover of a WAV's audio, which goes to the player
-        // in batches like PCM, waiting for room between them.
+        // body, the decoding of a WAV (on a blocking thread, awaited, so a
+        // stop or the deadline ends the wait) and the handover of its audio,
+        // which goes to the player in batches like PCM, waiting for room
+        // between them.
         tauri::async_runtime::block_on(bounded(
             async move {
                 let fetched = fetch_audio(
@@ -780,7 +793,22 @@ impl SpeechEngine for RemoteEngine {
                 )
                 .await?;
                 if let Fetched::Wav { bytes, from_pcm } = fetched {
-                    let result = decode_wav(&bytes).map_err(FetchError::BadAudio)?;
+                    let result = tauri::async_runtime::spawn_blocking(move || {
+                        #[cfg(test)]
+                        std::thread::sleep(decode_pause);
+                        decode_wav(&bytes)
+                    })
+                    .await
+                    .map_err(|e| FetchError::BadAudio(e.to_string()))?
+                    .map_err(FetchError::BadAudio)?;
+                    // Checked again before any audio goes out: the decode
+                    // may have finished as the read stopped or timed out.
+                    if !keep_going() {
+                        return Err(FetchError::Cancelled);
+                    }
+                    if std::time::Instant::now() >= deadline_at {
+                        return Err(FetchError::Timeout);
+                    }
                     // Only a WAV that decodes says the server does not
                     // stream PCM.
                     if from_pcm {
@@ -1079,6 +1107,7 @@ mod tests {
             config_path: Some(PathBuf::from("config.json")),
             client: reqwest::Client::new(),
             max_response_bytes: MAX_RESPONSE_BYTES,
+            decode_pause: Duration::ZERO,
         };
         assert_eq!(engine.endpoint(), "http://x/v1/audio/speech");
         let mut with_query = engine.config.clone();
@@ -1088,6 +1117,7 @@ mod tests {
             config_path: Some(PathBuf::from("config.json")),
             client: reqwest::Client::new(),
             max_response_bytes: MAX_RESPONSE_BYTES,
+            decode_pause: Duration::ZERO,
         };
         assert_eq!(
             engine_q.endpoint(),
@@ -1443,6 +1473,47 @@ mod tests {
         assert_eq!(total_samples(&pieces), 48000);
         assert!(pieces.iter().all(|p| p.1.len() <= 960), "40 ms batches");
         assert!(asked.load(std::sync::atomic::Ordering::SeqCst) >= pieces.len());
+    }
+
+    #[test]
+    fn a_slow_wav_decode_ends_at_a_stop_or_the_deadline_with_nothing_handed_over() {
+        for stop in [true, false] {
+            let (url, _served) = scripted_server(vec![Scripted::ok(
+                "audio/wav",
+                vec![(Duration::ZERO, long_wav(1))],
+            )]);
+            let mut c = config(&url, None);
+            c.timeout_secs = 1;
+            let mut engine = RemoteEngine::new(c, None).unwrap();
+            engine.decode_pause = Duration::from_secs(3);
+            let started = std::time::Instant::now();
+            let handed = std::sync::atomic::AtomicUsize::new(0);
+            let keep_going = || !stop || started.elapsed() < Duration::from_millis(300);
+            let result = engine.synthesize_streaming(
+                "Olá.",
+                "v",
+                0,
+                1.0,
+                &mut |_, _| {
+                    handed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                },
+                &StreamControl {
+                    keep_going: &keep_going,
+                    has_room: &|| true,
+                },
+            );
+            let err = result.unwrap_err();
+            let limit = if stop { 900 } else { 1_800 };
+            assert!(
+                started.elapsed() < Duration::from_millis(limit),
+                "the decode held the read ({:?}): {err}",
+                started.elapsed()
+            );
+            if !stop {
+                assert!(err.contains("timed out"), "{err}");
+            }
+            assert_eq!(handed.load(std::sync::atomic::Ordering::SeqCst), 0);
+        }
     }
 
     #[test]

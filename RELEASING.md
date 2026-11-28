@@ -44,9 +44,15 @@ Release jobs use the environment named by the `RELEASE_ENVIRONMENT` repository v
    - signs a probe with the updater key and verifies it against the public key in `tauri.conf.json` (Tauri CLI signs with a mismatched key and only warns);
    - creates a draft release targeting that exact SHA, refusing an existing release for the tag;
    - builds every platform from that SHA and uploads the installers and their `.sig` files to the draft (the Linux AppImage is repacked without `libwayland-client.so` and signed again before upload, by `scripts/ci/tauri-linux.sh`);
-   - in one job after every upload, makes `latest.json` from the uploaded assets, verifies each entry's installer type and signature against the uploaded bytes, and uploads it.
+   - in one job after every upload, makes `latest.json` from the uploaded assets, verifies each entry's installer type and signature against the uploaded bytes, and uploads it. If that job is rerun and the draft already has a `latest.json`, it regenerates the manifest with the same `pub_date`, and succeeds only when the bytes match and the installers verify.
 3. Make the repository public, if it is not yet. This is a manual decision.
-4. Run the **Publish release** workflow with the version. It refuses while the repository is private, checks that the draft exists, targets an exact commit and has `latest.json`, publishes it as the latest release, then downloads `latest.json` and an installer with no token and checks the signature, as an installed app would.
+4. Run the **Publish release** workflow with the version. It:
+   - refuses while the repository is private;
+   - checks that the draft exists, targets an exact commit and has `latest.json`;
+   - refuses a version that is not greater, by SemVer, than the current latest release, since publishing an older draft would move the feed backward;
+   - downloads the draft's `latest.json` and the five installers it points at and verifies them again, right before publishing;
+   - publishes the draft as the latest release;
+   - downloads `latest.json` with no token, as an installed app would, and requires it to be byte for byte the manifest it just verified, then downloads the macOS archive anonymously, checks its signature and checks that every feed URL answers without a token.
 
 Do not publish the draft from the GitHub UI: that skips the private-repository check and the smoke test.
 
@@ -58,4 +64,12 @@ No release job restores or saves a cache (`cache-mode: none` on the release and 
 
 ## Rotating the updater key
 
-Generate a new pair, change `plugins.updater.pubkey` in `tauri.conf.json` and `PUBKEY` in `src-tauri/src/updates.rs` together, and update the secrets and the vault. Installed builds trust only the key they shipped with, so they must first update to a release signed with the old key that carries the new public key.
+**There is no tested transition path. Changing the updater key means every existing install must be reinstalled by hand.**
+
+Installed builds trust only the public key they shipped with. A release signed with a new key is rejected by all of them, so they stop updating until the user downloads and installs a new build manually.
+
+The pipeline cannot produce a transition build either: one that embeds the new public key but is signed with the old private key. The release probe and the manifest check both verify against the key in `tauri.conf.json`, so such a build fails the release. Supporting it would need a release mode that verifies with the previous public key while embedding the next one, and a test of an old build updating through it. Until that exists, rotate only when the key is compromised or lost:
+
+1. Generate a new pair with `bun tauri signer generate`, store both halves in the vault and replace the `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` secrets.
+2. Change `plugins.updater.pubkey` in `tauri.conf.json` and `PUBKEY` (and the key id in its test) in `src-tauri/src/updates.rs` together.
+3. Release as usual and tell users that this version must be installed manually.

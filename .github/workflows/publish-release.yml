@@ -2,6 +2,9 @@ name: "Publish release"
 
 # Takes the draft made by the Release workflow out of draft and checks the
 # published feed the way an installed app reads it: no token, no cookies.
+# Right before publishing it verifies the draft's latest.json and the five
+# installers it points at again, and refuses a version that is not newer
+# than the current latest release.
 #
 # Installed apps download latest.json and the installers anonymously. While
 # the repository is private those downloads fail, so this workflow refuses to
@@ -69,7 +72,9 @@ jobs:
             echo "::error::the draft for $TAG does not target an exact commit"
             exit 1
           fi
-          if ! gh api "repos/$GITHUB_REPOSITORY/releases/$id/assets" --paginate --jq '.[].name' | grep -qx latest.json; then
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases/$id/assets" \
+            --jq '.[] | [.id, .name] | @tsv' > "$RUNNER_TEMP/draft-assets.tsv"
+          if ! cut -f2 "$RUNNER_TEMP/draft-assets.tsv" | grep -qx latest.json; then
             echo "::error::the draft for $TAG has no latest.json; the Release workflow did not finish"
             exit 1
           fi
@@ -81,6 +86,55 @@ jobs:
         with:
           ref: ${{ steps.draft.outputs.target }}
           persist-credentials: false
+
+      # Publishing an older draft would move the feed backward: clients would
+      # stop being offered the newer release.
+      - name: Refuse a version that is not newer than the latest release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          if latest="$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name 2> latest.err)"; then
+            node scripts/release/verify-updater.mjs newer "$VERSION" "$latest"
+          elif grep -q "HTTP 404" latest.err; then
+            echo "No published release yet"
+          else
+            cat latest.err
+            echo "::error::could not read the latest release"
+            exit 1
+          fi
+
+      - name: Verify the draft's latest.json and installers
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          mkdir -p draft-assets
+          download() {
+            local id
+            id="$(awk -F'\t' -v name="$1" '$2 == name { print $1 }' "$RUNNER_TEMP/draft-assets.tsv")"
+            if [ -z "$id" ]; then
+              echo "::error::draft asset $1 not found"
+              return 1
+            fi
+            gh api -H "Accept: application/octet-stream" \
+              "repos/$GITHUB_REPOSITORY/releases/assets/$id" > "draft-assets/$1"
+          }
+          download latest.json
+          node -e '
+            const feed = require("./draft-assets/latest.json");
+            for (const entry of Object.values(feed.platforms ?? {})) {
+              console.log(decodeURIComponent(String(entry.url).split("/").pop()));
+            }
+          ' > feed-assets.txt
+          while IFS= read -r name; do
+            case "$name" in
+              */* | "" | . | ..) echo "::error::unexpected asset name in latest.json: $name"; exit 1 ;;
+            esac
+            download "$name"
+          done < feed-assets.txt
+          node scripts/release/verify-updater.mjs feed draft-assets/latest.json draft-assets "$VERSION" "$GITHUB_REPOSITORY"
+          cp draft-assets/latest.json "$RUNNER_TEMP/verified-latest.json"
 
       - name: Publish the draft
         env:
@@ -96,13 +150,14 @@ jobs:
           VERSION: ${{ inputs.version }}
         run: |
           feed_url="https://github.com/$GITHUB_REPOSITORY/releases/latest/download/latest.json"
+          # The public feed must be byte for byte the manifest verified above.
           for attempt in $(seq 10); do
             if curl -fsSL --proto '=https' "$feed_url" -o latest.json \
-              && [ "$(node -p 'require("./latest.json").version')" = "$VERSION" ]; then
+              && cmp -s latest.json "$RUNNER_TEMP/verified-latest.json"; then
               break
             fi
             if [ "$attempt" = 10 ]; then
-              echo "::error::$feed_url does not serve latest.json for $VERSION without a token"
+              echo "::error::$feed_url does not serve the verified latest.json for $VERSION without a token"
               exit 1
             fi
             sleep 15

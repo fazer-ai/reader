@@ -10,6 +10,7 @@ import {
 import { Button } from "../../ui/Button";
 import { Input } from "../../ui/Input";
 import { SettingsGroup } from "../../ui/SettingsGroup";
+import { isDuplicate, trimTerm } from "@/lib/utils/pronunciationTerms";
 
 interface Draft {
   term: string;
@@ -18,42 +19,6 @@ interface Draft {
 }
 
 const EMPTY_DRAFT: Draft = { term: "", replacement: "", caseSensitive: false };
-
-/**
- * Canonical form of a term, mirroring `TermKey` in
- * src-tauri/src/pronunciation.rs: NFC, curly quotes folded to straight ones,
- * whitespace runs as one space, and per-character case folding.
- */
-const canonicalTerm = (term: string, caseSensitive: boolean): string => {
-  const canonical = term
-    .trim()
-    .normalize("NFC")
-    .replace(/[\u2018\u2019\u201B\u02BC\u2032]/g, "'")
-    .replace(/[\u201C-\u201F\u2033]/g, '"')
-    .replace(/\u2026/g, "...")
-    .replace(/\s+/g, " ");
-  if (caseSensitive) return canonical;
-  return Array.from(canonical)
-    .map((c) => c.toLowerCase())
-    .join("")
-    .replace(/\u03C2/g, "\u03C3");
-};
-
-/** Mirrors the duplicate check in src-tauri/src/pronunciation.rs. */
-const isDuplicate = (
-  rules: PronunciationRule[],
-  draft: Draft,
-  editingId: string | null,
-): boolean => {
-  const exact = canonicalTerm(draft.term, true);
-  const folded = canonicalTerm(draft.term, false);
-  return rules.some((other) => {
-    if (other.id === editingId) return false;
-    if (canonicalTerm(other.term, true) === exact) return true;
-    const eitherIgnoresCase = !other.case_sensitive || !draft.caseSensitive;
-    return eitherIgnoresCase && canonicalTerm(other.term, false) === folded;
-  });
-};
 
 const sameDraft = (a: Draft, b: Draft) =>
   a.term === b.term &&
@@ -106,7 +71,7 @@ export const PronunciationSettings: React.FC = () => {
     loadRules();
   }, [loadRules]);
 
-  const trimmedTerm = draft.term.trim();
+  const trimmedTerm = trimTerm(draft.term);
   const duplicate = trimmedTerm !== "" && isDuplicate(rules, draft, editingId);
   const canSave = trimmedTerm !== "" && !duplicate && !saving;
 
@@ -229,7 +194,7 @@ export const PronunciationSettings: React.FC = () => {
   /** Read `rule.term` with `rule` applied, on top of the other saved rules. */
   const listen = async (rule: PronunciationRule) => {
     const others = rules.filter((r) => r.id !== rule.id);
-    const result = await commands.previewPronunciation(rule.term.trim(), [
+    const result = await commands.previewPronunciation(trimTerm(rule.term), [
       { ...rule, enabled: true },
       ...others,
     ]);

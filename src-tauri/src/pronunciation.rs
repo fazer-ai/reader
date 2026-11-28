@@ -289,7 +289,11 @@ fn segment(text: &str) -> Vec<Segment> {
             start,
             end,
             canonical: canonical_grapheme(grapheme),
-            is_word: grapheme.chars().any(is_word_char),
+            // Classified by its base character: a symbol followed by a
+            // variation selector (a mark) is still a symbol. A mark that
+            // starts its own grapheme (nothing to attach to) counts as a
+            // word character.
+            is_word: grapheme.chars().next().is_some_and(is_word_char),
         });
     }
     segments
@@ -525,6 +529,21 @@ mod tests {
         let rules = [rule("C++", "cê mais mais"), rule("R$", "reais")];
         assert_eq!(apply("C++20", &rules), "cê mais mais20");
         assert_eq!(apply("BR$ R$5", &rules), "BR$ reais5");
+    }
+
+    #[test]
+    fn a_symbol_with_a_variation_selector_needs_no_boundary() {
+        // U+FE0F (emoji presentation) is a mark, but the grapheme is still
+        // a symbol: "☀️" right after a word matches like "☀" does.
+        let rules = [rule("\u{2600}\u{FE0F}", "sol"), rule("\u{2601}", "nuvem")];
+        assert_eq!(apply("Sol\u{2600}\u{FE0F} hoje", &rules), "Solsol hoje");
+        assert_eq!(apply("\u{2600}\u{FE0F}Sol", &rules), "solSol");
+        assert_eq!(apply("Céu\u{2601}\u{FE0F}", &rules), "Céu\u{2601}\u{FE0F}");
+        // A letter with a combining accent is still a word character, and so
+        // is a mark standing alone.
+        let rules = [rule("pa", "XX")];
+        assert_eq!(apply("pa\u{301}", &rules), "pa\u{301}");
+        assert_eq!(apply("\u{301}pa", &rules), "\u{301}pa");
     }
 
     #[test]

@@ -1,5 +1,10 @@
 name: "Build"
 
+# Shared build for the release and the test builds. Signing (Apple, Windows
+# and the updater key) only happens with sign-binaries, which only the
+# release workflow sets. Test builds pass no secrets and run with a read-only
+# token, because they may build code from a pull request. The job takes its
+# token permissions from the calling job.
 on:
   workflow_call:
     inputs:
@@ -28,6 +33,7 @@ on:
         required: false
         type: boolean
         default: false
+      # Only the release workflow sets this, and only it passes secrets.
       sign-binaries:
         required: false
         type: boolean
@@ -52,9 +58,11 @@ on:
 
 jobs:
   build:
-    permissions:
-      contents: write
     runs-on: ${{ inputs.platform }}
+    # Signing secrets belong in this environment once the plan allows
+    # environments in a private repository (set the RELEASE_ENVIRONMENT
+    # variable to its name). Test builds never use it.
+    environment: ${{ inputs.sign-binaries && vars.RELEASE_ENVIRONMENT || '' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -62,12 +70,17 @@ jobs:
           repository: ${{ inputs.repository }}
           ref: ${{ inputs.ref }}
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Get version from tauri.conf.json
         id: get-version
         shell: bash
         run: |
-          VERSION=$(grep -o '"version": "[^"]*"' src-tauri/tauri.conf.json | cut -d'"' -f4)
+          VERSION=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::tauri.conf.json version is not semver"
+            exit 1
+          fi
           echo "Application version from tauri.conf.json: $VERSION"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
@@ -324,14 +337,16 @@ jobs:
           echo "Certificate imported: $CERT_ID"
 
       # The secret holds the private key file exactly as `tauri signer
-      # generate` writes it (one base64 line). Without it, createUpdaterArtifacts
-      # is switched off for this build, since Tauri refuses to bundle updater
-      # artifacts with a public key and no private key.
+      # generate` writes it (one base64 line). Without it (always, in a test
+      # build), createUpdaterArtifacts is switched off for this build, since
+      # Tauri refuses to bundle updater artifacts with a public key and no
+      # private key. The release workflow already checked the key against
+      # tauri.conf.json before creating the draft.
       - name: Configure updater signing key
         shell: bash
         env:
-          TAURI_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          TAURI_KEY: ${{ inputs.sign-binaries && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
+          TAURI_KEY_PASSWORD: ${{ inputs.sign-binaries && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
           REQUIRE_UPDATER_KEY: ${{ inputs.require-updater-key }}
         run: |
           if [ -z "$TAURI_KEY" ]; then
@@ -358,12 +373,15 @@ jobs:
         id: patch-release-name
         shell: bash
         if: ${{ inputs.release-id != '' && inputs.asset-name-pattern != '' }}
+        env:
+          PLATFORM: ${{ inputs.platform }}
+          ASSET_NAME_PATTERN: ${{ inputs.asset-name-pattern }}
+          ASSET_PREFIX: ${{ inputs.asset-prefix }}
         run: |
-          platform="${{ inputs.platform }}"
-          replacement="$(echo ${platform} | sed -E 's/-latest//')"
-          patched_platform=$(echo '${{ inputs.asset-name-pattern }}' | sed -E "s/\[platform\]/${replacement}/")
-          if [[ -n "${{ inputs.asset-prefix }}" ]]; then
-            patched_platform="${{ inputs.asset-prefix }}_${patched_platform}"
+          replacement="$(echo "$PLATFORM" | sed -E 's/-latest//')"
+          patched_platform=$(echo "$ASSET_NAME_PATTERN" | sed -E "s/\[platform\]/${replacement}/")
+          if [[ -n "$ASSET_PREFIX" ]]; then
+            patched_platform="${ASSET_PREFIX}_${patched_platform}"
           fi
           echo "platform=${patched_platform}" >> "$GITHUB_OUTPUT"
 
@@ -485,10 +503,19 @@ jobs:
           }
           Write-Host "Bundled espeak-ng from: $($bin.FullName)"
 
+      # scripts/ci/tauri-linux.sh repacks the AppImage inside the build step
+      # and needs FUSE for appimagetool.
+      - name: Install FUSE for AppImage processing
+        if: contains(inputs.platform, 'ubuntu')
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y fuse libfuse2
+
       - name: Build with Tauri
         uses: tauri-apps/tauri-action@v0
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Only a release build uploads, so only it gets the token.
+          GITHUB_TOKEN: ${{ inputs.release-id != '' && secrets.GITHUB_TOKEN || '' }}
           # The Apple, Azure and updater signing variables are inherited from
           # GITHUB_ENV, set by earlier steps only when their secrets exist.
           # They must NOT appear here: even an empty string triggers Tauri's
@@ -501,6 +528,9 @@ jobs:
           releaseId: ${{ inputs.release-id }}
           assetNamePattern: ${{ steps.patch-release-name.outputs.platform }}
           args: ${{ inputs.build-args }} ${{ env.EXTRA_TAURI_ARGS }}
+          # On Linux the AppImage is repacked without libwayland-client.so and
+          # signed again before tauri-action uploads it (see the script).
+          tauriScript: ${{ contains(inputs.platform, 'ubuntu') && 'bash scripts/ci/tauri-linux.sh' || '' }}
 
       - name: Upload artifacts (macOS)
         if: inputs.upload-artifacts && contains(inputs.platform, 'macos')
@@ -511,63 +541,6 @@ jobs:
             src-tauri/target/${{ inputs.target }}/${{ steps.build-profile.outputs.profile }}/bundle/dmg/*.dmg
             src-tauri/target/${{ inputs.target }}/${{ steps.build-profile.outputs.profile }}/bundle/macos/*.app
           retention-days: 30
-
-      - name: Install FUSE for AppImage processing
-        if: contains(inputs.platform, 'ubuntu')
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y fuse libfuse2
-
-      - name: Remove libwayland-client.so from AppImage
-        if: contains(inputs.platform, 'ubuntu')
-        run: |
-          # Find the AppImage file
-          APPIMAGE_PATH=$(find src-tauri/target/${{ steps.build-profile.outputs.profile }}/bundle/appimage -name "*.AppImage" | head -1)
-
-          if [ -n "$APPIMAGE_PATH" ]; then
-            echo "Processing AppImage: $APPIMAGE_PATH"
-
-            # Make AppImage executable
-            chmod +x "$APPIMAGE_PATH"
-
-            # Extract AppImage
-            cd "$(dirname "$APPIMAGE_PATH")"
-            APPIMAGE_NAME=$(basename "$APPIMAGE_PATH")
-
-            # Extract using the AppImage itself
-            "./$APPIMAGE_NAME" --appimage-extract
-
-            # Remove libwayland-client.so files
-            echo "Removing libwayland-client.so files..."
-            find squashfs-root -name "libwayland-client.so*" -type f -delete
-
-            # List what was removed for verification
-            echo "Files remaining in lib directories:"
-            find squashfs-root -name "lib*" -type d | head -5 | while read -r dir; do
-              echo "Contents of $dir:"
-              find "$dir" -maxdepth 1 -printf "%f\n" | grep -E "(wayland|fuse)" || echo "  No wayland/fuse libraries found"
-            done
-
-            # Detect architecture and get appropriate appimagetool
-            if [[ "$(uname -m)" == "aarch64" ]]; then
-              APPIMAGETOOL_ARCH="aarch64"
-            else
-              APPIMAGETOOL_ARCH="x86_64"
-            fi
-
-            wget -q "https://github.com/AppImage/AppImageKit/releases/download/continuous/appimagetool-${APPIMAGETOOL_ARCH}.AppImage"
-            chmod +x "appimagetool-${APPIMAGETOOL_ARCH}.AppImage"
-
-            # Repackage AppImage with no-appstream to avoid warnings
-            ARCH="${APPIMAGETOOL_ARCH}" "./appimagetool-${APPIMAGETOOL_ARCH}.AppImage" --no-appstream squashfs-root "$APPIMAGE_NAME"
-
-            # Clean up
-            rm -rf squashfs-root "appimagetool-${APPIMAGETOOL_ARCH}.AppImage"
-
-            echo "libwayland-client.so removed from AppImage successfully"
-          else
-            echo "No AppImage found to process"
-          fi
 
       - name: Upload artifacts (Linux)
         if: inputs.upload-artifacts && contains(inputs.platform, 'ubuntu')

@@ -1,11 +1,14 @@
 name: "Build Test"
 
+# Unsigned test build of the dispatched ref: no secrets, read-only token.
 on: workflow_dispatch
+
+permissions: {}
 
 jobs:
   build-test:
     permissions:
-      contents: write
+      contents: read
     strategy:
       fail-fast: false
       matrix:
@@ -31,8 +34,7 @@ jobs:
       platform: ${{ matrix.platform }}
       target: ${{ matrix.target }}
       build-args: ${{ matrix.args }}
-      sign-binaries: true
+      sign-binaries: false
       asset-prefix: "fazer-ai-reader-test"
       upload-artifacts: true
       is-debug-build: ${{ contains(matrix.args, '--debug') }}
-    secrets: inherit

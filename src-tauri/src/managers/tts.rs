@@ -45,6 +45,16 @@ const CROSSFADE_SAMPLES: usize = 240;
 /// arrives a little slower than real time does not underrun right away.
 /// An engine that returns whole chunks queues far more than this at once.
 const STREAM_START_BUFFER_SECS: f32 = 0.4;
+/// The next chunk is not synthesized while more than this much audio is
+/// queued in the player (a paused read stops synthesizing).
+const MAX_QUEUED_AHEAD_SECS: f32 = 30.0;
+/// Within a streamed chunk, reading its body waits while more than this
+/// much audio is queued (only a very long chunk or a pause gets here).
+const MAX_QUEUED_AHEAD_IN_CHUNK_SECS: f32 = 120.0;
+/// Most audio one read may produce. Past it the rest of the text is not
+/// read, so a misbehaving server cannot grow a read without bound.
+const MAX_READ_AUDIO_SECS: f64 = 2.0 * 60.0 * 60.0;
+const BACKPRESSURE_POLL: Duration = Duration::from_millis(20);
 
 /// `generation`: the engine slot generation the event belongs to. Events
 /// can arrive out of order (a load descheduled before announcing itself,
@@ -910,17 +920,22 @@ impl TTSManager {
             );
             let mut total_synth_secs = 0.0_f32;
             let mut started_playback = false;
-            let mut buffered_seconds = 0.0_f32;
             let mut total_audio_seconds = 0.0_f32;
             debug!(
                 "TTS split into {} chunks ({} chars) (style_index={}, voice={})",
                 total_chunks, total_chars, shared_style_index, selected_voice
             );
 
-            let mut collected_samples: Vec<f32> = Vec::new();
-            let mut collected_sample_rate: u32 = 24000;
-            // Holds back each chunk's tail to crossfade it into the next one.
-            let mut joiner = ChunkJoiner::default();
+            // The read's audio on its way to the player and the history:
+            // one sample rate, crossfades, the audio budget, how much the
+            // player has consumed, and the history file written as it goes.
+            let mut output = ReadOutput::new(
+                Arc::clone(&shared_sink),
+                app_handle
+                    .try_state::<Arc<HistoryManager>>()
+                    .map(|h| Arc::clone(h.inner())),
+            );
+            let played = output.played();
             // Tells the overlay text updater when each chunk's audio starts
             // reaching the player, and how long it is once it is all there.
             let (chunk_audio_tx, chunk_audio_rx) = mpsc::channel::<ChunkAudio>();
@@ -968,9 +983,13 @@ impl TTSManager {
                         let overlay_lifecycle = Arc::clone(&lifecycle_state);
                         let overlay_generation = Arc::clone(&generation);
                         let overlay_app = app_handle.clone();
+                        let overlay_played = Arc::clone(&played);
                         thread::spawn(move || {
                             overlay_text_updater(
-                                rx,
+                                OverlayFeed {
+                                    rx,
+                                    played: overlay_played,
+                                },
                                 &overlay_chunks,
                                 &overlay_lifecycle,
                                 &overlay_generation,
@@ -1024,6 +1043,19 @@ impl TTSManager {
                         total_chunks,
                         reason
                     );
+                }
+
+                // Backpressure: the next chunk waits while plenty of audio
+                // is queued (a paused read stops synthesizing), outside the
+                // dispatch gate so a model switch is never held up.
+                while started_playback && output.queued_ahead_secs() > MAX_QUEUED_AHEAD_SECS {
+                    if !request_is_active(&generation, &active_request, request_id) {
+                        shared_sink.stop();
+                        clear_active_request_if_owned(&active_request, request_id);
+                        clear_sink_if_owned_by_request(&current_sink, request_id);
+                        return;
+                    }
+                    thread::sleep(BACKPRESSURE_POLL);
                 }
 
                 let synth_start = Instant::now();
@@ -1097,45 +1129,48 @@ impl TTSManager {
                 // first chunk ends), so a streamed chunk does not underrun
                 // right away.
                 let stopped = Cell::new(false);
+                let over_budget = Cell::new(false);
                 let mut first_audio_ms: Option<u64> = None;
                 let mut chunk_received_samples = 0usize;
-                let mut chunk_appended_samples = 0usize;
-                let mut chunk_rate = collected_sample_rate;
-                joiner.begin_chunk();
+                let mut chunk_rate = 0u32;
+                output.begin_chunk();
                 let synth_result = {
                     let mut on_audio = |samples: Vec<f32>, rate: u32| {
-                        if stopped.get() || samples.is_empty() || rate == 0 {
+                        if stopped.get() || over_budget.get() || samples.is_empty() || rate == 0 {
                             return;
                         }
                         if first_audio_ms.is_none() {
                             first_audio_ms = Some(synth_start.elapsed().as_millis() as u64);
-                            let _ = chunk_audio_tx.send(ChunkAudio::Started(chunk_index));
+                            let _ = chunk_audio_tx
+                                .send(ChunkAudio::Started(chunk_index, output.appended()));
                         }
                         chunk_rate = rate;
-                        collected_sample_rate = rate;
                         chunk_received_samples += samples.len();
-                        collected_samples.extend_from_slice(&samples);
-                        let ready = joiner.push(&samples);
-                        if !ready.is_empty() {
-                            chunk_appended_samples += ready.len();
-                            buffered_seconds += ready.len() as f32 / rate as f32;
-                            shared_sink.append(SamplesBuffer::new(
-                                NonZero::new(1u16).unwrap(),
-                                NonZero::new(rate).unwrap(),
-                                ready,
-                            ));
+                        if output.push(&samples, rate).is_err() {
+                            over_budget.set(true);
+                            return;
                         }
-                        if !started_playback && buffered_seconds >= STREAM_START_BUFFER_SECS {
+                        if !started_playback && output.queued_secs() >= STREAM_START_BUFFER_SECS {
                             let synth_secs = total_synth_secs + synth_start.elapsed().as_secs_f32();
-                            if start_playback(chunk_index, buffered_seconds, synth_secs) {
+                            if start_playback(chunk_index, output.queued_secs(), synth_secs) {
                                 started_playback = true;
                             } else {
                                 stopped.set(true);
+                                return;
                             }
+                        }
+                        // Backpressure: a paused or very long chunk does
+                        // not pile up audio in memory.
+                        while started_playback
+                            && output.queued_ahead_secs() > MAX_QUEUED_AHEAD_IN_CHUNK_SECS
+                            && request_is_active(&generation, &active_request, request_id)
+                        {
+                            thread::sleep(BACKPRESSURE_POLL);
                         }
                     };
                     let keep_going = || {
                         !stopped.get()
+                            && !over_budget.get()
                             && request_is_active(&generation, &active_request, request_id)
                     };
                     checked_out
@@ -1175,18 +1210,20 @@ impl TTSManager {
                     return;
                 }
 
-                if let Err(err) = synth_result {
-                    error!("{}", err);
-                    if set_idle_and_cleanup_for_request(
-                        &requests,
-                        request_id,
-                        &lifecycle_state,
-                        &current_sink,
-                        &app_handle,
-                    ) {
-                        let _ = app_handle.emit("tts-error", err);
+                if let Err(err) = synth_result.as_ref() {
+                    if !over_budget.get() {
+                        error!("{}", err);
+                        if set_idle_and_cleanup_for_request(
+                            &requests,
+                            request_id,
+                            &lifecycle_state,
+                            &current_sink,
+                            &app_handle,
+                        ) {
+                            let _ = app_handle.emit("tts-error", err.clone());
+                        }
+                        return;
                     }
-                    return;
                 }
 
                 total_synth_secs += synth_elapsed_secs;
@@ -1196,25 +1233,13 @@ impl TTSManager {
                     continue;
                 };
                 // The start of a chunk shorter than the crossfade.
-                let ready = joiner.finish_chunk();
-                if !ready.is_empty() {
-                    chunk_appended_samples += ready.len();
-                    buffered_seconds += ready.len() as f32 / chunk_rate as f32;
-                    shared_sink.append(SamplesBuffer::new(
-                        NonZero::new(1u16).unwrap(),
-                        NonZero::new(chunk_rate).unwrap(),
-                        ready,
-                    ));
-                }
-                let chunk_audio_seconds = chunk_received_samples as f32 / chunk_rate as f32;
+                output.finish_chunk();
+                let chunk_audio_seconds = chunk_received_samples as f32 / chunk_rate.max(1) as f32;
                 total_audio_seconds += chunk_audio_seconds;
-                // What actually went to the player for this chunk (the
-                // crossfade moves samples between chunks), so the overlay
-                // text updater does not drift ahead of real playback.
-                let _ = chunk_audio_tx.send(ChunkAudio::Finished(
-                    chunk_index,
-                    chunk_appended_samples as f32 / chunk_rate as f32,
-                ));
+                // Where this chunk's audio ends in the player's stream (the
+                // crossfade moves samples between chunks): the overlay text
+                // updater follows the samples the player consumes.
+                let _ = chunk_audio_tx.send(ChunkAudio::Finished(chunk_index, output.appended()));
                 let timing_line = format_chunk_timing(&ChunkTiming {
                     index: chunk_index,
                     total: total_chunks,
@@ -1227,7 +1252,7 @@ impl TTSManager {
                 });
 
                 if !started_playback {
-                    if !start_playback(chunk_index, buffered_seconds, total_synth_secs) {
+                    if !start_playback(chunk_index, output.queued_secs(), total_synth_secs) {
                         return;
                     }
                     started_playback = true;
@@ -1242,20 +1267,21 @@ impl TTSManager {
                     total_chunks,
                     synth_elapsed_secs / chunk_audio_seconds.max(0.001),
                 );
+
+                if over_budget.get() {
+                    warn!(
+                        "The read reached {:.0} minutes of audio: the rest of the text is not read",
+                        MAX_READ_AUDIO_SECS / 60.0
+                    );
+                    break;
+                }
             }
 
             // Drop the sender so the overlay updater thread knows no more chunks are coming.
             drop(chunk_audio_tx);
 
             // Flush any held-back crossfade tail from the final chunk
-            let tail = joiner.flush();
-            if !tail.is_empty() {
-                shared_sink.append(SamplesBuffer::new(
-                    NonZero::new(1u16).unwrap(),
-                    NonZero::new(collected_sample_rate).unwrap(),
-                    tail,
-                ));
-            }
+            output.flush();
 
             if !started_playback {
                 let message = "TTS generated empty audio output.";
@@ -1303,14 +1329,10 @@ impl TTSManager {
                     total_audio_seconds
                 );
 
-                // Save to history
-                if !collected_samples.is_empty() {
+                // Save to history: the audio was written to disk as it played.
+                if let Some(spool) = output.take_spool() {
                     let history_manager = app_handle.state::<Arc<HistoryManager>>();
-                    if let Err(e) = history_manager.save_synthesis(
-                        collected_samples,
-                        text.clone(),
-                        collected_sample_rate,
-                    ) {
+                    if let Err(e) = history_manager.save_spooled(spool, text.clone()) {
                         error!("Failed to save TTS history entry: {}", e);
                     }
                 }
@@ -1362,26 +1384,68 @@ impl TTSManager {
     }
 }
 
-/// What the synthesis loop tells the overlay text updater about a chunk.
+/// What the synthesis loop tells the overlay text updater about a chunk,
+/// with positions in the read's stream of samples sent to the player.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum ChunkAudio {
-    /// The chunk's first audio reached the player.
-    Started(usize),
-    /// All of the chunk's audio reached the player: this many seconds.
-    Finished(usize, f32),
+    /// The chunk's audio starts at this sample.
+    Started(usize, u64),
+    /// The chunk's audio ends at this sample.
+    Finished(usize, u64),
 }
 
-/// Runs on a dedicated thread, spawned when playback starts. Receives
-/// [`ChunkAudio`] from the synthesis loop and emits `overlay-text` events
-/// timed to when each chunk actually starts playing, so the overlay shows
-/// the text being read aloud. A chunk starts playing when the previous one
-/// has played through and its own audio has started arriving; with a
-/// streaming engine that is before its synthesis ends.
-///
-/// The clock pauses when TTS playback is paused, and the thread exits when
-/// the request is cancelled or every chunk has played.
-fn overlay_text_updater(
+/// What the overlay text updater follows: where each chunk starts and
+/// ends, and how many samples the player consumed.
+struct OverlayFeed {
     rx: mpsc::Receiver<ChunkAudio>,
+    played: Arc<AtomicU64>,
+}
+
+/// A chunk with audio, in the order it reached the player.
+#[derive(Debug, Clone, PartialEq)]
+struct OverlayEntry {
+    index: usize,
+    start: u64,
+    end: Option<u64>,
+}
+
+fn apply_chunk_audio(message: ChunkAudio, entries: &mut Vec<OverlayEntry>) {
+    match message {
+        ChunkAudio::Started(index, start) => entries.push(OverlayEntry {
+            index,
+            start,
+            end: None,
+        }),
+        ChunkAudio::Finished(index, end) => {
+            if let Some(entry) = entries.iter_mut().rev().find(|e| e.index == index) {
+                entry.end = Some(end);
+            }
+        }
+    }
+}
+
+/// The entry playing once the player has consumed `played` samples: the
+/// last one that started at or before it.
+fn playing_entry(entries: &[OverlayEntry], played: u64) -> Option<usize> {
+    entries.iter().rposition(|e| e.start <= played)
+}
+
+/// Whether the player ran out of audio: it consumed everything of the last
+/// chunk that arrived, and that chunk is complete.
+fn player_starved(entries: &[OverlayEntry], played: u64) -> bool {
+    entries
+        .last()
+        .and_then(|e| e.end)
+        .is_some_and(|end| played >= end)
+}
+
+/// Runs on a dedicated thread, spawned when playback starts. Follows the
+/// samples the player actually consumed (`played`) against where each
+/// chunk's audio starts ([`ChunkAudio`]), and emits `overlay-text` when a
+/// chunk starts playing, so the overlay shows the text being read aloud.
+/// A pause or an underrun stops the player's count, and the overlay with it.
+fn overlay_text_updater(
+    feed: OverlayFeed,
     chunks: &[String],
     lifecycle_state: &AtomicU8,
     generation: &AtomicU64,
@@ -1389,30 +1453,12 @@ fn overlay_text_updater(
     app_handle: &AppHandle,
     read_started_at: Instant,
 ) {
-    /// A chunk with audio, in the order it reached the player.
-    struct Entry {
-        index: usize,
-        secs: Option<f32>,
-    }
-    fn apply(message: ChunkAudio, entries: &mut Vec<Entry>) {
-        match message {
-            ChunkAudio::Started(index) => entries.push(Entry { index, secs: None }),
-            ChunkAudio::Finished(index, secs) => {
-                if let Some(entry) = entries.iter_mut().rev().find(|e| e.index == index) {
-                    entry.secs = Some(secs);
-                }
-            }
-        }
-    }
-
-    const TICK: Duration = Duration::from_millis(50);
-    let mut entries: Vec<Entry> = Vec::new();
-    // Entry playing now, and how long it has played.
-    let mut current: usize = 0;
-    let mut playing = false;
-    let mut played = Duration::ZERO;
-    // Set when the previous chunk finished playing before this one's audio
-    // arrived: the player is silent until it does.
+    const TICK: Duration = Duration::from_millis(25);
+    let OverlayFeed { rx, played } = feed;
+    let mut entries: Vec<OverlayEntry> = Vec::new();
+    // Entry whose text is shown. Chunk 0's text is already shown by
+    // show_speaking_overlay.
+    let mut shown: usize = 0;
     let mut starved_since: Option<Instant> = None;
     let mut disconnected = false;
 
@@ -1420,9 +1466,13 @@ fn overlay_text_updater(
         if generation.load(Ordering::SeqCst) != request_id {
             return;
         }
+        let state = lifecycle_state.load(Ordering::SeqCst);
+        if state != TtsLifecycleState::Speaking as u8 && state != TtsLifecycleState::Paused as u8 {
+            return;
+        }
         loop {
             match rx.try_recv() {
-                Ok(message) => apply(message, &mut entries),
+                Ok(message) => apply_chunk_audio(message, &mut entries),
                 Err(mpsc::TryRecvError::Empty) => break,
                 Err(mpsc::TryRecvError::Disconnected) => {
                     disconnected = true;
@@ -1430,31 +1480,11 @@ fn overlay_text_updater(
                 }
             }
         }
-
-        // Wait for the current chunk's audio to start arriving.
-        if current >= entries.len() {
-            if disconnected {
-                return;
-            }
-            if current > 0 && starved_since.is_none() {
-                starved_since = Some(Instant::now());
-            }
-            match rx.recv_timeout(TICK) {
-                Ok(message) => apply(message, &mut entries),
-                Err(mpsc::RecvTimeoutError::Timeout) => {}
-                Err(mpsc::RecvTimeoutError::Disconnected) => disconnected = true,
-            }
-            continue;
-        }
-
-        if !playing {
-            playing = true;
-            played = Duration::ZERO;
-            // Chunk 0's text is already shown by show_speaking_overlay; a
-            // later chunk's text appears right when it starts playing,
-            // whether it was queued ahead or arrived after a gap.
-            if current > 0 {
-                let chunk_idx = entries[current].index;
+        let consumed = played.load(Ordering::SeqCst);
+        if let Some(playing) = playing_entry(&entries, consumed) {
+            if playing > shown {
+                shown = playing;
+                let chunk_idx = entries[playing].index;
                 if let Some(text) = chunks.get(chunk_idx) {
                     let _ = app_handle.emit("overlay-text", text.as_str());
                 }
@@ -1473,26 +1503,246 @@ fn overlay_text_updater(
                 );
             }
         }
-
-        let length = entries[current].secs.map(Duration::from_secs_f32);
-        if length.is_some_and(|length| played >= length) {
-            current += 1;
-            playing = false;
-            continue;
+        if player_starved(&entries, consumed) {
+            if disconnected {
+                // Every chunk has played.
+                return;
+            }
+            starved_since.get_or_insert_with(Instant::now);
         }
+        thread::sleep(TICK);
+    }
+}
 
-        let state = lifecycle_state.load(Ordering::SeqCst);
-        if state == TtsLifecycleState::Paused as u8 {
-            thread::sleep(TICK);
-            continue;
+/// Linear resampling of mono audio from `from` Hz to `to` Hz.
+fn resample_linear(samples: &[f32], from: u32, to: u32) -> Vec<f32> {
+    if from == to || samples.is_empty() || from == 0 || to == 0 {
+        return samples.to_vec();
+    }
+    let len = samples.len();
+    let out_len = ((len as u64 * u64::from(to) + u64::from(from) / 2) / u64::from(from)).max(1);
+    let step = f64::from(from) / f64::from(to);
+    (0..out_len)
+        .map(|i| {
+            let pos = i as f64 * step;
+            let i0 = (pos.floor() as usize).min(len - 1);
+            let i1 = (i0 + 1).min(len - 1);
+            let frac = (pos - i0 as f64) as f32;
+            samples[i0] + (samples[i1] - samples[i0]) * frac
+        })
+        .collect()
+}
+
+/// The read went past [`MAX_READ_AUDIO_SECS`].
+#[derive(Debug, PartialEq, Eq)]
+struct OverBudget;
+
+/// A read's audio before the player: brought to one sample rate (the first
+/// chunk's), checked against the read's audio budget and joined with
+/// crossfades. Returns what is ready to play.
+struct AudioPrep {
+    joiner: ChunkJoiner,
+    rate: Option<u32>,
+    received_secs: f64,
+    budget_secs: f64,
+}
+
+impl AudioPrep {
+    fn new(budget_secs: f64) -> Self {
+        Self {
+            joiner: ChunkJoiner::default(),
+            rate: None,
+            received_secs: 0.0,
+            budget_secs,
         }
-        if state != TtsLifecycleState::Speaking as u8 {
+    }
+
+    fn rate(&self) -> Option<u32> {
+        self.rate
+    }
+
+    fn begin_chunk(&mut self) {
+        self.joiner.begin_chunk();
+    }
+
+    fn push(&mut self, samples: &[f32], rate: u32) -> Result<Vec<f32>, OverBudget> {
+        let read_rate = *self.rate.get_or_insert(rate);
+        let piece_secs = samples.len() as f64 / f64::from(rate.max(1));
+        if self.received_secs + piece_secs > self.budget_secs {
+            return Err(OverBudget);
+        }
+        self.received_secs += piece_secs;
+        if rate == read_rate {
+            Ok(self.joiner.push(samples))
+        } else {
+            Ok(self.joiner.push(&resample_linear(samples, rate, read_rate)))
+        }
+    }
+
+    fn finish_chunk(&mut self) -> Vec<f32> {
+        self.joiner.finish_chunk()
+    }
+
+    fn flush(&mut self) -> Vec<f32> {
+        self.joiner.flush()
+    }
+}
+
+/// A player source that counts the samples the player consumed.
+struct Counted {
+    inner: SamplesBuffer,
+    played: Arc<AtomicU64>,
+}
+
+impl Iterator for Counted {
+    type Item = rodio::Sample;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let sample = self.inner.next();
+        if sample.is_some() {
+            self.played.fetch_add(1, Ordering::Relaxed);
+        }
+        sample
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.inner.size_hint()
+    }
+}
+
+impl rodio::Source for Counted {
+    fn current_span_len(&self) -> Option<usize> {
+        self.inner.current_span_len()
+    }
+    fn channels(&self) -> rodio::ChannelCount {
+        self.inner.channels()
+    }
+    fn sample_rate(&self) -> rodio::SampleRate {
+        self.inner.sample_rate()
+    }
+    fn total_duration(&self) -> Option<Duration> {
+        self.inner.total_duration()
+    }
+}
+
+/// Where a read's audio goes: the player (counted, for the overlay and for
+/// backpressure) and the history file, written as it plays.
+struct ReadOutput {
+    sink: Arc<Player>,
+    prep: AudioPrep,
+    /// Samples sent to the player.
+    appended: u64,
+    /// Samples the player consumed.
+    played: Arc<AtomicU64>,
+    history: Option<Arc<HistoryManager>>,
+    spool: Option<crate::managers::history::HistorySpool>,
+    spool_failed: bool,
+}
+
+impl ReadOutput {
+    fn new(sink: Arc<Player>, history: Option<Arc<HistoryManager>>) -> Self {
+        Self {
+            sink,
+            prep: AudioPrep::new(MAX_READ_AUDIO_SECS),
+            appended: 0,
+            played: Arc::new(AtomicU64::new(0)),
+            history,
+            spool: None,
+            spool_failed: false,
+        }
+    }
+
+    fn played(&self) -> Arc<AtomicU64> {
+        Arc::clone(&self.played)
+    }
+
+    fn appended(&self) -> u64 {
+        self.appended
+    }
+
+    fn rate(&self) -> u32 {
+        self.prep.rate().unwrap_or(24_000)
+    }
+
+    /// Seconds of audio sent to the player so far.
+    fn queued_secs(&self) -> f32 {
+        self.appended as f32 / self.rate() as f32
+    }
+
+    /// Seconds of audio waiting in the player.
+    fn queued_ahead_secs(&self) -> f32 {
+        let played = self.played.load(Ordering::Relaxed);
+        self.appended.saturating_sub(played) as f32 / self.rate() as f32
+    }
+
+    fn begin_chunk(&mut self) {
+        self.prep.begin_chunk();
+    }
+
+    fn push(&mut self, samples: &[f32], rate: u32) -> Result<(), OverBudget> {
+        let ready = self.prep.push(samples, rate)?;
+        self.send(ready);
+        Ok(())
+    }
+
+    fn finish_chunk(&mut self) {
+        let ready = self.prep.finish_chunk();
+        self.send(ready);
+    }
+
+    fn flush(&mut self) {
+        let ready = self.prep.flush();
+        self.send(ready);
+    }
+
+    fn send(&mut self, ready: Vec<f32>) {
+        if ready.is_empty() {
             return;
         }
-        // While the chunk is still arriving its length is unknown: tick on.
-        let step = length.map_or(TICK, |length| TICK.min(length - played));
-        thread::sleep(step);
-        played += step;
+        let rate = self.rate();
+        self.record(&ready, rate);
+        self.appended += ready.len() as u64;
+        self.sink.append(Counted {
+            inner: SamplesBuffer::new(
+                NonZero::new(1u16).unwrap(),
+                NonZero::new(rate).unwrap(),
+                ready,
+            ),
+            played: Arc::clone(&self.played),
+        });
+    }
+
+    /// Writes to the history file; a failure stops the history of this read
+    /// (logged), never the read.
+    fn record(&mut self, samples: &[f32], rate: u32) {
+        if self.spool_failed {
+            return;
+        }
+        if self.spool.is_none() {
+            let Some(history) = self.history.as_ref() else {
+                return;
+            };
+            match history.begin_spool(rate) {
+                Ok(spool) => self.spool = Some(spool),
+                Err(e) => {
+                    error!("Could not start the history file of this read: {}", e);
+                    self.spool_failed = true;
+                    return;
+                }
+            }
+        }
+        if let Some(spool) = self.spool.as_mut() {
+            if let Err(e) = spool.write(samples) {
+                error!("Could not write the history file of this read: {}", e);
+                self.spool = None;
+                self.spool_failed = true;
+            }
+        }
+    }
+
+    /// The history file, if it holds any audio.
+    fn take_spool(&mut self) -> Option<crate::managers::history::HistorySpool> {
+        self.spool.take().filter(|spool| spool.samples() > 0)
     }
 }
 
@@ -2424,6 +2674,10 @@ fn split_breaks_numeric_connector(text: &str, idx: usize) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
+        apply_chunk_audio, player_starved, playing_entry, resample_linear, AudioPrep, ChunkAudio,
+        OverBudget, OverlayEntry, ReadOutput,
+    };
+    use super::{
         apply_crossfade, chunk_target_chars, estimate_kokoro_style_index, find_split_index,
         infer_kokoro_thread_count_for_cpu_count, normalize_kokoro_language_code, request_is_active,
         select_kokoro_voice_for_text, select_voice_for_language, split_into_sentences,
@@ -2673,6 +2927,116 @@ mod tests {
             );
             assert!(joined.iter().all(|s| s.is_finite()));
         }
+    }
+
+    #[test]
+    fn resampling_keeps_duration_and_shape() {
+        let ramp: Vec<f32> = (0..480).map(|i| i as f32 / 480.0).collect();
+        let down = resample_linear(&ramp, 48_000, 24_000);
+        assert_eq!(down.len(), 240);
+        assert!((down[120] - 0.5).abs() < 0.01);
+        let up = resample_linear(&ramp, 24_000, 48_000);
+        assert_eq!(up.len(), 960);
+        assert!(up.windows(2).all(|w| w[1] >= w[0]), "still a ramp");
+        assert_eq!(resample_linear(&[0.25; 100], 22_050, 24_000).len(), 109);
+        assert!(resample_linear(&[0.25; 100], 22_050, 24_000)
+            .iter()
+            .all(|s| (*s - 0.25).abs() < 1e-6));
+        assert_eq!(resample_linear(&ramp, 24_000, 24_000), ramp);
+    }
+
+    #[test]
+    fn a_chunk_at_another_rate_is_resampled_to_the_read_rate() {
+        // PCM at 24 kHz, then a chunk that fell back to WAV at 48 kHz.
+        let mut prep = AudioPrep::new(3600.0);
+        let mut out = Vec::new();
+        prep.begin_chunk();
+        out.extend(prep.push(&[0.1; 24_000], 24_000).unwrap());
+        out.extend(prep.finish_chunk());
+        prep.begin_chunk();
+        out.extend(prep.push(&[0.1; 48_000], 48_000).unwrap());
+        out.extend(prep.finish_chunk());
+        out.extend(prep.flush());
+        assert_eq!(prep.rate(), Some(24_000));
+        // Two seconds at 24 kHz, less one crossfade.
+        assert_eq!(out.len(), 48_000 - CROSSFADE_SAMPLES);
+    }
+
+    #[test]
+    fn the_read_stops_at_its_audio_budget() {
+        let mut prep = AudioPrep::new(1.0);
+        prep.begin_chunk();
+        assert!(prep.push(&[0.0; 14_400], 24_000).is_ok());
+        assert_eq!(prep.push(&[0.0; 14_400], 24_000), Err(OverBudget));
+        // Smaller pieces that still fit are taken.
+        assert!(prep.push(&[0.0; 4_800], 24_000).is_ok());
+    }
+
+    #[test]
+    fn queued_audio_is_measured_against_what_the_player_consumed() {
+        let (player, mut queue) = rodio::Player::new();
+        player.play();
+        let mut output = ReadOutput::new(Arc::new(player), None);
+        output.begin_chunk();
+        output.push(&[0.2; 48_240], 24_000).unwrap();
+        // 240 samples are held back for the next crossfade.
+        assert_eq!(output.appended(), 48_000);
+        assert!((output.queued_ahead_secs() - 2.0).abs() < 1e-3);
+        for _ in 0..24_000 {
+            queue.next();
+        }
+        let played = output.played().load(std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(played, 24_000);
+        assert!((output.queued_ahead_secs() - 1.0).abs() < 1e-3);
+        assert!(output.take_spool().is_none(), "no history manager, no file");
+    }
+
+    fn entries(messages: &[ChunkAudio]) -> Vec<OverlayEntry> {
+        let mut entries = Vec::new();
+        for m in messages {
+            apply_chunk_audio(*m, &mut entries);
+        }
+        entries
+    }
+
+    #[test]
+    fn the_overlay_follows_the_samples_the_player_consumed() {
+        let e = entries(&[
+            ChunkAudio::Started(0, 0),
+            ChunkAudio::Finished(0, 1000),
+            ChunkAudio::Started(1, 1000),
+        ]);
+        assert_eq!(playing_entry(&e, 0), Some(0));
+        assert_eq!(playing_entry(&e, 999), Some(0));
+        assert_eq!(playing_entry(&e, 1000), Some(1));
+        // Chunk 1 is still arriving: an underrun inside it (the player's
+        // count stalls) neither advances the overlay nor counts as a gap.
+        assert_eq!(playing_entry(&e, 1200), Some(1));
+        assert!(!player_starved(&e, 1200));
+    }
+
+    #[test]
+    fn an_underrun_inside_a_chunk_does_not_skip_to_the_next_text() {
+        // Chunk 1 streams slowly: the player consumed all that arrived of
+        // it (stall), then chunk 2 is announced. Its text shows only when
+        // the player reaches chunk 2's first sample.
+        let e = entries(&[
+            ChunkAudio::Started(0, 0),
+            ChunkAudio::Finished(0, 1000),
+            ChunkAudio::Started(1, 1000),
+            ChunkAudio::Finished(1, 5000),
+            ChunkAudio::Started(2, 5000),
+        ]);
+        assert_eq!(playing_entry(&e, 1500), Some(1));
+        assert_eq!(playing_entry(&e, 4999), Some(1));
+        assert_eq!(playing_entry(&e, 5000), Some(2));
+    }
+
+    #[test]
+    fn a_gap_is_when_every_complete_chunk_has_played() {
+        let e = entries(&[ChunkAudio::Started(0, 0), ChunkAudio::Finished(0, 1000)]);
+        assert!(!player_starved(&e, 999));
+        assert!(player_starved(&e, 1000));
     }
 
     /// Prose of ordinary sentences (90 to 190 chars).

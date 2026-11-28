@@ -6,12 +6,16 @@ use rusqlite_migration::{Migrations, M};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::fs;
-use std::path::PathBuf;
+use std::io::BufWriter;
+use std::path::{Path, PathBuf};
 use tauri::{AppHandle, Emitter, Manager};
 
-use crate::audio_toolkit::save_wav_file;
-
 const AUDIO_DIR_NAME: &str = "audio";
+/// Where a read's audio is written while it plays, outside the directory
+/// the webview may read; moved to `audio/` when the read finishes.
+const PARTIAL_DIR_NAME: &str = "history-partial";
+/// A partial file older than this was left by a crash.
+const STALE_PARTIAL_AGE: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
 const LEGACY_RECORDINGS_DIR_NAME: &str = "recordings";
 
 /// Database migrations for transcription history.
@@ -45,7 +49,75 @@ pub struct HistoryEntry {
 pub struct HistoryManager {
     app_handle: AppHandle,
     audio_dir: PathBuf,
+    partial_dir: PathBuf,
     db_path: PathBuf,
+}
+
+/// A read's audio, written to a WAV file as it is played, so a long read
+/// never holds its whole audio in memory. Dropped without
+/// [`HistoryManager::save_spooled`], the file is deleted.
+pub struct HistorySpool {
+    writer: Option<hound::WavWriter<BufWriter<fs::File>>>,
+    path: PathBuf,
+    samples: u64,
+}
+
+impl HistorySpool {
+    /// A new 16-bit mono WAV file in `dir`, with a name unique to this read.
+    pub fn create(dir: &Path, sample_rate: u32) -> Result<Self> {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        fs::create_dir_all(dir)?;
+        let path = dir.join(format!(
+            "read-{}-{}-{}.wav",
+            std::process::id(),
+            Utc::now().timestamp_millis(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let writer = hound::WavWriter::create(&path, spec)?;
+        Ok(Self {
+            writer: Some(writer),
+            path,
+            samples: 0,
+        })
+    }
+
+    pub fn write(&mut self, samples: &[f32]) -> Result<()> {
+        let Some(writer) = self.writer.as_mut() else {
+            return Ok(());
+        };
+        for sample in samples {
+            writer.write_sample((sample * i16::MAX as f32) as i16)?;
+        }
+        self.samples += samples.len() as u64;
+        Ok(())
+    }
+
+    pub fn samples(&self) -> u64 {
+        self.samples
+    }
+
+    /// Completes the WAV file and returns its path.
+    fn finish(mut self) -> Result<PathBuf> {
+        if let Some(writer) = self.writer.take() {
+            writer.finalize()?;
+        }
+        Ok(std::mem::take(&mut self.path))
+    }
+}
+
+impl Drop for HistorySpool {
+    fn drop(&mut self) {
+        if self.writer.take().is_some() || !self.path.as_os_str().is_empty() {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
 }
 
 impl HistoryManager {
@@ -78,8 +150,10 @@ impl HistoryManager {
         let manager = Self {
             app_handle: app_handle.clone(),
             audio_dir,
+            partial_dir: app_data_dir.join(PARTIAL_DIR_NAME),
             db_path,
         };
+        manager.remove_stale_partials();
 
         // Initialize database and run migrations synchronously
         manager.init_database()?;
@@ -187,36 +261,50 @@ impl HistoryManager {
         Ok(Connection::open(&self.db_path)?)
     }
 
-    /// Save synthesized speech to history (both database and WAV file)
-    pub fn save_synthesis(
-        &self,
-        audio_samples: Vec<f32>,
-        transcription_text: String,
-        sample_rate: u32,
-    ) -> Result<()> {
+    /// Starts writing a read's audio to disk (see [`HistorySpool`]).
+    pub fn begin_spool(&self, sample_rate: u32) -> Result<HistorySpool> {
+        HistorySpool::create(&self.partial_dir, sample_rate)
+    }
+
+    /// Completes a spooled read and adds it to the history: the WAV moves
+    /// to the audio directory and gets its database row.
+    pub fn save_spooled(&self, spool: HistorySpool, transcription_text: String) -> Result<()> {
+        let partial = spool.finish()?;
         let timestamp = Utc::now().timestamp();
         let file_name = format!("parrot-{}.wav", timestamp);
         let title = self.format_timestamp_title(timestamp);
-
-        // Save WAV file
         if !self.audio_dir.exists() {
             fs::create_dir_all(&self.audio_dir)?;
         }
         let file_path = self.audio_dir.join(&file_name);
-        save_wav_file(file_path, &audio_samples, sample_rate)?;
-
-        // Save to database
+        if let Err(e) = fs::rename(&partial, &file_path) {
+            let _ = fs::remove_file(&partial);
+            return Err(e.into());
+        }
         self.save_to_database(file_name, timestamp, title, transcription_text)?;
-
-        // Clean up old entries
         self.cleanup_old_entries()?;
-
-        // Emit history updated event
         if let Err(e) = self.app_handle.emit("history-updated", ()) {
             error!("Failed to emit history-updated event: {}", e);
         }
-
         Ok(())
+    }
+
+    /// Partial files left by a crash.
+    fn remove_stale_partials(&self) {
+        let Ok(dir) = fs::read_dir(&self.partial_dir) else {
+            return;
+        };
+        for entry in dir.filter_map(|e| e.ok()) {
+            let stale = entry
+                .metadata()
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|m| m.elapsed().ok())
+                .is_some_and(|age| age > STALE_PARTIAL_AGE);
+            if stale {
+                let _ = fs::remove_file(entry.path());
+            }
+        }
     }
 
     fn save_to_database(
@@ -544,6 +632,43 @@ mod tests {
             ],
         )
         .expect("insert history entry");
+    }
+
+    fn spool_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "parrot-spool-{name}-{}-{}",
+            std::process::id(),
+            Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        dir
+    }
+
+    #[test]
+    fn spool_writes_pieces_into_one_wav() {
+        let dir = spool_dir("write");
+        let mut spool = HistorySpool::create(&dir, 24_000).unwrap();
+        spool.write(&[0.5, -0.5]).unwrap();
+        spool.write(&[1.0]).unwrap();
+        assert_eq!(spool.samples(), 3);
+        let path = spool.finish().unwrap();
+        let mut reader = hound::WavReader::open(&path).unwrap();
+        assert_eq!(reader.spec().sample_rate, 24_000);
+        let samples: Vec<i16> = reader.samples::<i16>().map(|s| s.unwrap()).collect();
+        assert_eq!(samples, vec![16383, -16383, i16::MAX]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_unfinished_spool_leaves_no_file() {
+        let dir = spool_dir("drop");
+        let mut spool = HistorySpool::create(&dir, 24_000).unwrap();
+        spool.write(&[0.1; 100]).unwrap();
+        let path = spool.path.clone();
+        assert!(path.exists());
+        drop(spool);
+        assert!(!path.exists());
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

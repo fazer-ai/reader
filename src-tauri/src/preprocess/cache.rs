@@ -203,15 +203,15 @@ impl PreprocessCache {
         Some(text)
     }
 
-    /// Stores `text` under `key`. Best effort: a failure is logged and the
-    /// read goes on.
+    /// Stores `text` under `key` in the current generation.
+    #[cfg(test)]
     pub fn put(&self, key: &str, text: &str) {
         self.put_since(key, text, self.generation());
     }
 
     /// Stores `text` under `key` unless the cache was cleared since
     /// `generation` (the completion that produced it began before the
-    /// clear).
+    /// clear). Best effort: a failure is logged and the read goes on.
     pub fn put_since(&self, key: &str, text: &str, generation: u64) {
         self.sweep_if_due();
         if let Err(e) = self.try_put(key, text, generation) {

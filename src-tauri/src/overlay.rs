@@ -523,12 +523,23 @@ pub fn create_speaking_overlay(app_handle: &AppHandle) {
     }
 }
 
+/// Every show and hide takes a new epoch. A show queued for the main thread
+/// is dropped if a hide came after it, and a hide's delayed window hide is
+/// dropped if a show came after it (a new read within the fade-out).
+static OVERLAY_EPOCH: crate::managers::request_state::OverlayEpoch =
+    crate::managers::request_state::OverlayEpoch::new();
+
 fn show_overlay_state(app_handle: &AppHandle, state: &str, text: Option<String>) {
     // Callers run on TTS worker threads, but monitor and window queries go
     // through GDK/Xlib, which crashes on X11 when used off the main thread.
     let app = app_handle.clone();
     let state = state.to_string();
-    let _ = app_handle.run_on_main_thread(move || show_overlay_state_now(&app, &state, text));
+    let epoch = OVERLAY_EPOCH.next();
+    let _ = app_handle.run_on_main_thread(move || {
+        if OVERLAY_EPOCH.is_current(epoch) {
+            show_overlay_state_now(&app, &state, text)
+        }
+    });
 }
 
 fn show_overlay_state_now(app_handle: &AppHandle, state: &str, text: Option<String>) {
@@ -623,14 +634,18 @@ pub fn resize_overlay_to_content(app_handle: &AppHandle, content_height: f64) {
 pub fn hide_speaking_overlay(app_handle: &AppHandle) {
     // Always hide the overlay regardless of settings - if setting was changed while speaking,
     // we still want to hide it properly
+    let epoch = OVERLAY_EPOCH.next();
     if let Some(overlay_window) = app_handle.get_webview_window("speaking_overlay") {
         // Emit event to trigger fade-out animation
         let _ = overlay_window.emit("hide-overlay", ());
-        // Hide the window after a short delay to allow animation to complete
+        // Hide the window after a short delay to allow animation to complete,
+        // unless a newer read showed the overlay in the meantime.
         let window_clone = overlay_window.clone();
         std::thread::spawn(move || {
             std::thread::sleep(std::time::Duration::from_millis(300));
-            let _ = window_clone.hide();
+            if OVERLAY_EPOCH.is_current(epoch) {
+                let _ = window_clone.hide();
+            }
         });
     }
 }

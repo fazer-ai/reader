@@ -19,6 +19,7 @@ use crate::managers::chunk_timing::{format_chunk_playback, format_chunk_timing, 
 use crate::managers::engine_slot::{CheckedOut, Checkout, EngineSlot, LoadWait};
 use crate::managers::history::HistoryManager;
 use crate::managers::model::{EngineType, ModelManager};
+use crate::managers::request_state::RequestState;
 use crate::preprocess::llm::resolve_api_key;
 use crate::preprocess::pipeline::PreprocessOutcome;
 use crate::preprocess::{CancelToken, ChunkSource, LlmPreprocessor, TextPreprocessor};
@@ -66,12 +67,13 @@ pub struct TTSManager {
     slot: Arc<EngineSlot<TtsEngine>>,
     app_handle: AppHandle,
     model_manager: Arc<ModelManager>,
-    /// Request counter: bumped by every new read and every stop.
+    /// Ownership of the active read; every lifecycle transition runs under
+    /// its lock (see `request_state`).
+    requests: Arc<RequestState>,
+    /// `requests.generation`: bumped by every new read and every stop.
     generation: Arc<AtomicU64>,
+    /// `requests.active`: id of the read in progress, 0 when idle.
     active_request: Arc<AtomicU64>,
-    /// Held while a read starts and while an unload decides the app is idle,
-    /// so an unload never lands on a read that just began.
-    request_lock: Arc<Mutex<()>>,
     /// Cancellation token of the active read: stop and model switches cancel
     /// it, which aborts an LLM preprocessing request in flight.
     read_cancel: Arc<Mutex<Option<(u64, CancelToken)>>>,
@@ -96,9 +98,9 @@ impl TTSManager {
         espeak_paths: (Option<PathBuf>, Option<PathBuf>),
     ) -> Result<Self> {
         let slot: Arc<EngineSlot<TtsEngine>> = Arc::new(EngineSlot::new());
-        let generation = Arc::new(AtomicU64::new(0));
-        let active_request = Arc::new(AtomicU64::new(0));
-        let request_lock = Arc::new(Mutex::new(()));
+        let requests = Arc::new(RequestState::new());
+        let generation = Arc::clone(&requests.generation);
+        let active_request = Arc::clone(&requests.active);
         let lifecycle_state = Arc::new(AtomicU8::new(TtsLifecycleState::Idle as u8));
         let current_sink = Arc::new(Mutex::new(None));
         let last_activity = Arc::new(AtomicU64::new(now_ms()));
@@ -109,8 +111,7 @@ impl TTSManager {
             let slot_clone = Arc::clone(&slot);
             let app_handle_clone = app_handle.clone();
             let last_activity_clone = Arc::clone(&last_activity);
-            let active_request_clone = Arc::clone(&active_request);
-            let request_lock_clone = Arc::clone(&request_lock);
+            let requests_clone = Arc::clone(&requests);
             let shutdown_signal_clone = Arc::clone(&shutdown_signal);
 
             thread::spawn(move || {
@@ -135,13 +136,12 @@ impl TTSManager {
 
                         if now.saturating_sub(last) > limit_seconds * 1000 {
                             // Under the request lock: a read cannot start
-                            // between the idle check and the unload.
-                            let _request_guard =
-                                request_lock_clone.lock().unwrap_or_else(|p| p.into_inner());
-                            // Never mid-synthesis: unload_idle skips a checked-out engine.
-                            if active_request_clone.load(Ordering::SeqCst) == 0
-                                && slot_clone.unload_idle()
-                            {
+                            // between the idle check and the unload. Never
+                            // mid-synthesis: unload_idle skips a checked-out engine.
+                            let unloaded = requests_clone
+                                .when_idle(None, || slot_clone.unload_idle())
+                                .unwrap_or(false);
+                            if unloaded {
                                 debug!("Unloaded TTS model due to inactivity");
                                 let _ = app_handle_clone.emit(
                                     "model-state-changed",
@@ -165,9 +165,9 @@ impl TTSManager {
             slot,
             app_handle: app_handle.clone(),
             model_manager,
+            requests,
             generation,
             active_request,
-            request_lock,
             read_cancel: Arc::new(Mutex::new(None)),
             lifecycle_state,
             current_sink,
@@ -181,13 +181,15 @@ impl TTSManager {
     /// Begins a new TTS request when idle.
     /// If a request is already active, this toggles it off and returns `None`.
     pub fn begin_request_or_toggle_stop(&self) -> Option<u64> {
-        let _request_guard = self.request_lock.lock().unwrap_or_else(|p| p.into_inner());
-        if self.active_request.load(Ordering::SeqCst) != 0 {
-            self.stop();
+        // Waits while a model switch is committing: no read is admitted
+        // against the old selection.
+        let _request_guard = self.requests.lock();
+        if self.requests.active_id() != 0 {
+            self.stop_locked();
             return None;
         }
 
-        let request_id = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
+        let request_id = self.requests.begin_locked();
         let previous = self
             .read_cancel
             .lock()
@@ -196,9 +198,16 @@ impl TTSManager {
         if let Some((_, token)) = previous {
             token.cancel();
         }
-        self.active_request.store(request_id, Ordering::SeqCst);
         self.set_lifecycle_state(TtsLifecycleState::Processing);
         Some(request_id)
+    }
+
+    /// Shows the processing overlay only while `request_id` owns the
+    /// request, so a stop that already ran cannot be undone by it.
+    pub fn show_processing_if_active(&self, request_id: u64) -> bool {
+        self.requests
+            .with_owned(request_id, || show_processing_overlay(&self.app_handle))
+            .is_some()
     }
 
     /// Cancels the read token (of `request_id`, or whichever is set).
@@ -228,33 +237,12 @@ impl TTSManager {
         }
     }
 
-    pub fn is_request_active(&self, request_id: u64) -> bool {
-        self.generation.load(Ordering::SeqCst) == request_id
-            && self.active_request.load(Ordering::SeqCst) == request_id
-    }
-
     pub fn stop_if_request_active(&self, request_id: u64) -> bool {
-        let is_active_request = self.active_request.load(Ordering::SeqCst) == request_id;
-        if !is_active_request {
+        let _request_guard = self.requests.lock();
+        if !self.requests.is_active(request_id) {
             return false;
         }
-
-        if self
-            .generation
-            .compare_exchange(
-                request_id,
-                request_id.wrapping_add(1),
-                Ordering::SeqCst,
-                Ordering::SeqCst,
-            )
-            .is_err()
-        {
-            return false;
-        }
-
-        clear_active_request_if_owned(&self.active_request, request_id);
-        self.cancel_read_token(Some(request_id));
-        self.transition_to_idle_and_stop_sink();
+        self.stop_locked();
         debug!("TTS playback stopped for request {}", request_id);
         true
     }
@@ -414,14 +402,22 @@ impl TTSManager {
     /// flight; finally loads the new selection. Blocks until the chunk in
     /// flight (if any) finishes its synthesis, so call it off the async
     /// runtime. Once this returns, no synthesis starts on the previous engine.
+    ///
+    /// The request lock is held from the stop to the commit, so no read can
+    /// be admitted in between (it would be bound to the old selection), and
+    /// any read admitted before is stopped. Chunks never take the request
+    /// lock while holding the dispatch gate, so this cannot deadlock.
     pub fn switch_model(&self, model_id: &str) {
-        self.stop();
-        self.slot.switch(|| {
-            update_settings(&self.app_handle, |s| {
-                s.selected_model = model_id.to_string()
+        {
+            let _request_guard = self.requests.lock();
+            self.stop_locked();
+            self.slot.switch(|| {
+                update_settings(&self.app_handle, |s| {
+                    s.selected_model = model_id.to_string()
+                });
+                true
             });
-            true
-        });
+        }
         self.emit_unloaded();
         self.initiate_model_load();
     }
@@ -432,16 +428,19 @@ impl TTSManager {
         if selected_model_id(&self.app_handle) != model_id {
             return false;
         }
-        self.stop();
-        let cleared = self.slot.switch(|| {
-            update_settings(&self.app_handle, |s| {
-                let selected = s.selected_model == model_id;
-                if selected {
-                    s.selected_model.clear();
-                }
-                selected
+        let cleared = {
+            let _request_guard = self.requests.lock();
+            self.stop_locked();
+            self.slot.switch(|| {
+                update_settings(&self.app_handle, |s| {
+                    let selected = s.selected_model == model_id;
+                    if selected {
+                        s.selected_model.clear();
+                    }
+                    selected
+                })
             })
-        });
+        };
         if cleared {
             self.emit_unloaded();
         }
@@ -460,16 +459,23 @@ impl TTSManager {
         );
     }
 
-    /// Stop any in-progress TTS playback or processing.
-    pub fn stop(&self) {
-        let request_id = self.active_request.swap(0, Ordering::SeqCst);
-        if request_id != 0 {
-            self.generation.fetch_add(1, Ordering::SeqCst);
-        }
+    /// Stops any in-progress TTS playback or processing. Caller holds the
+    /// request lock (see `cancel_and_maybe_unload`, `switch_model`).
+    fn stop_locked(&self) {
+        self.requests.stop_locked();
         // Aborts an LLM preprocessing request in flight right away.
         self.cancel_read_token(None);
         self.transition_to_idle_and_stop_sink();
         debug!("TTS playback stopped");
+    }
+
+    /// Cancellation from the UI: stop, then unload immediately if that is
+    /// the setting, as one step under the request lock, so a read that
+    /// starts right after keeps its engine and its overlay.
+    pub fn cancel_and_maybe_unload(&self) {
+        let _request_guard = self.requests.lock();
+        self.stop_locked();
+        self.maybe_unload_immediately("cancellation");
     }
 
     pub fn is_model_loaded(&self) -> bool {
@@ -549,16 +555,15 @@ impl TTSManager {
     /// still owns the transition to idle: a read that started meanwhile keeps
     /// its engine. Checked under the lock reads start with.
     fn unload_immediately_after(&self, request_id: u64) {
-        let _request_guard = self.request_lock.lock().unwrap_or_else(|p| p.into_inner());
-        if !owns_idle_transition(
-            self.generation.load(Ordering::SeqCst),
-            self.active_request.load(Ordering::SeqCst),
-            request_id,
-        ) {
+        if self
+            .requests
+            .when_idle(Some(request_id), || {
+                self.maybe_unload_immediately("playback")
+            })
+            .is_none()
+        {
             debug!("Skipping immediate unload: another read started");
-            return;
         }
-        self.maybe_unload_immediately("playback");
     }
 
     /// Pause/resume active speech.
@@ -592,6 +597,7 @@ impl TTSManager {
 
         let slot = Arc::clone(&self.slot);
         let read_cancel = self.read_cancel_token(request_id);
+        let requests = Arc::clone(&self.requests);
         let generation = Arc::clone(&self.generation);
         let active_request = Arc::clone(&self.active_request);
         let lifecycle_state = Arc::clone(&self.lifecycle_state);
@@ -604,16 +610,14 @@ impl TTSManager {
             // A panic anywhere in this read (e.g. inside an engine) must not
             // leave the request active and the overlay up.
             let _panic_cleanup = OnPanic({
-                let generation = Arc::clone(&generation);
-                let active_request = Arc::clone(&active_request);
+                let requests = Arc::clone(&requests);
                 let lifecycle_state = Arc::clone(&lifecycle_state);
                 let current_sink = Arc::clone(&current_sink);
                 let app_handle = app_handle.clone();
                 move || {
                     error!("TTS read {} panicked; cleaning up", request_id);
                     set_idle_and_cleanup_for_request(
-                        &generation,
-                        &active_request,
+                        &requests,
                         request_id,
                         &lifecycle_state,
                         &current_sink,
@@ -634,8 +638,7 @@ impl TTSManager {
                     let message = "The speech model is taking too long to load. Try again.";
                     error!("{}", message);
                     if set_idle_and_cleanup_for_request(
-                        &generation,
-                        &active_request,
+                        &requests,
                         request_id,
                         &lifecycle_state,
                         &current_sink,
@@ -660,8 +663,7 @@ impl TTSManager {
                 let message = "Kokoro model is not loaded. Install model files and try again.";
                 error!("{}", message);
                 if set_idle_and_cleanup_for_request(
-                    &generation,
-                    &active_request,
+                    &requests,
                     request_id,
                     &lifecycle_state,
                     &current_sink,
@@ -681,8 +683,7 @@ impl TTSManager {
                 let message = "The selected model changed while loading. Press the shortcut again.";
                 warn!("{}", message);
                 if set_idle_and_cleanup_for_request(
-                    &generation,
-                    &active_request,
+                    &requests,
                     request_id,
                     &lifecycle_state,
                     &current_sink,
@@ -694,8 +695,14 @@ impl TTSManager {
             }
 
             // Show "Processing..." overlay immediately so the user gets feedback
-            // before the first audio chunk is synthesized.
-            show_processing_overlay(&app_handle);
+            // before the first audio chunk is synthesized. Only while this
+            // read owns the request: a stop that already hid it wins.
+            if requests
+                .with_owned(request_id, || show_processing_overlay(&app_handle))
+                .is_none()
+            {
+                return;
+            }
 
             let tts_settings = get_settings(&app_handle);
             let tts_speed = tts_settings.tts_speed;
@@ -713,8 +720,7 @@ impl TTSManager {
                 let message = "No readable text found for TTS.";
                 error!("{}", message);
                 if set_idle_and_cleanup_for_request(
-                    &generation,
-                    &active_request,
+                    &requests,
                     request_id,
                     &lifecycle_state,
                     &current_sink,
@@ -741,8 +747,7 @@ impl TTSManager {
                 Err(e) => {
                     error!("{}", e);
                     if set_idle_and_cleanup_for_request(
-                        &generation,
-                        &active_request,
+                        &requests,
                         request_id,
                         &lifecycle_state,
                         &current_sink,
@@ -775,8 +780,7 @@ impl TTSManager {
                 let message = "Kokoro model is not loaded. Install model files and try again.";
                 error!("{}", message);
                 if set_idle_and_cleanup_for_request(
-                    &generation,
-                    &active_request,
+                    &requests,
                     request_id,
                     &lifecycle_state,
                     &current_sink,
@@ -875,8 +879,7 @@ impl TTSManager {
                     EngineTake::Stale => {
                         fail_read_on_stale_engine(
                             &shared_sink,
-                            &generation,
-                            &active_request,
+                            &requests,
                             request_id,
                             &lifecycle_state,
                             &current_sink,
@@ -901,8 +904,7 @@ impl TTSManager {
                     slot.give_back(checked_out);
                     fail_read_on_stale_engine(
                         &shared_sink,
-                        &generation,
-                        &active_request,
+                        &requests,
                         request_id,
                         &lifecycle_state,
                         &current_sink,
@@ -957,8 +959,7 @@ impl TTSManager {
                     Err(err) => {
                         error!("{}", err);
                         if set_idle_and_cleanup_for_request(
-                            &generation,
-                            &active_request,
+                            &requests,
                             request_id,
                             &lifecycle_state,
                             &current_sink,
@@ -1028,9 +1029,21 @@ impl TTSManager {
                         clear_sink_if_owned_by_request(&current_sink, request_id);
                         return;
                     }
+                    // Entering Speaking and showing the overlay only while
+                    // this read owns the request: a stop in between wins.
+                    let entered = requests
+                        .with_owned(request_id, || {
+                            lifecycle_state
+                                .store(TtsLifecycleState::Speaking as u8, Ordering::SeqCst);
+                            show_speaking_overlay(&app_handle, chunks.first().cloned());
+                        })
+                        .is_some();
+                    if !entered {
+                        shared_sink.stop();
+                        clear_sink_if_owned_by_request(&current_sink, request_id);
+                        return;
+                    }
                     started_playback = true;
-                    lifecycle_state.store(TtsLifecycleState::Speaking as u8, Ordering::SeqCst);
-                    show_speaking_overlay(&app_handle, chunks.first().cloned());
                     crate::shortcut::register_play_pause_shortcut(&app_handle);
                     audio_feedback::play_sound(&app_handle, audio_feedback::SoundType::Start);
                     shared_sink.play();
@@ -1101,8 +1114,7 @@ impl TTSManager {
                 let message = "TTS generated empty audio output.";
                 error!("{}", message);
                 if set_idle_and_cleanup_for_request(
-                    &generation,
-                    &active_request,
+                    &requests,
                     request_id,
                     &lifecycle_state,
                     &current_sink,
@@ -1125,13 +1137,17 @@ impl TTSManager {
                 thread::sleep(Duration::from_millis(10));
             }
 
-            if generation.load(Ordering::SeqCst) == request_id
-                && active_request.load(Ordering::SeqCst) == request_id
-            {
-                clear_active_request_if_owned(&active_request, request_id);
-                lifecycle_state.store(TtsLifecycleState::Idle as u8, Ordering::SeqCst);
-                clear_sink_if_owned_by_request(&current_sink, request_id);
-                hide_speaking_overlay(&app_handle);
+            // End of the read: clearing the request and hiding the overlay
+            // happen as one step under the request lock, so a read that
+            // starts right after keeps its overlay.
+            let finished = requests
+                .finish(request_id, || {
+                    lifecycle_state.store(TtsLifecycleState::Idle as u8, Ordering::SeqCst);
+                    clear_sink_if_owned_by_request(&current_sink, request_id);
+                    hide_speaking_overlay(&app_handle);
+                })
+                .is_some();
+            if finished {
                 crate::shortcut::unregister_play_pause_shortcut(&app_handle);
                 audio_feedback::play_sound(&app_handle, audio_feedback::SoundType::Stop);
                 info!(
@@ -1403,13 +1419,6 @@ impl<F: FnMut()> Drop for OnPanic<F> {
     }
 }
 
-/// Whether the read `finished_request` still owns the transition to idle:
-/// no other read started (that bumps `generation`) and none is active.
-/// Immediate unload is allowed only then.
-fn owns_idle_transition(generation: u64, active_request: u64, finished_request: u64) -> bool {
-    generation == finished_request && active_request == 0
-}
-
 enum EngineTake<'a, E> {
     Ready(CheckedOut<'a, E>),
     /// The request was cancelled while waiting.
@@ -1442,8 +1451,7 @@ fn take_engine_for_active_request<'a, E>(
 
 fn fail_read_on_stale_engine(
     sink: &Player,
-    generation: &Arc<AtomicU64>,
-    active_request: &Arc<AtomicU64>,
+    requests: &RequestState,
     request_id: u64,
     lifecycle_state: &Arc<AtomicU8>,
     current_sink: &Arc<Mutex<Option<ActiveSink>>>,
@@ -1453,8 +1461,7 @@ fn fail_read_on_stale_engine(
     let message = "The speech model was unloaded or switched. Press the shortcut again.";
     warn!("{}", message);
     if set_idle_and_cleanup_for_request(
-        generation,
-        active_request,
+        requests,
         request_id,
         lifecycle_state,
         current_sink,
@@ -1464,27 +1471,28 @@ fn fail_read_on_stale_engine(
     }
 }
 
+/// Ends read `request_id` on an error: idle state, sink and overlay are
+/// cleaned up under the request lock, and only if it still owns the request
+/// (a newer read keeps its overlay). Returns whether it did (so the caller
+/// reports the error).
 fn set_idle_and_cleanup_for_request(
-    generation: &Arc<AtomicU64>,
-    active_request: &Arc<AtomicU64>,
+    requests: &RequestState,
     request_id: u64,
     lifecycle_state: &Arc<AtomicU8>,
     current_sink: &Arc<Mutex<Option<ActiveSink>>>,
     app_handle: &AppHandle,
 ) -> bool {
-    if generation.load(Ordering::SeqCst) != request_id
-        || active_request.load(Ordering::SeqCst) != request_id
-    {
-        clear_active_request_if_owned(active_request, request_id);
+    let owned = requests
+        .finish(request_id, || {
+            lifecycle_state.store(TtsLifecycleState::Idle as u8, Ordering::SeqCst);
+            clear_sink_if_owned_by_request(current_sink, request_id);
+            hide_speaking_overlay(app_handle);
+        })
+        .is_some();
+    if !owned {
         clear_sink_if_owned_by_request(current_sink, request_id);
-        return false;
     }
-
-    clear_active_request_if_owned(active_request, request_id);
-    lifecycle_state.store(TtsLifecycleState::Idle as u8, Ordering::SeqCst);
-    clear_sink_if_owned_by_request(current_sink, request_id);
-    hide_speaking_overlay(app_handle);
-    true
+    owned
 }
 
 fn clear_active_request_if_owned(active_request: &Arc<AtomicU64>, request_id: u64) {
@@ -2445,19 +2453,6 @@ Finally, the third paragraph closes the test. If you can hear this sentence, pla
         assert_eq!(cleaned.load(Ordering::SeqCst), 0);
         assert!(run(true).is_err());
         assert_eq!(cleaned.load(Ordering::SeqCst), 1);
-    }
-
-    #[test]
-    fn immediate_unload_only_when_the_finished_read_still_owns_idle() {
-        use super::owns_idle_transition;
-        // Read 7 finished and nothing else started.
-        assert!(owns_idle_transition(7, 0, 7));
-        // Read 8 started after 7 cleared its request: 7 must not unload.
-        assert!(!owns_idle_transition(8, 8, 7));
-        // Read 8 started and was already stopped: still not 7's to unload.
-        assert!(!owns_idle_transition(9, 0, 7));
-        // A read is active.
-        assert!(!owns_idle_transition(7, 7, 7));
     }
 
     #[test]

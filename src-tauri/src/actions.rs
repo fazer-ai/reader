@@ -1,5 +1,4 @@
 use crate::managers::tts::TTSManager;
-use crate::utils::show_processing_overlay;
 use log::{debug, info};
 use once_cell::sync::Lazy;
 use std::collections::HashMap;
@@ -314,14 +313,14 @@ impl ShortcutAction for SpeakAction {
 
             match get_selected_text_with_fallback(&app_handle) {
                 Some(text) => {
-                    if !speech.is_request_active(request_id) {
-                        return;
-                    }
                     // Show overlay only after grabbing text — showing it before
                     // the copy causes WM_ACTIVATE to steal focus from the source
                     // app on Windows, so the injected Ctrl+C lands in the overlay
-                    // instead of the text the user had selected.
-                    show_processing_overlay(&app_handle);
+                    // instead of the text the user had selected. Checked and
+                    // shown under the request lock, so a stop wins.
+                    if !speech.show_processing_if_active(request_id) {
+                        return;
+                    }
                     debug!("Speaking {} chars via TTS", text.len());
                     speech.speak(text, request_id);
                 }

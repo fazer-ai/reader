@@ -17,15 +17,16 @@ pub fn cancel_current_operation(app: &AppHandle) {
     // Unregister dynamically-managed shortcuts
     shortcut::unregister_play_pause_shortcut(app);
 
-    // Stop any active TTS playback and maybe unload the model
+    // Stop any active TTS playback and maybe unload the model, as one step
+    // under the request lock (stop also hides the overlay). Hiding again out
+    // here could hide the overlay of a read that started right after.
     if let Some(speech_manager) = app.try_state::<Arc<TTSManager>>() {
-        speech_manager.stop();
-        speech_manager.maybe_unload_immediately("cancellation");
+        speech_manager.cancel_and_maybe_unload();
+    } else {
+        hide_speaking_overlay(app);
     }
 
-    // Update tray icon and hide overlay
     change_tray_icon(app);
-    hide_speaking_overlay(app);
 
     info!("Operation cancellation completed - returned to idle state");
 }

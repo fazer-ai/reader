@@ -46,6 +46,38 @@ const ModelSelector: React.FC<ModelSelectorProps> = ({ onError }) => {
 
   const displayModelId = pendingModelId || currentModel;
 
+  // Events and status answers go through one filter, ordered by
+  // generation, load attempt and phase: a status read during a load whose
+  // answer arrives after `loaded` must not put the selector back on
+  // Unloaded, nor a stale load's late `loading_started` keep it on Loading.
+  const isCurrent = useRef(createModelStateFilter());
+  const applyModelState = (state: ModelStateEvent) => {
+    if (!isCurrent.current(state)) return;
+    const { event_type, error } = state;
+    switch (event_type) {
+      case "loading_started":
+        setModelStatus("loading");
+        setModelError(null);
+        break;
+      case "loaded":
+        setModelStatus("ready");
+        setModelError(null);
+        setPendingModelId(null);
+        break;
+      case "loading_failed":
+        setModelStatus("error");
+        setModelError(error || i18n.t("modelSelector.errors.load"));
+        setPendingModelId(null);
+        break;
+      case "unloaded":
+        setModelStatus("unloaded");
+        setModelError(null);
+        break;
+    }
+  };
+  const applyRef = useRef(applyModelState);
+  applyRef.current = applyModelState;
+
   // Check model status when currentModel changes
   useEffect(() => {
     const checkStatus = async () => {
@@ -53,9 +85,7 @@ const ModelSelector: React.FC<ModelSelectorProps> = ({ onError }) => {
         try {
           const statusResult = await commands.getTtsModelStatus();
           if (statusResult.status === "ok") {
-            setModelStatus(
-              statusResult.data === currentModel ? "ready" : "unloaded",
-            );
+            applyRef.current(statusResult.data);
           }
         } catch {
           setModelStatus("error");
@@ -69,35 +99,9 @@ const ModelSelector: React.FC<ModelSelectorProps> = ({ onError }) => {
   }, [currentModel]);
 
   useEffect(() => {
-    // Listen for model loading lifecycle events, dropping superseded ones
-    // (a stale load's late "loading_started" would stick on Loading).
-    const isCurrent = createModelStateFilter();
     const modelStateUnlisten = listen<ModelStateEvent>(
       "model-state-changed",
-      (event) => {
-        if (!isCurrent(event.payload)) return;
-        const { event_type, error } = event.payload;
-        switch (event_type) {
-          case "loading_started":
-            setModelStatus("loading");
-            setModelError(null);
-            break;
-          case "loaded":
-            setModelStatus("ready");
-            setModelError(null);
-            setPendingModelId(null);
-            break;
-          case "loading_failed":
-            setModelStatus("error");
-            setModelError(error || i18n.t("modelSelector.errors.load"));
-            setPendingModelId(null);
-            break;
-          case "unloaded":
-            setModelStatus("unloaded");
-            setModelError(null);
-            break;
-        }
-      },
+      (event) => applyRef.current(event.payload),
     );
 
     // Auto-select model when download completes (fires after extraction too)

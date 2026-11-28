@@ -4,7 +4,7 @@
 //! [`UiError`] codes the screen translates.
 
 use crate::managers::model::{ModelManager, OPENAI_COMPATIBLE_DIR, REMOTE_CONFIG_LOCK};
-use crate::managers::tts::{selected_model_id, ModelStateEvent, TTSManager};
+use crate::managers::tts::{emit_model_state, selected_model_id, ModelStateEvent, TTSManager};
 use crate::model_families::openai_compatible;
 use crate::model_families::remote_config::{
     self, KeyringStore, RemoteConfigInput, RemoteConfigView, UiError,
@@ -13,7 +13,7 @@ use serde::Serialize;
 use specta::Type;
 use std::sync::Arc;
 use std::time::Instant;
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, State};
 
 /// Outcome of a successful test synthesis.
 #[derive(Debug, Clone, Serialize, Type)]
@@ -154,8 +154,8 @@ pub async fn test_remote_engine_config(
 }
 
 fn notify_models_changed(app_handle: &AppHandle, tts_manager: &TTSManager) {
-    let _ = app_handle.emit(
-        "model-state-changed",
+    emit_model_state(
+        &app_handle,
         ModelStateEvent {
             event_type: "models_changed".to_string(),
             model_id: Some(OPENAI_COMPATIBLE_DIR.to_string()),

@@ -1,5 +1,5 @@
 use crate::managers::model::{EngineType, ModelInfo, ModelManager, REMOTE_CONFIG_LOCK};
-use crate::managers::tts::TTSManager;
+use crate::managers::tts::{ModelStateEvent, TTSManager};
 use crate::settings::get_settings;
 use std::sync::Arc;
 use tauri::{AppHandle, State};
@@ -151,8 +151,8 @@ pub async fn get_current_model(
 #[specta::specta]
 pub async fn get_tts_model_status(
     tts_manager: State<'_, Arc<TTSManager>>,
-) -> Result<Option<String>, String> {
-    Ok(tts_manager.get_current_model())
+) -> Result<ModelStateEvent, String> {
+    Ok(tts_manager.model_state())
 }
 
 #[tauri::command]

@@ -53,3 +53,106 @@ test.describe("Models page", () => {
     expect(calls.map((c) => c.cmd)).not.toContain("refresh_model_catalog");
   });
 });
+
+/**
+ * Lets the test emit backend events and hold `get_tts_model_status` until
+ * it answers with a given snapshot. Layered over mockTauri.
+ */
+async function mockModelEvents(page: import("@playwright/test").Page) {
+  await page.addInitScript(() => {
+    const w = window as any;
+    const internals = w.__TAURI_INTERNALS__;
+    const callbacks = new Map<number, (message: unknown) => void>();
+    const listeners: { event: string; handler: number }[] = [];
+    const transform = internals.transformCallback;
+    internals.transformCallback = (cb: (message: unknown) => void) => {
+      const id = transform(cb);
+      callbacks.set(id, cb);
+      return id;
+    };
+    let answerStatus: (snapshot: unknown) => void = () => {};
+    w.__statusAsked = false;
+    w.__answerStatus = (snapshot: unknown) => answerStatus(snapshot);
+    w.__emit = (event: string, payload: unknown) => {
+      for (const l of listeners.filter((l) => l.event === event))
+        callbacks.get(l.handler)?.({ event, id: l.handler, payload });
+    };
+    w.__listening = (event: string) => listeners.some((l) => l.event === event);
+    const invoke = internals.invoke;
+    internals.invoke = async (cmd: string, args: any) => {
+      if (cmd === "plugin:event|listen")
+        listeners.push({ event: args.event, handler: args.handler });
+      if (cmd === "get_tts_model_status") {
+        w.__statusAsked = true;
+        return new Promise((resolve) => (answerStatus = resolve));
+      }
+      return invoke(cmd, args);
+    };
+  });
+}
+
+const lifecycle = (
+  event_type: string,
+  generation: number,
+  attempt: number,
+) => ({
+  event_type,
+  model_id: event_type === "unloaded" ? null : "kokoro",
+  model_name: null,
+  error: null,
+  generation,
+  attempt,
+});
+
+const statusDot = (page: import("@playwright/test").Page) =>
+  page.locator('button[title^="Model status"] > div').first();
+
+test.describe("Model status", () => {
+  test("a status answer older than the events does not undo them", async ({
+    page,
+  }) => {
+    await mockTauri(page, {
+      get_available_models: models,
+      get_current_model: "kokoro",
+    });
+    await mockModelEvents(page);
+    await page.goto("/");
+    await page.waitForFunction(
+      () =>
+        (window as any).__statusAsked &&
+        (window as any).__listening("model-state-changed"),
+    );
+    // The status was read while the model was loading, and its answer
+    // arrives after the load finished.
+    await page.evaluate(
+      ([started, loaded]) => {
+        const w = window as any;
+        w.__emit("model-state-changed", started);
+        w.__emit("model-state-changed", loaded);
+      },
+      [lifecycle("loading_started", 3, 1), lifecycle("loaded", 3, 1)],
+    );
+    await expect(statusDot(page)).toHaveClass(/bg-green-400/);
+    await page.evaluate(
+      (snapshot) => (window as any).__answerStatus(snapshot),
+      lifecycle("loading_started", 3, 1),
+    );
+    await page.waitForTimeout(200);
+    await expect(statusDot(page)).toHaveClass(/bg-green-400/);
+  });
+
+  test("the status answer alone shows a loaded model", async ({ page }) => {
+    await mockTauri(page, {
+      get_available_models: models,
+      get_current_model: "kokoro",
+    });
+    await mockModelEvents(page);
+    await page.goto("/");
+    await page.waitForFunction(() => (window as any).__statusAsked);
+    await page.evaluate(
+      (snapshot) => (window as any).__answerStatus(snapshot),
+      lifecycle("loaded", 1, 1),
+    );
+    await expect(statusDot(page)).toHaveClass(/bg-green-400/);
+  });
+});

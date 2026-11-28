@@ -65,8 +65,9 @@ const BACKPRESSURE_POLL: Duration = Duration::from_millis(20);
 /// `generation`: the engine slot generation the event belongs to. Events
 /// can arrive out of order (a load descheduled before announcing itself,
 /// then superseded by a switch whose load already finished), so the UI
-/// drops any event older than the newest one it applied.
-#[derive(Clone, Debug, Serialize)]
+/// drops any event older than the newest one it applied. The status
+/// command answers with the newest one emitted, ordered the same way.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, specta::Type)]
 pub struct ModelStateEvent {
     pub event_type: String,
     pub model_id: Option<String>,
@@ -81,6 +82,76 @@ pub struct ModelStateEvent {
 
 /// Source of [`ModelStateEvent::attempt`] for loads.
 static LOAD_ATTEMPTS: AtomicU64 = AtomicU64::new(0);
+
+/// The newest load lifecycle event emitted, for the status command.
+static LAST_MODEL_STATE: Mutex<Option<ModelStateEvent>> = Mutex::new(None);
+
+/// Order of a lifecycle event within its attempt (the UI's `phase`):
+/// `unloaded`, then `loading_started`, then `loaded` or `loading_failed`.
+/// `None` for events that say nothing about a load (`models_changed`).
+fn lifecycle_phase(event_type: &str) -> Option<u8> {
+    match event_type {
+        "unloaded" => Some(0),
+        "loading_started" => Some(1),
+        "loaded" | "loading_failed" => Some(2),
+        _ => None,
+    }
+}
+
+/// Where `event` stands among lifecycle events: generation, then attempt,
+/// then phase.
+fn lifecycle_key(event: &ModelStateEvent) -> Option<(u64, u64, u8)> {
+    lifecycle_phase(&event.event_type).map(|phase| (event.generation, event.attempt, phase))
+}
+
+/// Keeps `event` as the newest lifecycle event unless a newer one is
+/// already kept.
+fn record_model_state(last: &Mutex<Option<ModelStateEvent>>, event: &ModelStateEvent) {
+    let Some(key) = lifecycle_key(event) else {
+        return;
+    };
+    let mut last = last.lock().unwrap_or_else(|p| p.into_inner());
+    if last
+        .as_ref()
+        .and_then(lifecycle_key)
+        .is_none_or(|newest| key >= newest)
+    {
+        *last = Some(event.clone());
+    }
+}
+
+/// Emits `model-state-changed`, keeping lifecycle events for the status
+/// command.
+pub fn emit_model_state(app: &AppHandle, event: ModelStateEvent) {
+    record_model_state(&LAST_MODEL_STATE, &event);
+    let _ = app.emit("model-state-changed", event);
+}
+
+/// What the status command answers: the newest lifecycle event, or, when
+/// none belongs to the slot's current generation, the slot's state as an
+/// event of no load (attempt 0, so any event of a load there wins).
+fn model_state_snapshot(
+    last: Option<ModelStateEvent>,
+    generation: u64,
+    loaded_model: Option<String>,
+) -> ModelStateEvent {
+    match last {
+        Some(event) if event.generation >= generation => event,
+        _ => ModelStateEvent {
+            event_type: if loaded_model.is_some() {
+                "loaded"
+            } else {
+                "unloaded"
+            }
+            .to_string(),
+            model_id: loaded_model,
+            model_name: None,
+            error: None,
+            generation,
+            attempt: 0,
+        },
+    }
+}
 
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -180,8 +251,8 @@ impl TTSManager {
                                 .flatten();
                             if let Some(unloaded_generation) = unloaded {
                                 debug!("Unloaded TTS model due to inactivity");
-                                let _ = app_handle_clone.emit(
-                                    "model-state-changed",
+                                emit_model_state(
+                                    &app_handle_clone,
                                     ModelStateEvent {
                                         event_type: "unloaded".to_string(),
                                         model_id: None,
@@ -338,8 +409,8 @@ impl TTSManager {
             };
 
             info!("Loading {} model from {:?}", model_name, model_dir);
-            let _ = app_handle.emit(
-                "model-state-changed",
+            emit_model_state(
+                &app_handle,
                 ModelStateEvent {
                     event_type: "loading_started".to_string(),
                     model_id: Some(model_id.clone()),
@@ -404,8 +475,8 @@ impl TTSManager {
                 }
             } else if let Some(error_msg) = load_error {
                 hide_speaking_overlay(&app_handle);
-                let _ = app_handle.emit(
-                    "model-state-changed",
+                emit_model_state(
+                    &app_handle,
                     ModelStateEvent {
                         event_type: "loading_failed".to_string(),
                         model_id: Some(model_id.clone()),
@@ -417,8 +488,8 @@ impl TTSManager {
                 );
                 let _ = app_handle.emit("tts-error", error_msg);
             } else if discarded {
-                let _ = app_handle.emit(
-                    "model-state-changed",
+                emit_model_state(
+                    &app_handle,
                     ModelStateEvent {
                         event_type: "unloaded".to_string(),
                         model_id: None,
@@ -430,8 +501,8 @@ impl TTSManager {
                 );
             } else {
                 info!("{} model loaded successfully", model_name);
-                let _ = app_handle.emit(
-                    "model-state-changed",
+                emit_model_state(
+                    &app_handle,
                     ModelStateEvent {
                         event_type: "loaded".to_string(),
                         model_id: Some(model_id.clone()),
@@ -534,8 +605,8 @@ impl TTSManager {
     /// `generation`: the one the unloading mutation created, captured at
     /// the mutation (sampling it later could stamp a newer switch's).
     fn emit_unloaded(&self, generation: u64) {
-        let _ = self.app_handle.emit(
-            "model-state-changed",
+        emit_model_state(
+            &self.app_handle,
             ModelStateEvent {
                 event_type: "unloaded".to_string(),
                 model_id: None,
@@ -614,13 +685,23 @@ impl TTSManager {
         self.loaded_model_id()
     }
 
+    /// The engine's load state as the newest lifecycle event, for the UI to
+    /// order against the events it receives.
+    pub fn model_state(&self) -> ModelStateEvent {
+        let last = LAST_MODEL_STATE
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        model_state_snapshot(last, self.slot.generation(), self.loaded_model_id())
+    }
+
     /// Unload the engine from memory and emit a model-state-changed event.
     /// Also invalidates any load in flight and any checked-out engine.
     pub fn unload_model(&self) -> Result<()> {
         debug!("Unloading TTS model");
         let unloaded_generation = self.slot.invalidate();
-        let _ = self.app_handle.emit(
-            "model-state-changed",
+        emit_model_state(
+            &self.app_handle,
             ModelStateEvent {
                 event_type: "unloaded".to_string(),
                 model_id: None,
@@ -4036,6 +4117,7 @@ mod tests {
         FIRST_CHUNK_TARGET_CHARS, STREAMING_CHUNK_LIMITS,
     };
     use super::{end_start_cue, enqueue_if_current, toggle_pause_locked, ActiveSink, Enqueue};
+    use super::{model_state_snapshot, record_model_state, ModelStateEvent};
     use super::{HistorySpool, HistoryStore, HistoryWriter, SegmentQueue};
     use crate::managers::continuation::PlaybackQueue;
     use crate::managers::engine_slot::{Checkout, EngineSlot};
@@ -5333,5 +5415,49 @@ Finally, the third paragraph closes the test. If you can hear this sentence, pla
             "take_engine should abort when request is cancelled"
         );
         assert!(slot.give_back(held));
+    }
+
+    fn state(event_type: &str, generation: u64, attempt: u64) -> ModelStateEvent {
+        ModelStateEvent {
+            event_type: event_type.to_string(),
+            model_id: None,
+            model_name: None,
+            error: None,
+            generation,
+            attempt,
+        }
+    }
+
+    #[test]
+    fn the_status_keeps_the_newest_lifecycle_event_whatever_the_emit_order() {
+        let last = std::sync::Mutex::new(None);
+        record_model_state(&last, &state("loading_started", 3, 1));
+        record_model_state(&last, &state("loaded", 3, 1));
+        // Late ones of the same attempt, an older attempt or generation, and
+        // events of no load change nothing.
+        record_model_state(&last, &state("loading_started", 3, 1));
+        record_model_state(&last, &state("unloaded", 3, 0));
+        record_model_state(&last, &state("loaded", 2, 9));
+        record_model_state(&last, &state("models_changed", 4, 0));
+        assert_eq!(*last.lock().unwrap(), Some(state("loaded", 3, 1)));
+        // A retry in the same generation, then a switch.
+        record_model_state(&last, &state("loading_started", 3, 2));
+        assert_eq!(*last.lock().unwrap(), Some(state("loading_started", 3, 2)));
+        record_model_state(&last, &state("unloaded", 4, 0));
+        assert_eq!(*last.lock().unwrap(), Some(state("unloaded", 4, 0)));
+    }
+
+    #[test]
+    fn the_status_without_an_event_of_the_current_generation_is_the_slot_state() {
+        assert_eq!(
+            model_state_snapshot(Some(state("loaded", 3, 1)), 3, Some("kokoro".into())),
+            state("loaded", 3, 1)
+        );
+        let snapshot = model_state_snapshot(Some(state("loaded", 2, 1)), 3, None);
+        assert_eq!(snapshot, state("unloaded", 3, 0));
+        let snapshot = model_state_snapshot(None, 0, Some("kokoro".into()));
+        assert_eq!(snapshot.event_type, "loaded");
+        assert_eq!(snapshot.model_id.as_deref(), Some("kokoro"));
+        assert_eq!((snapshot.generation, snapshot.attempt), (0, 0));
     }
 }

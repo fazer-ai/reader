@@ -386,7 +386,7 @@ async getCurrentModel() : Promise<Result<string, string>> {
     else return { status: "error", error: e  as any };
 }
 },
-async getTtsModelStatus() : Promise<Result<string | null, string>> {
+async getTtsModelStatus() : Promise<Result<ModelStateEvent, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("get_tts_model_status") };
 } catch (e) {
@@ -804,6 +804,20 @@ export type ModelInfo = { id: string; name: string; description: string; filenam
  * separately into the model directory.
  */
 components?: ModelComponent[] }
+/**
+ * `generation`: the engine slot generation the event belongs to. Events
+ * can arrive out of order (a load descheduled before announcing itself,
+ * then superseded by a switch whose load already finished), so the UI
+ * drops any event older than the newest one it applied. The status
+ * command answers with the newest one emitted, ordered the same way.
+ */
+export type ModelStateEvent = { event_type: string; model_id: string | null; model_name: string | null; error: string | null; generation: number; 
+/**
+ * Load attempt the event belongs to, increasing across the app's
+ * life: a retry after a failed load keeps the generation and takes a
+ * new attempt. 0 for events of no load.
+ */
+attempt: number }
 export type ModelStatus = { model_id: string; model_name: string; model_description: string; accuracy_score: number; speed_score: number; is_recommended: boolean; model_dir: string; model_files_present: boolean; model_loaded: boolean }
 export type ModelUnloadTimeout = "never" | "immediately" | "min_2" | "min_5" | "min_10" | "min_15" | "hour_1" | "sec_5"
 export type OverlayPosition = "none" | "top" | "bottom"

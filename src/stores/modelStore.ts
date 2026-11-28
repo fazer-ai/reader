@@ -18,6 +18,9 @@ interface DownloadStats {
   speed: number; // MB/s
 }
 
+/** Bumped by every read of the current model and every selection. */
+let currentModelWrites = 0;
+
 // Using Record instead of Set/Map for Immer compatibility
 interface ModelsStore {
   models: ModelInfo[];
@@ -114,9 +117,12 @@ export const useModelStore = create<ModelsStore>()(
     },
 
     loadCurrentModel: async () => {
+      // Reads (one per model event) can answer out of order: only the
+      // newest one applies, and none begun before a selection.
+      const read = ++currentModelWrites;
       try {
         const result = await commands.getCurrentModel();
-        if (result.status === "ok") {
+        if (result.status === "ok" && read === currentModelWrites) {
           set({ currentModel: result.data });
         }
       } catch (err) {
@@ -144,6 +150,7 @@ export const useModelStore = create<ModelsStore>()(
         set({ error: null });
         const result = await commands.setActiveModel(modelId);
         if (result.status === "ok") {
+          currentModelWrites++;
           set({
             currentModel: modelId,
             isFirstRun: false,

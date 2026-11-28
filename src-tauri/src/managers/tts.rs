@@ -1449,15 +1449,6 @@ impl TTSManager {
         });
     }
 
-    fn current_lifecycle_state(&self) -> TtsLifecycleState {
-        match self.lifecycle_state.load(Ordering::SeqCst) {
-            1 => TtsLifecycleState::Processing,
-            2 => TtsLifecycleState::Speaking,
-            3 => TtsLifecycleState::Paused,
-            _ => TtsLifecycleState::Idle,
-        }
-    }
-
     fn set_lifecycle_state(&self, state: TtsLifecycleState) {
         self.lifecycle_state.store(state as u8, Ordering::SeqCst);
     }

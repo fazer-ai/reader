@@ -1,0 +1,363 @@
+import { afterEach, describe, expect, test } from "bun:test";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import {
+  checkCoverage,
+  debianProvenance,
+  homebrewProvenance,
+  msiProvenance,
+  parsePrintUris,
+  ProvenanceError,
+  type Provenance,
+} from "../../scripts/ci/gpl/lib";
+
+const root = resolve(import.meta.dir, "../..");
+const workflow = readFileSync(
+  join(root, ".github/workflows/build.yml"),
+  "utf8",
+);
+const dirs: string[] = [];
+afterEach(() => {
+  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true });
+});
+const tempDir = () => {
+  const dir = mkdtempSync(join(tmpdir(), "gpl-"));
+  dirs.push(dir);
+  return dir;
+};
+
+const formula = (name: string, version: string, extra: object = {}) => ({
+  name,
+  versions: { stable: version },
+  revision: 0,
+  urls: {
+    stable: {
+      url: `https://github.com/espeak-ng/${name}/archive/refs/tags/${version}.tar.gz`,
+      checksum: "ab".repeat(32),
+    },
+  },
+  tap_git_head: "e1f90b3",
+  ruby_source_path: `Formula/${name[0]}/${name}.rb`,
+  patches: [],
+  ...extra,
+});
+
+describe("Homebrew provenance", () => {
+  const copied = {
+    "espeak-ng": "/opt/homebrew/Cellar/espeak-ng/1.52.0/bin/espeak-ng",
+    "libespeak-ng.1.dylib":
+      "/opt/homebrew/Cellar/espeak-ng/1.52.0/lib/libespeak-ng.1.dylib",
+    "libpcaudio.0.dylib":
+      "/opt/homebrew/Cellar/pcaudiolib/1.3/lib/libpcaudio.0.dylib",
+  };
+
+  test("names the keg, recipe and source archive of each file", () => {
+    const p = homebrewProvenance(copied, (name) =>
+      name === "espeak-ng" ? formula(name, "1.52.0") : formula(name, "1.3"),
+    );
+    expect(
+      p.components.map((c) => [c.name, c.packageVersion, c.files]),
+    ).toEqual([
+      ["eSpeak NG", "1.52.0", ["espeak-ng", "libespeak-ng.1.dylib"]],
+      ["pcaudiolib", "1.3", ["libpcaudio.0.dylib"]],
+    ]);
+    expect(p.components[0].recipe).toBe(
+      "https://github.com/Homebrew/homebrew-core/blob/e1f90b3/Formula/e/espeak-ng.rb",
+    );
+    expect(p.components[0].sources[0]).toEqual({
+      file: "espeak-ng-1.52.0.tar.gz",
+      url: "https://github.com/espeak-ng/espeak-ng/archive/refs/tags/1.52.0.tar.gz",
+      digest: `sha256:${"ab".repeat(32)}`,
+    });
+  });
+
+  test("a keg other than the one the formula describes fails", () => {
+    expect(() =>
+      homebrewProvenance(copied, (name) =>
+        formula(name, name === "espeak-ng" ? "1.53.0" : "1.3"),
+      ),
+    ).toThrow(ProvenanceError);
+  });
+
+  test("a formula revision is part of the keg name", () => {
+    const revised = {
+      "espeak-ng": "/opt/homebrew/Cellar/espeak-ng/1.52.0_1/bin/espeak-ng",
+    };
+    const p = homebrewProvenance(revised, (name) =>
+      formula(name, "1.52.0", { revision: 1 }),
+    );
+    expect(p.components[0].packageVersion).toBe("1.52.0_1");
+  });
+
+  test("patches, missing checksums and files outside a Cellar fail", () => {
+    const one = { "espeak-ng": copied["espeak-ng"] };
+    expect(() =>
+      homebrewProvenance(one, (n) =>
+        formula(n, "1.52.0", { patches: [{ url: "x" }] }),
+      ),
+    ).toThrow(ProvenanceError);
+    expect(() =>
+      homebrewProvenance(one, (n) =>
+        formula(n, "1.52.0", { urls: { stable: { url: "u" } } }),
+      ),
+    ).toThrow(ProvenanceError);
+    expect(() =>
+      homebrewProvenance({ "espeak-ng": "/usr/local/bin/espeak-ng" }, (n) =>
+        formula(n, "1.52.0"),
+      ),
+    ).toThrow(ProvenanceError);
+  });
+});
+
+describe("Debian provenance", () => {
+  // Real `apt-get source --print-uris` output on Ubuntu 24.04 (noble).
+  const printUris = [
+    "'http://ports.ubuntu.com/ubuntu-ports/pool/main/e/espeak-ng/espeak-ng_1.51%2bdfsg-12build1.dsc' espeak-ng_1.51+dfsg-12build1.dsc 2731 SHA512:836abbb47efc286b5c9f6b283b50ebae3e5b525a4570db981d382003c8e07aadf527d5856c73caaa08fdb4ab578fd45962730718154fb997672d321e36f7ae33",
+    "'http://ports.ubuntu.com/ubuntu-ports/pool/main/e/espeak-ng/espeak-ng_1.51%2bdfsg.orig.tar.gz' espeak-ng_1.51+dfsg.orig.tar.gz 12985129 SHA512:8dc781a76c229b912b0c9718fc2e960d17457a14ac3b37e3310b9d0076493e71a8ed3d71072e8445e2b44446acec962a741c054cf3170628a79b68b3652127d9",
+    "'http://ports.ubuntu.com/ubuntu-ports/pool/main/e/espeak-ng/espeak-ng_1.51%2bdfsg-12build1.debian.tar.xz' espeak-ng_1.51+dfsg-12build1.debian.tar.xz 51348 SHA512:320941032b9773750d14b236fb162f8b2348c836815b839de9ac20453b2bf7733edba28e2d5cf5c63ebb84bc604a1371d979b289bdfe3a680a91e741af5de012",
+  ].join("\n");
+  const fakeRun =
+    (overrides: Record<string, string> = {}) =>
+    (cmd: string[]) => {
+      const key = cmd.join(" ");
+      for (const [prefix, out] of Object.entries(overrides))
+        if (key.startsWith(prefix)) return out;
+      if (key === "dpkg -S /usr/bin/espeak-ng")
+        return "espeak-ng: /usr/bin/espeak-ng\n";
+      if (key === "dpkg -S /usr/lib/x86_64-linux-gnu/libespeak-ng.so.1.1.51") {
+        throw new Error("not found");
+      }
+      if (key === "dpkg -S /lib/x86_64-linux-gnu/libespeak-ng.so.1.1.51") {
+        return "libespeak-ng1:amd64: /lib/x86_64-linux-gnu/libespeak-ng.so.1.1.51\n";
+      }
+      if (key.startsWith("dpkg-query")) {
+        return "espeak-ng\t1.51+dfsg-12build1\t1.51+dfsg-12build1\t1.51+dfsg";
+      }
+      if (key.startsWith("apt-get source --print-uris")) return printUris;
+      throw new Error(`unexpected ${key}`);
+    };
+
+  test("finds the owning package and the exact source package with its patches", () => {
+    const p = debianProvenance(
+      {
+        "espeak-ng": "/usr/bin/espeak-ng",
+        "libespeak-ng.so.1": "/usr/lib/x86_64-linux-gnu/libespeak-ng.so.1.1.51",
+      },
+      fakeRun(),
+    );
+    expect(p.components).toHaveLength(1);
+    const c = p.components[0];
+    expect(c.files).toEqual(["espeak-ng", "libespeak-ng.so.1"]);
+    expect(c.packageVersion).toBe("1.51+dfsg-12build1");
+    expect(c.upstreamVersion).toBe("1.51+dfsg");
+    expect(c.recipe).toBe(
+      "https://launchpad.net/ubuntu/+source/espeak-ng/1.51+dfsg-12build1",
+    );
+    expect(c.sources.map((s) => s.file)).toEqual([
+      "espeak-ng_1.51+dfsg-12build1.dsc",
+      "espeak-ng_1.51+dfsg.orig.tar.gz",
+      "espeak-ng_1.51+dfsg-12build1.debian.tar.xz",
+    ]);
+  });
+
+  test("no source package (deb-src off) or no owner fails", () => {
+    expect(() =>
+      debianProvenance(
+        { "espeak-ng": "/usr/bin/espeak-ng" },
+        fakeRun({ "apt-get source": "" }),
+      ),
+    ).toThrow(ProvenanceError);
+    expect(() =>
+      debianProvenance({ "espeak-ng": "/opt/espeak-ng" }, (cmd) => {
+        if (cmd[0] === "dpkg") throw new Error("no path found");
+        return "";
+      }),
+    ).toThrow(ProvenanceError);
+  });
+
+  test("parses apt-get source --print-uris lines", () => {
+    expect(parsePrintUris(printUris)[1]).toEqual({
+      file: "espeak-ng_1.51+dfsg.orig.tar.gz",
+      url: "http://ports.ubuntu.com/ubuntu-ports/pool/main/e/espeak-ng/espeak-ng_1.51%2bdfsg.orig.tar.gz",
+      digest:
+        "sha512:8dc781a76c229b912b0c9718fc2e960d17457a14ac3b37e3310b9d0076493e71a8ed3d71072e8445e2b44446acec962a741c054cf3170628a79b68b3652127d9",
+    });
+  });
+});
+
+describe("MSI provenance", () => {
+  const pin = {
+    version: "1.51",
+    msiUrl:
+      "https://github.com/espeak-ng/espeak-ng/releases/download/1.51/espeak-ng-X64.msi",
+    msiSha256: "aa".repeat(32),
+    sourceUrl:
+      "https://github.com/espeak-ng/espeak-ng/archive/refs/tags/1.51.tar.gz",
+    sourceSha256: "bb".repeat(32),
+  };
+
+  test("the pinned MSI gives the upstream source of its version", () => {
+    const p = msiProvenance(
+      ["espeak-ng.exe", "libespeak-ng.dll"],
+      "x.msi",
+      pin,
+      () => pin.msiSha256,
+    );
+    expect(p.components[0].sources).toEqual([
+      {
+        file: "espeak-ng-1.51.tar.gz",
+        url: pin.sourceUrl,
+        digest: `sha256:${"bb".repeat(32)}`,
+      },
+    ]);
+  });
+
+  test("a different MSI, or a pcaudiolib file, fails", () => {
+    expect(() =>
+      msiProvenance(["espeak-ng.exe"], "x.msi", pin, () => "cc".repeat(32)),
+    ).toThrow(ProvenanceError);
+    expect(() =>
+      msiProvenance(
+        ["espeak-ng.exe", "libpcaudio.dll"],
+        "x.msi",
+        pin,
+        () => pin.msiSha256,
+      ),
+    ).toThrow(ProvenanceError);
+  });
+});
+
+const provenance: Provenance = homebrewProvenance(
+  {
+    "espeak-ng": "/opt/homebrew/Cellar/espeak-ng/1.52.0/bin/espeak-ng",
+    "libespeak-ng.1.dylib":
+      "/opt/homebrew/Cellar/espeak-ng/1.52.0/lib/libespeak-ng.1.dylib",
+    "libpcaudio.0.dylib":
+      "/opt/homebrew/Cellar/pcaudiolib/1.3/lib/libpcaudio.0.dylib",
+  },
+  (name) => formula(name, name === "espeak-ng" ? "1.52.0" : "1.3"),
+);
+
+describe("bundle-espeak-licenses.ts", () => {
+  const bundle = (files: string[]) => {
+    const dir = tempDir();
+    const dest = join(dir, "espeak-ng");
+    mkdirSync(dest);
+    for (const f of files) writeFileSync(join(dest, f), "");
+    const prov = join(dir, "provenance.json");
+    writeFileSync(prov, JSON.stringify(provenance));
+    const result = Bun.spawnSync(
+      ["bun", join(root, "scripts/ci/bundle-espeak-licenses.ts"), dest, prov],
+      {
+        stderr: "pipe",
+      },
+    );
+    return { dest, result };
+  };
+
+  test("writes the license texts, SOURCE.txt and PROVENANCE.json", () => {
+    const { dest, result } = bundle([
+      "espeak-ng",
+      "libespeak-ng.1.dylib",
+      "libpcaudio.0.dylib",
+    ]);
+    expect(result.exitCode).toBe(0);
+    const gpl = readFileSync(join(root, "licenses/espeak-ng/COPYING"), "utf8");
+    expect(readFileSync(join(dest, "COPYING"), "utf8")).toBe(gpl);
+    expect(readFileSync(join(dest, "COPYING.pcaudiolib"), "utf8")).toBe(gpl);
+    for (const f of ["COPYING.BSD2", "COPYING.UCD", "COPYING.APACHE"]) {
+      expect(existsSync(join(dest, f))).toBe(true);
+    }
+    const source = readFileSync(join(dest, "SOURCE.txt"), "utf8");
+    expect(source).toContain("eSpeak NG 1.52.0");
+    expect(source).toContain(
+      "https://github.com/espeak-ng/espeak-ng/archive/refs/tags/1.52.0.tar.gz",
+    );
+    expect(source).toContain(`sha256:${"ab".repeat(32)}`);
+    expect(source).toContain("install_name_tool");
+    expect(
+      JSON.parse(readFileSync(join(dest, "PROVENANCE.json"), "utf8")),
+    ).toEqual(provenance);
+  });
+
+  test("a bundled library without provenance fails and writes nothing", () => {
+    const { dest, result } = bundle([
+      "espeak-ng",
+      "libespeak-ng.1.dylib",
+      "libother.dylib",
+    ]);
+    expect(result.exitCode).not.toBe(0);
+    expect(existsSync(join(dest, "COPYING"))).toBe(false);
+  });
+
+  test("checkCoverage ignores the license and provenance files", () => {
+    expect(() =>
+      checkCoverage(
+        ["espeak-ng", "libespeak-ng.1.dylib", "COPYING", "SOURCE.txt"],
+        provenance,
+      ),
+    ).not.toThrow();
+  });
+});
+
+describe("build.yml", () => {
+  const steps = workflow.split(/\n(?= {6}- name: )/);
+  const step = (name: string) => {
+    const found = steps.find((s) => s.includes(`- name: ${name}`));
+    expect(found).toBeDefined();
+    return found!;
+  };
+
+  test("macOS records provenance before relocating and smoke-tests after signing", () => {
+    const mac = step("Bundle espeak-ng binary (macOS)");
+    const provenanceAt = mac.indexOf("espeak-provenance.ts homebrew");
+    expect(provenanceAt).toBeGreaterThan(0);
+    expect(provenanceAt).toBeLessThan(mac.indexOf("install_name_tool -change"));
+    const smokeAt = mac.lastIndexOf('"$DEST/espeak-ng" --path=');
+    expect(smokeAt).toBeGreaterThan(mac.lastIndexOf("codesign --force"));
+    expect(mac).toContain("codesign --force --sign -");
+  });
+
+  test("every platform records provenance, writes the licenses and runs espeak-ng", () => {
+    for (const [name, origin] of [
+      ["Bundle espeak-ng binary (macOS)", "homebrew"],
+      ["Bundle espeak-ng binary (Ubuntu)", "debian"],
+      ["Bundle espeak-ng licenses (Windows)", "msi"],
+    ]) {
+      const s = step(name);
+      expect(s).toContain(`espeak-provenance.ts ${origin}`);
+      expect(s).toContain("bundle-espeak-licenses.ts");
+      expect(s).toMatch(/espeak-ng(\.exe)?" --path=src-tauri\/resources/);
+    }
+    expect(step("Bundle espeak-ng binary (Ubuntu)")).toContain("deb-src");
+    expect(step("Bundle espeak-ng binary (Windows)")).toContain(
+      "ESPEAK_MSI_SHA256",
+    );
+    expect(workflow).toMatch(/ESPEAK_MSI_SHA256: [0-9a-f]{64}/);
+    expect(workflow).toMatch(/ESPEAK_SOURCE_SHA256: [0-9a-f]{64}/);
+  });
+
+  test("sources are collected and the bundle is verified before any upload", () => {
+    const order = [
+      "Bundle espeak-ng licenses (Windows)",
+      "Collect GPL sources",
+      "Build with Tauri",
+      "Verify the bundle",
+      "Upload artifacts (macOS)",
+    ].map((n) => steps.findIndex((s) => s.includes(`- name: ${n}`)));
+    expect(order.every((i) => i >= 0)).toBe(true);
+    expect([...order].sort((a, b) => a - b)).toEqual(order);
+    expect(step("Collect GPL sources")).toContain(
+      "uses: ./.github/actions/gpl-sources",
+    );
+    expect(step("Verify the bundle")).toContain("verify-bundle.ts");
+  });
+});

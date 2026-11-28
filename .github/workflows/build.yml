@@ -49,6 +49,14 @@ jobs:
     permissions:
       contents: write
     runs-on: ${{ inputs.platform }}
+    env:
+      # eSpeak NG for Windows: the official MSI and the source it was built
+      # from, pinned by version and checksum (GPL-3 provenance).
+      ESPEAK_MSI_VERSION: "1.51"
+      ESPEAK_MSI_URL: https://github.com/espeak-ng/espeak-ng/releases/download/1.51/espeak-ng-X64.msi
+      ESPEAK_MSI_SHA256: 5368d9dab4e1371f35b2cdc4f4053e28060d450c3328038a783bdb9d2476e3bf
+      ESPEAK_SOURCE_URL: https://github.com/espeak-ng/espeak-ng/archive/refs/tags/1.51.tar.gz
+      ESPEAK_SOURCE_SHA256: f0e028f695a8241c4fa90df7a8c8c5d68dcadbdbc91e758a97e594bbb0a3bdbf
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -307,16 +315,26 @@ jobs:
           DEST="src-tauri/resources/espeak-ng"
           mkdir -p "$DEST"
 
+          # Copy from the real keg paths, so the provenance names the exact
+          # formula version each file came from.
           PREFIX="$(brew --prefix espeak-ng)"
-          cp "$PREFIX/bin/espeak-ng" "$DEST/espeak-ng"
-
+          ESPEAK_BIN_SRC="$(realpath "$PREFIX/bin/espeak-ng")"
+          ESPEAK_LIB_SRC="$(realpath "$PREFIX/lib/libespeak-ng.1.dylib")"
+          cp "$ESPEAK_BIN_SRC" "$DEST/espeak-ng"
           # Bundle shared libraries that espeak-ng links against.
           # Without these, the binary crashes on machines without Homebrew.
-          cp "$PREFIX/lib/libespeak-ng.1.dylib" "$DEST/"
+          cp "$ESPEAK_LIB_SRC" "$DEST/libespeak-ng.1.dylib"
+          COPIED=("espeak-ng=$ESPEAK_BIN_SRC" "libespeak-ng.1.dylib=$ESPEAK_LIB_SRC")
           PCAUDIO="$(brew --prefix pcaudiolib)/lib/libpcaudio.0.dylib"
           if [ -f "$PCAUDIO" ]; then
-            cp "$PCAUDIO" "$DEST/"
+            PCAUDIO_SRC="$(realpath "$PCAUDIO")"
+            cp "$PCAUDIO_SRC" "$DEST/libpcaudio.0.dylib"
+            COPIED+=("libpcaudio.0.dylib=$PCAUDIO_SRC")
           fi
+
+          # GPL-3: record the formula, keg and source archive of every copied
+          # file before anything rewrites the copies. Fails when it does not close.
+          bun scripts/ci/espeak-provenance.ts homebrew "$RUNNER_TEMP/gpl/provenance.json" "${COPIED[@]}"
 
           # Make files writable so install_name_tool can modify them
           # (Homebrew copies may be read-only).
@@ -346,31 +364,48 @@ jobs:
           echo "--- espeak-ng dylib references ---"
           otool -L "$DEST/espeak-ng"
 
-          # GPL-3: ship the license texts and the source pointer with the binaries.
-          bash scripts/ci/bundle-espeak-licenses.sh src-tauri/resources/espeak-ng homebrew
+          # License texts, SOURCE.txt and PROVENANCE.json next to the binaries.
+          bun scripts/ci/bundle-espeak-licenses.ts "$DEST" "$RUNNER_TEMP/gpl/provenance.json"
 
           # Codesign all bundled binaries with hardened runtime and secure
           # timestamp.  Apple notarization rejects unsigned executables and
-          # dylibs inside the app bundle.
+          # dylibs inside the app bundle. Without an identity they are signed
+          # ad hoc, since install_name_tool invalidated their signature.
           if [ -n "${APPLE_SIGNING_IDENTITY:-}" ]; then
             for f in "$DEST"/*.dylib "$DEST/espeak-ng"; do
               codesign --force --options runtime --timestamp \
                 --sign "$APPLE_SIGNING_IDENTITY" "$f"
             done
-            codesign --verify --verbose "$DEST/espeak-ng"
-            echo "Signed and verified all bundled espeak-ng files"
+            echo "Signed all bundled espeak-ng files"
           else
-            echo "No signing identity — bundled espeak-ng will be unsigned"
+            for f in "$DEST"/*.dylib "$DEST/espeak-ng"; do
+              codesign --force --sign - "$f"
+            done
+            echo "No signing identity: bundled espeak-ng signed ad hoc"
           fi
+          codesign --verify --verbose "$DEST/espeak-ng"
+
+          # Smoke test after signing: the relocated, signed binary runs.
+          "$DEST/espeak-ng" --path=src-tauri/resources -q -x -v pt-br "teste de leitura"
 
       - name: Bundle espeak-ng binary (Ubuntu)
         if: contains(inputs.platform, 'ubuntu')
         run: |
           set -euo pipefail
+          # deb-src, so apt can name and fetch the exact source package (with
+          # the distro patches) of each copied file.
+          if [ -f /etc/apt/sources.list.d/ubuntu.sources ]; then
+            sudo sed -i 's/^Types: deb$/Types: deb deb-src/' /etc/apt/sources.list.d/ubuntu.sources
+          else
+            grep '^deb ' /etc/apt/sources.list | sed 's/^deb /deb-src /' | sudo tee /etc/apt/sources.list.d/deb-src.list > /dev/null
+          fi
+          sudo apt-get update
           sudo apt-get install -y espeak-ng libespeak-ng1 patchelf
           DEST="src-tauri/resources/espeak-ng"
           mkdir -p "$DEST"
-          cp "$(which espeak-ng)" "$DEST/espeak-ng"
+          ESPEAK_BIN_SRC="$(realpath "$(command -v espeak-ng)")"
+          cp "$ESPEAK_BIN_SRC" "$DEST/espeak-ng"
+          COPIED=("espeak-ng=$ESPEAK_BIN_SRC")
 
           # Bundle shared libraries so the binary works on systems without
           # espeak-ng installed.  LD_LIBRARY_PATH is set at runtime by
@@ -378,12 +413,17 @@ jobs:
           for lib in libespeak-ng.so.1 libpcaudio.so.0; do
             LIB_PATH="$(ldconfig -p | grep "$lib" | head -1 | awk '{print $NF}')"
             if [ -n "$LIB_PATH" ] && [ -f "$LIB_PATH" ]; then
-              cp "$LIB_PATH" "$DEST/"
+              cp "$LIB_PATH" "$DEST/$lib"
+              COPIED+=("$lib=$LIB_PATH")
               echo "Bundled $lib from $LIB_PATH"
             else
               echo "Warning: $lib not found, skipping"
             fi
           done
+
+          # GPL-3: record the package and the exact source package of every
+          # copied file. Fails when it does not close.
+          bun scripts/ci/espeak-provenance.ts debian "$RUNNER_TEMP/gpl/provenance.json" "${COPIED[@]}"
 
           # Set RPATH so the binary looks next to itself for shared libs
           if command -v patchelf &>/dev/null; then
@@ -393,17 +433,18 @@ jobs:
             echo "patchelf not available — relying on LD_LIBRARY_PATH at runtime"
           fi
 
-          # GPL-3: ship the license texts and the source pointer with the binaries.
-          bash scripts/ci/bundle-espeak-licenses.sh src-tauri/resources/espeak-ng debian
+          bun scripts/ci/bundle-espeak-licenses.ts "$DEST" "$RUNNER_TEMP/gpl/provenance.json"
+          LD_LIBRARY_PATH="$DEST" "$DEST/espeak-ng" --path=src-tauri/resources -q -x -v pt-br "teste de leitura"
 
       - name: Bundle espeak-ng binary (Windows)
         if: contains(inputs.platform, 'windows')
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          $espeakVersion = "1.51"
-          $msiUrl = "https://github.com/espeak-ng/espeak-ng/releases/download/$espeakVersion/espeak-ng-X64.msi"
-          Invoke-WebRequest -Uri $msiUrl -OutFile espeak-ng.msi
+          # Version and checksums pinned in the job env (ESPEAK_*).
+          Invoke-WebRequest -Uri $env:ESPEAK_MSI_URL -OutFile espeak-ng.msi
+          $hash = (Get-FileHash espeak-ng.msi -Algorithm SHA256).Hash.ToLower()
+          if ($hash -ne $env:ESPEAK_MSI_SHA256) { throw "espeak-ng.msi checksum $hash, expected $env:ESPEAK_MSI_SHA256" }
           $installDir = "$PWD\espeak-install"
           Start-Process msiexec -ArgumentList "/i","espeak-ng.msi","/qn","INSTALLDIR=$installDir" -Wait -NoNewWindow
 
@@ -422,14 +463,27 @@ jobs:
           }
           Write-Host "Bundled espeak-ng from: $($bin.FullName)"
 
-      # Own step so Git Bash runs the script (a bare `bash` in pwsh can hit WSL).
+      # Own step so Git Bash runs the scripts (a bare `bash` in pwsh can hit WSL).
       - name: Bundle espeak-ng licenses (Windows)
         if: contains(inputs.platform, 'windows')
         shell: bash
         run: |
           set -euo pipefail
-          # GPL-3: ship the license texts and the source pointer with the binaries.
-          bash scripts/ci/bundle-espeak-licenses.sh src-tauri/resources/espeak-ng msi
+          DEST="src-tauri/resources/espeak-ng"
+          FILES=()
+          for f in "$DEST"/*; do FILES+=("$(basename "$f")"); done
+          # GPL-3: every copied file comes from the pinned MSI. Fails otherwise.
+          bun scripts/ci/espeak-provenance.ts msi "$RUNNER_TEMP/gpl/provenance.json" --msi espeak-ng.msi "${FILES[@]}"
+          bun scripts/ci/bundle-espeak-licenses.ts "$DEST" "$RUNNER_TEMP/gpl/provenance.json"
+          "$DEST/espeak-ng.exe" --path=src-tauri/resources -q -x -v pt-br "teste de leitura"
+
+      # The exact GPL sources of this build, ready to attach to the release.
+      - name: Collect GPL sources
+        uses: ./.github/actions/gpl-sources
+        with:
+          provenance: ${{ runner.temp }}/gpl/provenance.json
+          out: ${{ runner.temp }}/gpl/sources
+          artifact-name: gpl-sources-${{ inputs.platform }}-${{ inputs.target }}
 
       - name: Build with Tauri
         uses: tauri-apps/tauri-action@v0
@@ -455,6 +509,23 @@ jobs:
           releaseId: ${{ inputs.release-id }}
           assetNamePattern: ${{ steps.patch-release-name.outputs.platform }}
           args: ${{ inputs.build-args }}
+
+      # Before anything is uploaded as an artifact: the installer carries the
+      # notices, the exact GPL sources resolve, and the packaged espeak-ng runs.
+      - name: Verify the bundle
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "${{ inputs.platform }}" in
+            macos*) ARTIFACT="$(find src-tauri/target -type d -path '*/bundle/macos/*.app' -prune | head -1)" ;;
+            ubuntu*) ARTIFACT="$(find src-tauri/target -path '*/bundle/deb/*.deb' | head -1)" ;;
+            windows*) ARTIFACT="$(find src-tauri/target -path '*/bundle/nsis/*.exe' | head -1)" ;;
+          esac
+          if [ -z "${ARTIFACT:-}" ]; then
+            echo "no installer found to verify" >&2
+            exit 1
+          fi
+          bun scripts/release/verify-bundle.ts "$ARTIFACT" --sources "$RUNNER_TEMP/gpl/sources"
 
       - name: Upload artifacts (macOS)
         if: inputs.upload-artifacts && contains(inputs.platform, 'macos')

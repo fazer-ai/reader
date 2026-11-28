@@ -1,0 +1,33 @@
+name: "GPL sources"
+description: >-
+  Downloads the exact source archives listed in an espeak-ng provenance file
+  (upstream tarballs and, for Debian/Ubuntu, the source package with the distro
+  patches), checks their digests and uploads them as an artifact. The release
+  workflow attaches that artifact's files to the release.
+inputs:
+  provenance:
+    description: "provenance.json written by scripts/ci/espeak-provenance.ts"
+    required: true
+  out:
+    description: "Directory the sources are written to"
+    required: true
+  artifact-name:
+    description: "Name of the uploaded artifact"
+    required: true
+outputs:
+  dir:
+    description: "Directory holding the sources, PROVENANCE.json and SHA256SUMS"
+    value: ${{ inputs.out }}
+runs:
+  using: composite
+  steps:
+    - name: Download and verify the sources
+      shell: bash
+      run: bun scripts/ci/fetch-gpl-sources.ts "${{ inputs.provenance }}" "${{ inputs.out }}"
+    - name: Upload the sources
+      uses: actions/upload-artifact@v4
+      with:
+        name: ${{ inputs.artifact-name }}
+        path: ${{ inputs.out }}
+        if-no-files-found: error
+        retention-days: 30

@@ -229,6 +229,24 @@ impl<E> EngineSlot<E> {
         generation
     }
 
+    /// Invalidates the slot only if it is still on `generation` (a read
+    /// that captured an old engine must not discard the one a switch
+    /// published since). Returns whether it did.
+    pub fn invalidate_if(&self, generation: u64) -> bool {
+        let dropped = {
+            let mut state = self.lock();
+            if state.generation != generation {
+                return false;
+            }
+            state.generation = state.generation.wrapping_add(1);
+            state.loading = None;
+            state.resident.take()
+        };
+        self.changed.notify_all();
+        drop(dropped);
+        true
+    }
+
     /// Marks a load as started for the current generation. `None` when the
     /// current generation is already loaded or already loading.
     pub fn begin_load(&self) -> Option<u64> {
@@ -437,6 +455,22 @@ mod tests {
             Checkout::Busy => panic!("unexpected Busy"),
             Checkout::Stale => panic!("unexpected Stale"),
         }
+    }
+
+    #[test]
+    fn a_stale_read_cannot_discard_the_engine_published_after_it() {
+        let (slot, a) = loaded_slot("kokoro", "a");
+        // A switch to B lands after the read captured A.
+        let b = slot.invalidate();
+        let ticket = slot.begin_load().unwrap();
+        assert_eq!(ticket, b);
+        slot.publish(b, "remote".into(), vec![], Engine("b"))
+            .unwrap();
+        slot.end_load(b);
+        assert!(!slot.invalidate_if(a), "B was discarded by the read on A");
+        assert_eq!(slot.loaded(), Some((b, "remote".into())));
+        assert!(slot.invalidate_if(b));
+        assert!(slot.loaded().is_none());
     }
 
     #[test]

@@ -181,15 +181,16 @@ impl TTSManager {
     /// Begins a new TTS request when idle.
     /// If a request is already active, this toggles it off and returns `None`.
     pub fn begin_request_or_toggle_stop(&self) -> Option<u64> {
-        // Waits while a model switch is committing: no read is admitted
-        // against the old selection.
         let _request_guard = self.requests.lock();
         if self.requests.active_id() != 0 {
             self.stop_locked();
             return None;
         }
-
-        let request_id = self.requests.begin_locked();
+        // No read is admitted against a selection a switch is replacing.
+        let Some(request_id) = self.requests.try_begin_locked() else {
+            info!("Ignoring the read: a model switch is in progress");
+            return None;
+        };
         let previous = self
             .read_cancel
             .lock()
@@ -403,14 +404,14 @@ impl TTSManager {
     /// flight (if any) finishes its synthesis, so call it off the async
     /// runtime. Once this returns, no synthesis starts on the previous engine.
     ///
-    /// The request lock is held from the stop to the commit, so no read can
-    /// be admitted in between (it would be bound to the old selection), and
-    /// any read admitted before is stopped. Chunks never take the request
-    /// lock while holding the dispatch gate, so this cannot deadlock.
+    /// The switch is marked pending and the active read stopped under the
+    /// request lock. The lock is then released while the switch waits for
+    /// the synthesis in flight, so a stop or cancel from the UI never waits
+    /// on a stalled chunk, and no read is admitted until the commit (it
+    /// would be bound to the old selection).
     pub fn switch_model(&self, model_id: &str) {
         {
-            let _request_guard = self.requests.lock();
-            self.stop_locked();
+            let _pending = self.begin_switch();
             self.slot.switch(|| {
                 update_settings(&self.app_handle, |s| {
                     s.selected_model = model_id.to_string()
@@ -429,8 +430,7 @@ impl TTSManager {
             return false;
         }
         let cleared = {
-            let _request_guard = self.requests.lock();
-            self.stop_locked();
+            let _pending = self.begin_switch();
             self.slot.switch(|| {
                 update_settings(&self.app_handle, |s| {
                     let selected = s.selected_model == model_id;
@@ -445,6 +445,14 @@ impl TTSManager {
             self.emit_unloaded();
         }
         cleared
+    }
+
+    /// Stops the active read and marks a switch pending, then releases the
+    /// request lock. Reads are refused until the returned guard drops.
+    fn begin_switch(&self) -> crate::managers::request_state::SwitchPending<'_> {
+        let _request_guard = self.requests.lock();
+        self.stop_locked();
+        self.requests.begin_switch_locked()
     }
 
     fn emit_unloaded(&self) {
@@ -679,7 +687,9 @@ impl TTSManager {
             // Never read with a model the user did not select (it may be a
             // remote endpoint); drop it so the next read loads the right one.
             if read_model_id != selected_model_id(&app_handle) {
-                slot.invalidate();
+                // Only if the slot is still on what this read captured: a
+                // switch may have published the selected model since.
+                slot.invalidate_if(read_generation);
                 let message = "The selected model changed while loading. Press the shortcut again.";
                 warn!("{}", message);
                 if set_idle_and_cleanup_for_request(

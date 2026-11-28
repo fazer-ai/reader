@@ -19,6 +19,9 @@ use std::sync::{Arc, Mutex, MutexGuard};
 pub struct RequestState {
     pub generation: Arc<AtomicU64>,
     pub active: Arc<AtomicU64>,
+    /// Model switches between their stop and their commit. No read is
+    /// admitted while non-zero.
+    switches_pending: AtomicU64,
     lock: Mutex<()>,
 }
 
@@ -33,6 +36,7 @@ impl RequestState {
         Self {
             generation: Arc::new(AtomicU64::new(0)),
             active: Arc::new(AtomicU64::new(0)),
+            switches_pending: AtomicU64::new(0),
             lock: Mutex::new(()),
         }
     }
@@ -49,6 +53,25 @@ impl RequestState {
 
     pub fn active_id(&self) -> u64 {
         self.active.load(Ordering::SeqCst)
+    }
+
+    /// Marks a model switch as pending. Caller holds [`Self::lock`]. The
+    /// lock is then released while the switch waits for the synthesis in
+    /// flight to drain, so a stop or cancel never waits on that, and
+    /// [`Self::try_begin_locked`] refuses reads until the returned guard
+    /// drops (at the commit).
+    pub fn begin_switch_locked(&self) -> SwitchPending<'_> {
+        self.switches_pending.fetch_add(1, Ordering::SeqCst);
+        SwitchPending { state: self }
+    }
+
+    /// Starts a new read unless a model switch is pending. Caller holds
+    /// [`Self::lock`].
+    pub fn try_begin_locked(&self) -> Option<u64> {
+        if self.switches_pending.load(Ordering::SeqCst) != 0 {
+            return None;
+        }
+        Some(self.begin_locked())
     }
 
     /// Starts a new read. Caller holds [`Self::lock`].
@@ -111,6 +134,19 @@ impl RequestState {
         let idle = self.active.load(Ordering::SeqCst) == 0;
         let still_last = after.is_none_or(|id| self.generation.load(Ordering::SeqCst) == id);
         (idle && still_last).then(work)
+    }
+}
+
+/// A pending model switch. Dropping it (at the commit, or on a panic)
+/// lets reads be admitted again.
+pub struct SwitchPending<'a> {
+    state: &'a RequestState,
+}
+
+impl Drop for SwitchPending<'_> {
+    fn drop(&mut self) {
+        let _guard = self.state.lock();
+        self.state.switches_pending.fetch_sub(1, Ordering::SeqCst);
     }
 }
 
@@ -218,6 +254,30 @@ mod tests {
             state.when_idle(None, || ()).is_some(),
             "cancellation: idle now"
         );
+    }
+
+    #[test]
+    fn a_pending_switch_refuses_reads_without_holding_the_lock() {
+        let state = RequestState::new();
+        let first = state.begin();
+        let pending = {
+            let _guard = state.lock();
+            state.stop_locked();
+            state.begin_switch_locked()
+        };
+        // While the switch waits for the dispatch to drain, the lock is
+        // free (a cancel does not wait) but no read is admitted.
+        {
+            let _guard = state.lock();
+            assert!(
+                state.try_begin_locked().is_none(),
+                "read admitted mid-switch"
+            );
+        }
+        assert!(!state.is_active(first));
+        drop(pending);
+        let _guard = state.lock();
+        assert!(state.try_begin_locked().is_some());
     }
 
     #[test]

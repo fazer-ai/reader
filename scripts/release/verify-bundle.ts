@@ -14,6 +14,8 @@
 //               must answer instead.
 //   --appimage-sources  the appimage-sources release asset of the same
 //               build, required when an .AppImage is verified
+//   --notices   the THIRD-PARTY-NOTICES.txt the build generated: every
+//               installer must carry an identical copy
 
 import { createHash } from "node:crypto";
 import {
@@ -30,6 +32,7 @@ import { checkAppImage } from "../ci/gpl/appimage";
 import {
   checkCoverage,
   espeakDataSource,
+  licenseFiles,
   type DataSource,
   type Provenance,
 } from "../ci/gpl/lib";
@@ -122,6 +125,9 @@ function digestOf(path: string, algo: string): string {
 }
 
 export interface VerifyOptions {
+  /** The THIRD-PARTY-NOTICES.txt the build generated: the installed copy
+   *  must be identical. */
+  notices?: string;
   /** The unpacked gpl-sources asset. */
   sources?: string;
   /** Its asset name, when `sources` is not named after it. */
@@ -168,6 +174,17 @@ export async function verifyResources(
       `THIRD-PARTY-NOTICES.txt has no ${needle} section`,
     );
   }
+  // The app's own MIT notice (Parrot and Handy) is in it, in full.
+  check(
+    text.includes(readFileSync(join(root, "LICENSE"), "utf8")),
+    "THIRD-PARTY-NOTICES.txt does not carry the app's LICENSE in full",
+  );
+  if (options.notices) {
+    check(
+      text === readFileSync(options.notices, "utf8"),
+      `THIRD-PARTY-NOTICES.txt differs from the generated ${options.notices}`,
+    );
+  }
 
   // The eSpeak NG data is exactly what licenses/espeak-ng-data records.
   const data = join(resources, "espeak-ng-data");
@@ -191,10 +208,13 @@ export async function verifyResources(
     readFileSync(join(espeak, "PROVENANCE.json"), "utf8"),
   );
   checkCoverage(readdirSync(espeak), provenance);
-  if (provenance.components.some((c) => c.name === "pcaudiolib")) {
+  // Every license text that applies, byte for byte the one in licenses/.
+  for (const [from, to] of licenseFiles(provenance)) {
+    const path = join(espeak, to);
+    check(existsSync(path), `espeak-ng/${to} is missing`);
     check(
-      existsSync(join(espeak, "COPYING.pcaudiolib")),
-      "espeak-ng/COPYING.pcaudiolib is missing",
+      readFileSync(path).equals(readFileSync(join(root, "licenses", from))),
+      `espeak-ng/${to} differs from licenses/${from}`,
     );
   }
 
@@ -257,22 +277,28 @@ export interface Args {
   artifacts: string[];
   sources?: string;
   appimageSources?: string;
+  notices?: string;
 }
 
+const VALUE_FLAGS = {
+  "--sources": "sources",
+  "--appimage-sources": "appimageSources",
+  "--notices": "notices",
+} as const;
+
 const USAGE =
-  "usage: verify-bundle.ts <artifact>... [--sources <asset>] [--appimage-sources <asset>]";
+  "usage: verify-bundle.ts <artifact>... [--sources <asset>] [--appimage-sources <asset>] [--notices <generated file>]";
 
 export function parseArgs(argv: string[]): Args {
   const args: Args = { artifacts: [] };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
-    if (arg === "--sources" || arg === "--appimage-sources") {
+    if (arg in VALUE_FLAGS) {
       const value = argv[i + 1];
       if (value === undefined || value.startsWith("--")) {
         throw new VerifyError(`${arg} needs a value. ${USAGE}`);
       }
-      if (arg === "--sources") args.sources = value;
-      else args.appimageSources = value;
+      args[VALUE_FLAGS[arg as keyof typeof VALUE_FLAGS]] = value;
       i++;
     } else if (arg.startsWith("--")) {
       throw new VerifyError(`unknown option ${arg}. ${USAGE}`);
@@ -306,6 +332,7 @@ if (import.meta.main) {
       if (!resources)
         throw new VerifyError(`no app resources found in ${artifact}`);
       await verifyResources(resources, {
+        notices: args.notices,
         sources: sources?.dir,
         sourcesAsset: sources?.asset,
         ...(offline ? { resolvable: async () => false } : {}),

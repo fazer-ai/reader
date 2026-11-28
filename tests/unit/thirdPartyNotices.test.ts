@@ -98,6 +98,8 @@ describe("third-party notices", () => {
       for (const target of RELEASE_TARGETS) {
         const text = generate(target);
         expect(text).toContain(`Generated for ${target}`);
+        // The app's own MIT notice (Parrot and Handy), in full.
+        expect(text).toContain(readFileSync(join(root, "LICENSE"), "utf8"));
         expect(text).toMatch(/ONNX Runtime 1\.\d+\.\d+ \(statically linked/);
         expect(text).toContain("Copyright (c) Microsoft Corporation");
         expect(text).toContain("THIRD PARTY SOFTWARE NOTICES AND INFORMATION");

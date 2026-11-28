@@ -35,6 +35,11 @@ const data = JSON.parse(
 );
 const dataBytes = Buffer.from("data source archive");
 const ASSET = "fazer-ai-reader_1.0.0_aarch64-apple-darwin_gpl-sources.tar";
+const appLicense = readFileSync(join(root, "LICENSE"), "utf8");
+const onnxLicense = readFileSync(
+  join(root, "licenses/onnxruntime/1.23.2/LICENSE"),
+  "utf8",
+);
 
 /** A fake unpacked installer: real espeak-ng-data, generated notices, and a
  *  fake espeak-ng with its license files and provenance. */
@@ -50,13 +55,22 @@ function fakeInstaller() {
       recursive: true,
     },
   );
-  writeFileSync(
-    join(resources, "THIRD-PARTY-NOTICES.txt"),
-    "eSpeak NG data\nMPL-2.0 crates\nONNX Runtime 1.23.2\nRust crates compiled\n",
-  );
+  // The notices the build generated, and the copy the installer carries.
+  const noticesText = `fazer.ai reader: third-party software notices\n${appLicense}\neSpeak NG data\nMPL-2.0 crates\nONNX Runtime 1.23.2\n${onnxLicense}\nRust crates compiled\n`;
+  const notices = join(dir, "generated-THIRD-PARTY-NOTICES.txt");
+  writeFileSync(notices, noticesText);
+  writeFileSync(join(resources, "THIRD-PARTY-NOTICES.txt"), noticesText);
   const espeak = join(resources, "espeak-ng");
-  for (const f of ["espeak-ng", "libespeak-ng.1.dylib", "COPYING"]) {
+  for (const f of ["espeak-ng", "libespeak-ng.1.dylib"]) {
     writeFileSync(join(espeak, f), "");
+  }
+  for (const f of [
+    "COPYING",
+    "COPYING.APACHE",
+    "COPYING.BSD2",
+    "COPYING.UCD",
+  ]) {
+    cpSync(join(root, "licenses/espeak-ng", f), join(espeak, f));
   }
   writeFileSync(
     join(espeak, "SOURCE.txt"),
@@ -87,14 +101,15 @@ function fakeInstaller() {
   writeFileSync(join(sources, source.file), sourceBytes);
   writeFileSync(join(sources, data.file), dataBytes);
   const dataDigest = createHash("sha256").update(dataBytes).digest("hex");
-  return { dir, resources, sources, dataDigest };
+  return { dir, resources, sources, dataDigest, notices };
 }
 
 const runs = { code: 0, out: "t'EstSy\n" };
 const ok = { run: () => runs, resolvable: async () => true };
 /** The data source digest the fake archive carries, in place of the real one. */
-const withData = (f: { dataDigest: string }) => ({
+const withData = (f: { dataDigest: string; notices: string }) => ({
   ...ok,
+  notices: f.notices,
   dataSource: { ...data, digest: `sha256:${f.dataDigest}` },
 });
 
@@ -121,6 +136,38 @@ describe("verify-bundle", () => {
           writeFileSync(join(f.resources, "espeak-ng-data/pt_dict"), "changed"),
       ],
       ["COPYING", (f) => rmSync(join(f.resources, "espeak-ng/COPYING"))],
+      [
+        "COPYING.BSD2 missing",
+        (f) => rmSync(join(f.resources, "espeak-ng/COPYING.BSD2")),
+      ],
+      [
+        "COPYING changed",
+        (f) =>
+          writeFileSync(join(f.resources, "espeak-ng/COPYING"), "not the GPL"),
+      ],
+      [
+        "ONNX MIT text removed, heading kept",
+        (f) => {
+          const path = join(f.resources, "THIRD-PARTY-NOTICES.txt");
+          writeFileSync(
+            path,
+            readFileSync(path, "utf8").replace(onnxLicense, ""),
+          );
+        },
+      ],
+      [
+        "app license missing from the notices",
+        (f) => {
+          for (const path of [
+            join(f.resources, "THIRD-PARTY-NOTICES.txt"),
+            f.notices,
+          ])
+            writeFileSync(
+              path,
+              readFileSync(path, "utf8").replace(appLicense, ""),
+            );
+        },
+      ],
       [
         "uncovered lib",
         (f) => writeFileSync(join(f.resources, "espeak-ng/libx.dylib"), ""),
@@ -217,6 +264,10 @@ describe("verify-bundle CLI arguments", () => {
       artifacts: ["a.AppImage"],
       sources: "s.tar",
       appimageSources: "x.tar",
+    });
+    expect(parseArgs(["a.deb", "--notices", "n.txt"])).toEqual({
+      artifacts: ["a.deb"],
+      notices: "n.txt",
     });
   });
 

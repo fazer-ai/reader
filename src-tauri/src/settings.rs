@@ -219,6 +219,10 @@ pub struct LlmPreprocessSettings {
     pub system_prompt: Option<String>,
     /// Per-chunk budget; past it the chunk is read from its original text.
     pub timeout_ms: u64,
+    /// Extra request fields as a JSON object (e.g.
+    /// `{"reasoning_effort": "none"}`), empty for none. Cannot set `model`,
+    /// `messages` or `stream`.
+    pub extra_params: String,
 }
 
 impl Default for LlmPreprocessSettings {
@@ -229,6 +233,7 @@ impl Default for LlmPreprocessSettings {
             model: String::new(),
             system_prompt: None,
             timeout_ms: 8000,
+            extra_params: String::new(),
         }
     }
 }
@@ -261,6 +266,10 @@ impl std::fmt::Debug for LlmPreprocessSettings {
                     .map(|p| format!("<{} chars>", p.chars().count())),
             )
             .field("timeout_ms", &self.timeout_ms)
+            .field(
+                "extra_params",
+                &format!("<{} chars>", self.extra_params.chars().count()),
+            )
             .finish()
     }
 }

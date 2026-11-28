@@ -293,6 +293,8 @@
       "defaultPromptFailed": "The default prompt could not be loaded. Leave this empty to keep using it.",
       "timeout": "Timeout (ms)",
       "timeoutHint": "From {{min}} to {{max}}. Past this, the passage is read as it is.",
+      "extraParams": "Extra request fields (JSON)",
+      "extraParamsHint": "Advanced. Optional JSON object added to every request, for options of a specific model, for example {\"reasoning_effort\": \"none\"}.",
       "saved": "Settings saved.",
       "loadFailed": "Could not load the saved settings: {{error}}",
       "saveFailed": "Could not save: {{error}}",
@@ -315,7 +317,9 @@
         "urlCredentials": "The base URL must not contain a user name or password. Put the key in the API key field.",
         "typedKeyOriginChanged": "The key you typed was meant for {{origin}}. Type it again or confirm it for the current server before saving.",
         "typedKeyBeforeUrl": "You typed the key before entering a valid base URL. Confirm the key for the current server before saving.",
-        "unknown": "{{detail}}"
+        "unknown": "{{detail}}",
+        "invalidExtraParams": "Extra request fields must be a valid JSON object.",
+        "reservedExtraParams": "Extra request fields cannot set model, messages or stream."
       }
     },
     "sound": {

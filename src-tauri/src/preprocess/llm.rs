@@ -44,6 +44,10 @@ pub struct LlmPreprocessor {
     model: String,
     api_key: Option<String>,
     system_prompt: String,
+    /// Extra request fields from the settings.
+    extra_params: serde_json::Map<String, serde_json::Value>,
+    /// Origin and model: the key of [`TOKEN_PARAMS`].
+    token_params_key: String,
     /// Deadline shared by the key lookup and the first completion.
     first_call_deadline: std::sync::Mutex<Option<std::time::Instant>>,
 }
@@ -76,7 +80,83 @@ pub fn validate_settings(
             "timeout_ms must be between {MIN_TIMEOUT_MS} and {MAX_TIMEOUT_MS}"
         ));
     }
+    parse_extra_params(&settings.extra_params)?;
     Ok(())
+}
+
+/// Fields the extra parameters cannot replace: they carry the request.
+const RESERVED_PARAMS: [&str; 3] = ["model", "messages", "stream"];
+
+/// `extra_params` as a JSON object, empty when blank. The error does not
+/// echo the text, which may hold a token.
+pub fn parse_extra_params(raw: &str) -> Result<serde_json::Map<String, serde_json::Value>, String> {
+    if raw.trim().is_empty() {
+        return Ok(serde_json::Map::new());
+    }
+    let Ok(serde_json::Value::Object(map)) = serde_json::from_str(raw) else {
+        return Err("extra_params must be a JSON object".into());
+    };
+    if RESERVED_PARAMS.iter().any(|key| map.contains_key(*key)) {
+        return Err("extra_params cannot set model, messages or stream".into());
+    }
+    Ok(map)
+}
+
+/// How a server takes the completion's token budget.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TokenParams {
+    /// `max_tokens` and `temperature: 0` (most OpenAI-compatible servers).
+    Classic,
+    /// `max_completion_tokens` and no temperature (newer OpenAI models,
+    /// which answer 400 to the classic fields).
+    Completion,
+}
+
+/// What each origin and model accepted, for the app's lifetime, so only the
+/// first request to a newer model pays for the retry.
+static TOKEN_PARAMS: std::sync::Mutex<std::collections::BTreeMap<String, TokenParams>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+fn remembered_token_params(key: &str) -> TokenParams {
+    TOKEN_PARAMS
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .get(key)
+        .copied()
+        .unwrap_or(TokenParams::Classic)
+}
+
+fn remember_token_params(key: &str, params: TokenParams) {
+    TOKEN_PARAMS
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .insert(key.to_string(), params);
+}
+
+/// Why one attempt failed.
+enum AttemptError {
+    /// HTTP 400 naming `max_tokens` or `temperature` as unsupported.
+    RefusedTokenParams,
+    Other(String),
+}
+
+/// Upper bound on a 400 body read to find the refused parameter.
+const MAX_ERROR_BYTES: usize = 16 * 1024;
+
+/// Whether a 400 body says `max_tokens` or `temperature` is not supported.
+/// Only the error's `param` and `message` fields are looked at, in memory:
+/// the body is never logged (servers may echo the input text).
+fn refuses_token_params(body: &[u8]) -> bool {
+    let Ok(value) = serde_json::from_slice::<serde_json::Value>(body) else {
+        return false;
+    };
+    let error = &value["error"];
+    let named = |field: &str| {
+        error[field]
+            .as_str()
+            .is_some_and(|text| text.contains("max_tokens") || text.contains("temperature"))
+    };
+    named("param") || named("message")
 }
 
 /// The key stored for `base_url`'s origin. Keys are bound to their origin,
@@ -169,12 +249,16 @@ impl LlmPreprocessor {
             .filter(|p| !p.trim().is_empty())
             .unwrap_or(DEFAULT_SYSTEM_PROMPT)
             .to_string();
+        let extra_params = parse_extra_params(&settings.extra_params)?;
+        let model = settings.model.trim().to_string();
         Ok(Self {
             client,
             endpoint: endpoint_url(&settings.base_url, &["chat", "completions"]),
-            model: settings.model.trim().to_string(),
+            token_params_key: format!("{}\n{model}", url.origin().ascii_serialization()),
+            model,
             api_key,
             system_prompt,
+            extra_params,
             first_call_deadline: std::sync::Mutex::new(None),
         })
     }
@@ -190,17 +274,31 @@ impl LlmPreprocessor {
         self
     }
 
-    fn request_body(&self, text: &str) -> serde_json::Value {
-        serde_json::json!({
+    fn request_body(&self, text: &str, params: TokenParams) -> serde_json::Value {
+        let mut body = serde_json::json!({
             "model": self.model,
             "messages": [
                 {"role": "system", "content": self.system_prompt},
                 {"role": "user", "content": text},
             ],
-            "temperature": 0,
             "stream": false,
-            "max_tokens": max_tokens_for(text),
-        })
+        });
+        let fields = body.as_object_mut().expect("a JSON object");
+        match params {
+            TokenParams::Classic => {
+                fields.insert("temperature".into(), 0.into());
+                fields.insert("max_tokens".into(), max_tokens_for(text).into());
+            }
+            TokenParams::Completion => {
+                fields.insert("max_completion_tokens".into(), max_tokens_for(text).into());
+            }
+        }
+        // The user's extra fields win, except the reserved ones (refused on
+        // save).
+        for (key, value) in &self.extra_params {
+            fields.insert(key.clone(), value.clone());
+        }
+        body
     }
 }
 
@@ -212,11 +310,43 @@ fn max_tokens_for(text: &str) -> usize {
 }
 
 impl LlmPreprocessor {
-    async fn complete(&self, text: &str, timeout: Option<Duration>) -> Result<String, String> {
+    /// One completion. A server that refuses `max_tokens` or `temperature`
+    /// gets the request once more with `max_completion_tokens`, and that
+    /// choice is remembered for its origin and model. `deadline` bounds
+    /// both attempts.
+    async fn complete(
+        &self,
+        text: &str,
+        deadline: Option<std::time::Instant>,
+    ) -> Result<String, String> {
+        let params = remembered_token_params(&self.token_params_key);
+        match self.send(text, params, timeout_until(deadline)?).await {
+            Ok(rewrite) => Ok(rewrite),
+            Err(AttemptError::RefusedTokenParams) if params == TokenParams::Classic => {
+                log::info!(
+                    "Model {} at {} refuses max_tokens or temperature: using max_completion_tokens",
+                    self.model,
+                    crate::settings::redact_url(&self.endpoint)
+                );
+                remember_token_params(&self.token_params_key, TokenParams::Completion);
+                self.send(text, TokenParams::Completion, timeout_until(deadline)?)
+                    .await
+                    .map_err(AttemptError::into_message)
+            }
+            Err(e) => Err(e.into_message()),
+        }
+    }
+
+    async fn send(
+        &self,
+        text: &str,
+        params: TokenParams,
+        timeout: Option<Duration>,
+    ) -> Result<String, AttemptError> {
         let mut request = self
             .client
             .post(&self.endpoint)
-            .json(&self.request_body(text));
+            .json(&self.request_body(text, params));
         if let Some(timeout) = timeout {
             request = request.timeout(timeout);
         }
@@ -228,9 +358,22 @@ impl LlmPreprocessor {
             .await
             .map_err(|e| format!("LLM endpoint unreachable: {}", e.without_url()))?;
         let status = response.status();
+        if status == reqwest::StatusCode::BAD_REQUEST && params == TokenParams::Classic {
+            // Read (bounded) only to find the refused parameter; never logged.
+            let mut body = Vec::new();
+            while let Ok(Some(chunk)) = response.chunk().await {
+                body.extend_from_slice(&chunk);
+                if body.len() > MAX_ERROR_BYTES {
+                    break;
+                }
+            }
+            if refuses_token_params(&body) {
+                return Err(AttemptError::RefusedTokenParams);
+            }
+        }
         if !status.is_success() {
-            // The body is not read: servers may echo the input text or headers.
-            return Err(format!("LLM endpoint returned {}", status));
+            // The body is not logged: servers may echo the input text or headers.
+            return Err(format!("LLM endpoint returned {}", status).into());
         }
         if response
             .content_length()
@@ -249,25 +392,66 @@ impl LlmPreprocessor {
             }
             bytes.extend_from_slice(&chunk);
         }
-        let body: serde_json::Value =
-            serde_json::from_slice(&bytes).map_err(|_| "LLM response is not JSON".to_string())?;
-        let choice = &body["choices"][0];
-        // Only a natural stop is a complete rewrite. "length" was cut off by
-        // the token budget (text would be silently dropped), others
-        // (content_filter, tool_calls) did not produce the rewrite. Servers
-        // that send no finish_reason are accepted.
-        match choice["finish_reason"].as_str() {
-            None | Some("stop") => {}
-            Some("length") => return Err("LLM output truncated".into()),
-            // The value is not logged: a server may echo the text or
-            // credentials in it.
-            Some(_) => return Err("LLM did not finish the rewrite".into()),
-        }
-        choice["message"]["content"]
-            .as_str()
-            .map(str::to_string)
-            .ok_or_else(|| "LLM response has no choices[0].message.content".to_string())
+        Ok(parse_completion(&bytes)?)
     }
+}
+
+impl From<String> for AttemptError {
+    fn from(message: String) -> Self {
+        AttemptError::Other(message)
+    }
+}
+
+impl From<&str> for AttemptError {
+    fn from(message: &str) -> Self {
+        AttemptError::Other(message.to_string())
+    }
+}
+
+impl AttemptError {
+    fn into_message(self) -> String {
+        match self {
+            AttemptError::RefusedTokenParams => "LLM endpoint returned 400 Bad Request".into(),
+            AttemptError::Other(message) => message,
+        }
+    }
+}
+
+/// Time left until `deadline`, `None` without one. Fails once it passed.
+fn timeout_until(deadline: Option<std::time::Instant>) -> Result<Option<Duration>, String> {
+    match deadline {
+        None => Ok(None),
+        Some(deadline) => {
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            if remaining.is_zero() {
+                Err("LLM endpoint timed out".into())
+            } else {
+                Ok(Some(remaining))
+            }
+        }
+    }
+}
+
+/// The rewrite in a completion body.
+fn parse_completion(bytes: &[u8]) -> Result<String, String> {
+    let body: serde_json::Value =
+        serde_json::from_slice(bytes).map_err(|_| "LLM response is not JSON".to_string())?;
+    let choice = &body["choices"][0];
+    // Only a natural stop is a complete rewrite. "length" was cut off by
+    // the token budget (text would be silently dropped), others
+    // (content_filter, tool_calls) did not produce the rewrite. Servers
+    // that send no finish_reason are accepted.
+    match choice["finish_reason"].as_str() {
+        None | Some("stop") => {}
+        Some("length") => return Err("LLM output truncated".into()),
+        // The value is not logged: a server may echo the text or
+        // credentials in it.
+        Some(_) => return Err("LLM did not finish the rewrite".into()),
+    }
+    choice["message"]["content"]
+        .as_str()
+        .map(str::to_string)
+        .ok_or_else(|| "LLM response has no choices[0].message.content".to_string())
 }
 
 impl TextPreprocessor for LlmPreprocessor {
@@ -283,17 +467,10 @@ impl TextPreprocessor for LlmPreprocessor {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .take();
-        let timeout = match deadline {
-            None => None,
-            Some(deadline) => {
-                let remaining = deadline.saturating_duration_since(std::time::Instant::now());
-                if remaining.is_zero() {
-                    return Err("LLM endpoint timed out".into());
-                }
-                Some(remaining)
-            }
-        };
-        tauri::async_runtime::block_on(unless_cancelled(cancel, self.complete(text, timeout)))
+        if deadline.is_some() {
+            timeout_until(deadline)?;
+        }
+        tauri::async_runtime::block_on(unless_cancelled(cancel, self.complete(text, deadline)))
     }
 }
 
@@ -330,37 +507,47 @@ mod tests {
     /// One-shot HTTP server on an ephemeral loopback port. Sends `response`
     /// after `delay`, and the parsed request through the returned channel.
     fn fake_server(response: String, delay: Duration) -> (String, mpsc::Receiver<Captured>) {
+        fake_server_seq(vec![response], delay)
+    }
+
+    /// Like [`fake_server`], answering one request per response, in order.
+    fn fake_server_seq(
+        responses: Vec<String>,
+        delay: Duration,
+    ) -> (String, mpsc::Receiver<Captured>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}/v1", listener.local_addr().unwrap());
         let (tx, rx) = mpsc::channel();
         thread::spawn(move || {
-            let Ok((stream, _)) = listener.accept() else {
-                return;
-            };
-            let mut reader = BufReader::new(stream.try_clone().unwrap());
-            let mut head = String::new();
-            let mut content_length = 0usize;
-            loop {
-                let mut line = String::new();
-                if reader.read_line(&mut line).unwrap_or(0) == 0 {
-                    break;
+            for response in responses {
+                let Ok((stream, _)) = listener.accept() else {
+                    return;
+                };
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut head = String::new();
+                let mut content_length = 0usize;
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                        break;
+                    }
+                    if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        content_length = v.trim().parse().unwrap_or(0);
+                    }
+                    let end = line == "\r\n";
+                    head.push_str(&line);
+                    if end {
+                        break;
+                    }
                 }
-                if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
-                    content_length = v.trim().parse().unwrap_or(0);
-                }
-                let end = line == "\r\n";
-                head.push_str(&line);
-                if end {
-                    break;
-                }
+                let mut body = vec![0u8; content_length];
+                let _ = reader.read_exact(&mut body);
+                let body = serde_json::from_slice(&body).unwrap_or(serde_json::Value::Null);
+                let _ = tx.send(Captured { head, body });
+                thread::sleep(delay);
+                let mut stream = stream;
+                let _ = stream.write_all(response.as_bytes());
             }
-            let mut body = vec![0u8; content_length];
-            let _ = reader.read_exact(&mut body);
-            let body = serde_json::from_slice(&body).unwrap_or(serde_json::Value::Null);
-            let _ = tx.send(Captured { head, body });
-            thread::sleep(delay);
-            let mut stream = stream;
-            let _ = stream.write_all(response.as_bytes());
         });
         (base, rx)
     }
@@ -386,6 +573,120 @@ mod tests {
             model: "qwen3".into(),
             system_prompt: None,
             timeout_ms: 2000,
+            extra_params: String::new(),
+        }
+    }
+
+    fn unsupported(param: &str) -> String {
+        http(
+            "400 Bad Request",
+            "",
+            &serde_json::json!({"error": {
+                "message": format!("Unsupported parameter: '{param}' is not supported with this model."),
+                "type": "invalid_request_error",
+                "param": param,
+                "code": "unsupported_parameter"
+            }})
+            .to_string(),
+        )
+    }
+
+    /// Newer OpenAI models refuse `max_tokens` (and `temperature: 0`): the
+    /// request is sent again once with `max_completion_tokens` and no
+    /// temperature, and that choice is remembered for the origin and model.
+    #[test]
+    fn retries_with_max_completion_tokens_when_max_tokens_is_refused() {
+        let (base, rx) = fake_server_seq(
+            vec![
+                unsupported("max_tokens"),
+                http("200 OK", "", &completion("Custa zero reais.")),
+                http("200 OK", "", &completion("De novo.")),
+            ],
+            Duration::ZERO,
+        );
+        let mut s = settings(&base);
+        s.model = "gpt-6-luna".into();
+        let pre = LlmPreprocessor::from_settings(&s, None).unwrap();
+        assert_eq!(
+            pre.preprocess("Custa R$ 0,00.", &CancelToken::new())
+                .unwrap(),
+            "Custa zero reais."
+        );
+        let first = rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(first.body.get("max_tokens").is_some());
+        let retry = rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(retry.body.get("max_tokens").is_none(), "{}", retry.body);
+        assert!(retry.body.get("temperature").is_none(), "{}", retry.body);
+        assert!(retry.body["max_completion_tokens"].as_u64().unwrap() > 0);
+
+        // Remembered: a new read goes straight to the accepted parameters.
+        let again = LlmPreprocessor::from_settings(&s, None).unwrap();
+        assert_eq!(
+            again.preprocess("De novo.", &CancelToken::new()).unwrap(),
+            "De novo."
+        );
+        let third = rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(third.body.get("max_tokens").is_none());
+        assert!(third.body.get("max_completion_tokens").is_some());
+    }
+
+    #[test]
+    fn only_a_refused_token_parameter_triggers_the_retry() {
+        let body = |param: &str, message: &str| {
+            serde_json::json!({"error": {"param": param, "message": message}}).to_string()
+        };
+        assert!(refuses_token_params(body("max_tokens", "").as_bytes()));
+        assert!(refuses_token_params(
+            body(
+                "temperature",
+                "Unsupported value: 'temperature' does not support 0"
+            )
+            .as_bytes()
+        ));
+        assert!(refuses_token_params(
+            body("", "Use 'max_completion_tokens' instead of 'max_tokens'").as_bytes()
+        ));
+        assert!(!refuses_token_params(body("messages", "bad").as_bytes()));
+        assert!(!refuses_token_params(b"not json, max_tokens"));
+    }
+
+    /// A 400 about anything else is a plain failure, retried never.
+    #[test]
+    fn other_bad_requests_are_not_retried() {
+        let (base, rx) = fake_server_seq(
+            vec![
+                unsupported("messages"),
+                http("200 OK", "", &completion("x")),
+            ],
+            Duration::ZERO,
+        );
+        let pre = LlmPreprocessor::from_settings(&settings(&base), None).unwrap();
+        let err = pre.preprocess("Texto.", &CancelToken::new()).unwrap_err();
+        assert!(err.contains("400"), "{err}");
+        assert!(!err.contains("Unsupported"), "{err}");
+        rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(rx.recv_timeout(Duration::from_millis(200)).is_err());
+    }
+
+    #[test]
+    fn extra_params_are_merged_into_the_request() {
+        let (base, rx) = fake_server(http("200 OK", "", &completion("ok")), Duration::ZERO);
+        let mut s = settings(&base);
+        s.extra_params = r#"{"reasoning_effort": "none", "model": "ignored"}"#.into();
+        assert!(
+            validate_settings(&s, false).is_err(),
+            "model cannot be overridden"
+        );
+        s.extra_params = r#"{"reasoning_effort": "none"}"#.into();
+        validate_settings(&s, false).unwrap();
+        let pre = LlmPreprocessor::from_settings(&s, None).unwrap();
+        pre.preprocess("ok", &CancelToken::new()).unwrap();
+        let req = rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(req.body["reasoning_effort"], "none");
+        assert_eq!(req.body["model"], "qwen3");
+        for bad in ["[1]", "not json", "\"x\""] {
+            s.extra_params = bad.into();
+            assert!(validate_settings(&s, false).is_err(), "{bad}");
         }
     }
 

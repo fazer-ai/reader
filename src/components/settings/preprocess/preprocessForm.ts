@@ -15,6 +15,8 @@ export interface PreprocessFormState {
   /** `null` uses the built-in default prompt. */
   systemPrompt: string | null;
   timeoutMs: string;
+  /** Extra request fields as JSON text, empty for none. */
+  extraParams: string;
 }
 
 /**
@@ -37,6 +39,7 @@ export const formFromSettings = (
   model: settings.model ?? "",
   systemPrompt: settings.system_prompt ?? null,
   timeoutMs: String(settings.timeout_ms ?? DEFAULT_TIMEOUT_MS),
+  extraParams: settings.extra_params ?? "",
 });
 
 /** The URL when it parses as http or https, else `null`. */
@@ -233,6 +236,27 @@ export const validateTimeout = (value: string): Message | null => {
   return null;
 };
 
+/** Fields the extra parameters cannot set (mirrors RESERVED_PARAMS in llm.rs). */
+const RESERVED_PARAMS = ["model", "messages", "stream"];
+
+/** Empty, or a JSON object that does not set the reserved fields. */
+export const validateExtraParams = (value: string): Message | null => {
+  if (value.trim() === "") return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(value);
+  } catch {
+    return { key: `${P}.errors.invalidExtraParams` };
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    return { key: `${P}.errors.invalidExtraParams` };
+  }
+  if (RESERVED_PARAMS.some((field) => field in parsed)) {
+    return { key: `${P}.errors.reservedExtraParams` };
+  }
+  return null;
+};
+
 const isLoopbackHost = (hostname: string): boolean => {
   const host = hostname.replace(/^\[|\]$/g, "").toLowerCase();
   return (
@@ -323,7 +347,9 @@ export const validateForm = (
       return { key: `${P}.errors.insecureKey` };
     }
   }
-  return validateTimeout(form.timeoutMs);
+  return (
+    validateTimeout(form.timeoutMs) ?? validateExtraParams(form.extraParams)
+  );
 };
 
 export const toSettings = (
@@ -338,6 +364,7 @@ export const toSettings = (
       ? null
       : form.systemPrompt,
   timeout_ms: Number(form.timeoutMs.trim()),
+  extra_params: form.extraParams.trim(),
 });
 
 /**
@@ -381,6 +408,12 @@ export const describeBackendError = (error: unknown): Message => {
     raw.startsWith("unsupported base_url scheme")
   ) {
     return { key: `${P}.errors.invalidUrl` };
+  }
+  if (raw === "extra_params must be a JSON object") {
+    return { key: `${P}.errors.invalidExtraParams` };
+  }
+  if (raw === "extra_params cannot set model, messages or stream") {
+    return { key: `${P}.errors.reservedExtraParams` };
   }
   if (raw.startsWith("refusing to send api_key over plain http")) {
     return { key: `${P}.errors.insecureKey` };

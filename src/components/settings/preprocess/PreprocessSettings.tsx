@@ -87,6 +87,7 @@ export const PreprocessSettings: React.FC = () => {
     model: "",
     systemPrompt: null,
     timeoutMs: "",
+    extraParams: "",
   };
   const key = draft?.key ?? { mode: "replace", value: "", origin: null };
   const storedKeyOrigin = draft?.storedKeyOrigin ?? null;
@@ -413,6 +414,21 @@ export const PreprocessSettings: React.FC = () => {
               onChange={(e) => editForm({ timeoutMs: e.target.value })}
               aria-describedby={hintId("timeout")}
               className="w-32"
+              disabled={disabled}
+            />
+          </Field>
+          <Field
+            id={fieldId("extraParams")}
+            label={t(`${P}.extraParams`)}
+            hint={t(`${P}.extraParamsHint`)}
+          >
+            <Textarea
+              id={fieldId("extraParams")}
+              value={form.extraParams}
+              onChange={(e) => editForm({ extraParams: e.target.value })}
+              aria-describedby={hintId("extraParams")}
+              placeholder='{"reasoning_effort": "none"}'
+              className="min-h-[72px] font-mono"
               disabled={disabled}
             />
           </Field>

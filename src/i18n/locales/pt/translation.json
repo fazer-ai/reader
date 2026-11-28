@@ -293,6 +293,8 @@
       "defaultPromptFailed": "Não foi possível carregar o prompt padrão. Deixe o campo vazio para continuar usando o padrão.",
       "timeout": "Tempo limite (ms)",
       "timeoutHint": "De {{min}} a {{max}}. Passado esse tempo, o trecho é lido como está.",
+      "extraParams": "Campos extras da requisição (JSON)",
+      "extraParamsHint": "Avançado. Objeto JSON opcional somado a cada requisição, para opções de um modelo específico, por exemplo {\"reasoning_effort\": \"none\"}.",
       "saved": "Configurações salvas.",
       "loadFailed": "Não foi possível carregar as configurações salvas: {{error}}",
       "saveFailed": "Não foi possível salvar: {{error}}",
@@ -315,7 +317,9 @@
         "urlCredentials": "A URL base não pode ter usuário nem senha. Coloque a chave no campo de chave de API.",
         "typedKeyOriginChanged": "A chave digitada era para {{origin}}. Digite de novo ou confirme o uso com o servidor atual antes de salvar.",
         "typedKeyBeforeUrl": "Você digitou a chave antes de informar uma URL base válida. Confirme o uso da chave com o servidor atual antes de salvar.",
-        "unknown": "{{detail}}"
+        "unknown": "{{detail}}",
+        "invalidExtraParams": "Os campos extras precisam ser um objeto JSON válido.",
+        "reservedExtraParams": "Os campos extras não podem definir model, messages nem stream."
       }
     },
     "sound": {

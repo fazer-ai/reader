@@ -303,6 +303,7 @@ mod tests {
             model: "qwen3".into(),
             system_prompt: None,
             timeout_ms: 8000,
+            extra_params: String::new(),
         }
     }
 

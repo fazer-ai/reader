@@ -701,7 +701,13 @@ system_prompt: string | null;
 /**
  * Per-chunk budget; past it the chunk is read from its original text.
  */
-timeout_ms: number }
+timeout_ms: number; 
+/**
+ * Extra request fields as a JSON object (e.g.
+ * `{"reasoning_effort": "none"}`), empty for none. Cannot set `model`,
+ * `messages` or `stream`.
+ */
+extra_params: string }
 export type LlmPreprocessStatus = { settings: LlmPreprocessSettings; 
 /**
  * Whether an API key is stored in the system keychain for the

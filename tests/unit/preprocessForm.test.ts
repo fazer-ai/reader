@@ -22,6 +22,7 @@ import {
   confirmKeyOrigin,
   removeKey,
   undoRemove,
+  validateExtraParams,
   validateForm,
   validateTimeout,
 } from "../../src/components/settings/preprocess/preprocessForm";
@@ -38,6 +39,7 @@ const form = (
   model: "qwen3:4b",
   systemPrompt: null,
   timeoutMs: "8000",
+  extraParams: "",
   ...overrides,
 });
 
@@ -56,6 +58,7 @@ describe("formFromSettings", () => {
       model: "",
       systemPrompt: null,
       timeoutMs: "8000",
+      extraParams: "",
     });
   });
 
@@ -452,6 +455,7 @@ describe("toSettings", () => {
           model: " qwen3 ",
           systemPrompt: "  keep my spacing  ",
           timeoutMs: " 1500 ",
+          extraParams: ' {"reasoning_effort": "none"} ',
         }),
       ),
     ).toEqual({
@@ -460,7 +464,32 @@ describe("toSettings", () => {
       model: "qwen3",
       system_prompt: "  keep my spacing  ",
       timeout_ms: 1500,
+      extra_params: '{"reasoning_effort": "none"}',
     });
+  });
+});
+
+describe("extra parameters", () => {
+  test("empty or a JSON object without the reserved fields", () => {
+    expect(validateExtraParams("")).toBeNull();
+    expect(validateExtraParams('{"reasoning_effort": "none"}')).toBeNull();
+    for (const bad of ["{", "[1]", "null", '"x"', "3"]) {
+      expect(validateExtraParams(bad)?.key).toBe(
+        "settings.preprocess.errors.invalidExtraParams",
+      );
+    }
+    expect(validateExtraParams('{"model": "x"}')?.key).toBe(
+      "settings.preprocess.errors.reservedExtraParams",
+    );
+  });
+
+  test("the form refuses invalid extra parameters", () => {
+    expect(
+      validateForm(form({ extraParams: "nope" }), null, key("keep"))?.key,
+    ).toBe("settings.preprocess.errors.invalidExtraParams");
+    expect(describeBackendError("extra_params must be a JSON object").key).toBe(
+      "settings.preprocess.errors.invalidExtraParams",
+    );
   });
 });
 

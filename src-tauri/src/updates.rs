@@ -11,6 +11,10 @@
 //! `plugins.updater.pubkey` in `tauri.conf.json` together, and every
 //! installed build keeps trusting only the old key until it updates.
 //!
+//! On Linux only an AppImage installs updates itself. A `.deb` or `.rpm`
+//! installation is told about the update and sent to the release page (see
+//! [`update_install_mode`]).
+//!
 //! [`ENABLED`] is the switch for a build without in-app updates. While off,
 //! the tray has no "check for updates" item and the settings screen hides
 //! the update checker and its toggle. Turning it off for good also means
@@ -21,6 +25,40 @@
 
 /// Whether in-app updates are available in this build.
 pub const ENABLED: bool = true;
+
+/// How this installation takes an update.
+#[derive(serde::Serialize, Debug, Clone, Copy, PartialEq, Eq, specta::Type)]
+#[serde(rename_all = "snake_case")]
+pub enum UpdateInstallMode {
+    /// Download, verify and install from inside the app.
+    InApp,
+    /// Tell the user and open the release page instead.
+    Manual,
+}
+
+/// On Linux only an AppImage installs updates in place. The feed's generic
+/// Linux entry is the AppImage, which a `.deb` installation rejects, and the
+/// updater plugin has no install path for `.rpm`. The AppImage runtime sets
+/// `APPIMAGE` to the path of the running image.
+fn install_mode_for(os: &str, appimage: Option<&std::ffi::OsStr>) -> UpdateInstallMode {
+    let in_appimage = appimage.is_some_and(|path| !path.is_empty());
+    if os == "linux" && !in_appimage {
+        UpdateInstallMode::Manual
+    } else {
+        UpdateInstallMode::InApp
+    }
+}
+
+/// Whether the app may install an update itself or must send the user to
+/// the release page.
+#[tauri::command]
+#[specta::specta]
+pub fn update_install_mode() -> UpdateInstallMode {
+    install_mode_for(
+        std::env::consts::OS,
+        std::env::var_os("APPIMAGE").as_deref(),
+    )
+}
 
 /// Where the app looks for updates.
 #[cfg(test)]
@@ -33,8 +71,9 @@ const PUBKEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEVBQU
 
 #[cfg(test)]
 mod tests {
-    use super::{ENABLED, FEED, PUBKEY};
+    use super::{install_mode_for, UpdateInstallMode, ENABLED, FEED, PUBKEY};
     use base64::Engine;
+    use std::ffi::OsStr;
 
     const CONFIG: &str = include_str!("../tauri.conf.json");
     const CAPABILITIES: [&str; 2] = [
@@ -100,14 +139,72 @@ mod tests {
         assert_eq!(key_id, "EAAD73EC5CF53D66");
     }
 
+    /// Permissions granted to the `main` window on `platform`, from every
+    /// capability that applies to it.
+    fn main_window_permissions(platform: &str) -> Vec<String> {
+        let mut permissions = Vec::new();
+        for capability in CAPABILITIES {
+            let capability: serde_json::Value = serde_json::from_str(capability).unwrap();
+            let windows = capability["windows"].as_array().unwrap();
+            if !windows.iter().any(|w| w == "main" || w == "*") {
+                continue;
+            }
+            if let Some(platforms) = capability["platforms"].as_array() {
+                if !platforms.iter().any(|p| p == platform) {
+                    continue;
+                }
+            }
+            for permission in capability["permissions"].as_array().unwrap() {
+                let id = permission
+                    .as_str()
+                    .or_else(|| permission["identifier"].as_str())
+                    .unwrap();
+                permissions.push(id.to_string());
+            }
+        }
+        permissions
+    }
+
+    /// Whether `permissions` let the webview call `command` of `plugin`,
+    /// directly or through the plugin's default set.
+    fn allows(permissions: &[String], plugin: &str, command: &str, default_has_it: bool) -> bool {
+        permissions.iter().any(|p| {
+            *p == format!("{plugin}:allow-{command}")
+                || (default_has_it && *p == format!("{plugin}:default"))
+        })
+    }
+
+    #[test]
+    fn the_main_window_can_check_download_install_and_relaunch() {
+        if !ENABLED {
+            return;
+        }
+        for platform in ["macOS", "windows", "linux"] {
+            let permissions = main_window_permissions(platform);
+            // updater:default grants check, download, install and
+            // download-and-install; process:default grants restart.
+            for command in ["check", "download", "install", "download-and-install"] {
+                assert!(
+                    allows(&permissions, "updater", command, true),
+                    "main on {platform} cannot call updater {command}: {permissions:?}"
+                );
+            }
+            assert!(
+                allows(&permissions, "process", "restart", true),
+                "main on {platform} cannot relaunch: {permissions:?}"
+            );
+            assert!(
+                allows(&permissions, "opener", "open-url", true),
+                "main on {platform} cannot open the release page: {permissions:?}"
+            );
+        }
+    }
+
     #[test]
     fn the_build_config_matches_the_switch() {
         let config = config();
         if ENABLED {
             assert_eq!(config["bundle"]["createUpdaterArtifacts"], true);
-            for capability in CAPABILITIES {
-                assert!(capability.contains("\"updater:default\""), "{capability}");
-            }
         } else {
             assert!(config["plugins"].get("updater").is_none());
             assert_ne!(config["bundle"]["createUpdaterArtifacts"], true);
@@ -115,6 +212,54 @@ mod tests {
                 assert!(!capability.contains("updater:"), "{capability}");
             }
         }
+    }
+
+    // Signed with a throwaway key made only for these fixtures. Checked with
+    // minisign-verify, the library and the call the updater plugin uses
+    // before it installs anything (`verify_signature` in its updater.rs).
+    const FIXTURE: &[u8] = include_bytes!("../../scripts/release/fixtures/payload.txt");
+    const FIXTURE_SIG: &str = include_str!("../../scripts/release/fixtures/payload.txt.sig");
+    const FIXTURE_KEY: &str = include_str!("../../scripts/release/fixtures/test-key.pub");
+
+    fn plugin_verify(data: &[u8], signature: &str, pubkey: &str) -> bool {
+        let decode = |value: &str| {
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(value.trim())
+                .unwrap();
+            String::from_utf8(bytes).unwrap()
+        };
+        let public_key = minisign_verify::PublicKey::decode(&decode(pubkey)).unwrap();
+        let signature = minisign_verify::Signature::decode(&decode(signature)).unwrap();
+        public_key.verify(data, &signature, true).is_ok()
+    }
+
+    #[test]
+    fn the_updater_accepts_a_signed_fixture_and_rejects_a_tampered_one() {
+        assert!(plugin_verify(FIXTURE, FIXTURE_SIG, FIXTURE_KEY));
+        let mut tampered = FIXTURE.to_vec();
+        tampered[0] ^= 1;
+        assert!(!plugin_verify(&tampered, FIXTURE_SIG, FIXTURE_KEY));
+    }
+
+    #[test]
+    fn the_configured_key_rejects_what_another_key_signed() {
+        assert!(!plugin_verify(FIXTURE, FIXTURE_SIG, PUBKEY));
+    }
+
+    #[test]
+    fn only_an_appimage_installs_updates_in_place_on_linux() {
+        let appimage = Some(OsStr::new("/home/user/fazer.ai-reader.AppImage"));
+        assert_eq!(
+            install_mode_for("linux", appimage),
+            UpdateInstallMode::InApp
+        );
+        assert_eq!(install_mode_for("linux", None), UpdateInstallMode::Manual);
+        assert_eq!(
+            install_mode_for("linux", Some(OsStr::new(""))),
+            UpdateInstallMode::Manual
+        );
+        assert_eq!(install_mode_for("macos", None), UpdateInstallMode::InApp);
+        assert_eq!(install_mode_for("windows", None), UpdateInstallMode::InApp);
     }
 
     #[test]

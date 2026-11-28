@@ -108,6 +108,7 @@ gtk = "0.18"
 [dev-dependencies]
 tempfile = "3"
 base64 = "0.22"
+minisign-verify = "0.2.4"
 
 [profile.release]
 lto = true

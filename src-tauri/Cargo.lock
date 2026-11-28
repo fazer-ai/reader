@@ -3983,6 +3983,7 @@ dependencies = [
  "keyring",
  "libc",
  "log",
+ "minisign-verify",
  "once_cell",
  "pulldown-cmark",
  "reqwest",

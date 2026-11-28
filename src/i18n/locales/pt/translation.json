@@ -489,7 +489,7 @@
       },
       "licenses": {
         "title": "Licenças",
-        "description": "O fazer.ai reader é distribuído sob a licença MIT. Ele inclui o eSpeak NG e o pcaudiolib (GPL-3.0) e baixa o modelo de voz Kokoro (Apache-2.0).",
+        "description": "O fazer.ai reader é distribuído sob a licença MIT. Ele inclui o eSpeak NG e o pcaudiolib (GPL-3.0-or-later) e baixa o modelo de voz Kokoro (Apache-2.0).",
         "button": "Ver licenças"
       },
       "supportDevelopment": {

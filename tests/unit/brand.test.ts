@@ -57,6 +57,22 @@ describe("brand", () => {
     expect(leaks).toEqual([]);
   });
 
+  test("the licenses row is written in each language", () => {
+    const localesDir = join(root, "src/i18n/locales");
+    const read = (locale: string) =>
+      JSON.parse(
+        readFileSync(join(localesDir, locale, "translation.json"), "utf8"),
+      ).settings.about.licenses;
+    const english = read("en");
+    for (const locale of readdirSync(localesDir).filter((l) => l !== "en")) {
+      const row = read(locale);
+      expect(row.description, locale).not.toBe(english.description);
+      expect(row.button, locale).not.toBe(english.button);
+      expect(row.description, locale).toContain("GPL-3.0-or-later");
+      expect(row.description, locale).toContain("fazer.ai reader");
+    }
+  });
+
   test("the brand is written in lowercase in the translations", () => {
     const localesDir = join(root, "src/i18n/locales");
     for (const locale of readdirSync(localesDir)) {

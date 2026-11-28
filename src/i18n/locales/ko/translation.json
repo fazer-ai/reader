@@ -488,9 +488,9 @@
         "button": "GitHub에서 보기"
       },
       "licenses": {
-        "title": "Licenses",
-        "description": "fazer.ai reader is MIT licensed. It bundles eSpeak NG and pcaudiolib (GPL-3.0) and downloads the Kokoro voice model (Apache-2.0).",
-        "button": "View licenses"
+        "title": "라이선스",
+        "description": "fazer.ai reader는 MIT 라이선스로 배포됩니다. eSpeak NG와 pcaudiolib (GPL-3.0-or-later)를 포함하며 Kokoro 음성 모델 (Apache-2.0)을 다운로드합니다.",
+        "button": "라이선스 보기"
       },
       "supportDevelopment": {
         "title": "개발 지원",

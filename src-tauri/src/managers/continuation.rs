@@ -11,11 +11,13 @@
 //! model switch end it like any read. Its preprocessing gets a fresh cancel
 //! token, registered under the request lock (see [`renew_read_token`]).
 
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use log::debug;
+use rodio::Source;
 
 use crate::managers::request_state::RequestState;
 use crate::preprocess::CancelToken;
@@ -37,11 +39,98 @@ pub trait SelectionSource: Send + Sync {
 pub trait PlaybackQueue {
     /// Sources appended and not finished yet, the one playing included.
     fn queued(&self) -> usize;
+    /// Whether the last source appended has started playing: its first
+    /// sample was pulled by the output (not while paused).
+    fn last_started(&self) -> bool;
 }
 
-impl PlaybackQueue for rodio::Player {
+/// Counts the sources appended to a read's player and the newest one that
+/// started playing (see [`PlaybackProgress::mark`]).
+#[derive(Default)]
+pub struct PlaybackProgress {
+    appended: AtomicU64,
+    started: Arc<AtomicU64>,
+}
+
+impl PlaybackProgress {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Wraps the next source to append: its first sample, pulled when it
+    /// actually plays, records that it started.
+    pub fn mark<S: Source>(&self, source: S) -> StartMarker<S> {
+        let seq = self.appended.fetch_add(1, Ordering::SeqCst) + 1;
+        StartMarker {
+            inner: source,
+            seq,
+            started: Arc::clone(&self.started),
+            fired: false,
+        }
+    }
+
+    /// Whether the newest source marked has started playing.
+    pub fn last_started(&self) -> bool {
+        self.started.load(Ordering::SeqCst) >= self.appended.load(Ordering::SeqCst)
+    }
+}
+
+/// A source that records when its first sample is pulled.
+pub struct StartMarker<S> {
+    inner: S,
+    seq: u64,
+    started: Arc<AtomicU64>,
+    fired: bool,
+}
+
+impl<S: Source> Iterator for StartMarker<S> {
+    type Item = rodio::Sample;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let sample = self.inner.next();
+        if !self.fired {
+            self.fired = true;
+            self.started.fetch_max(self.seq, Ordering::SeqCst);
+        }
+        sample
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.inner.size_hint()
+    }
+}
+
+impl<S: Source> Source for StartMarker<S> {
+    fn current_span_len(&self) -> Option<usize> {
+        self.inner.current_span_len()
+    }
+
+    fn channels(&self) -> rodio::ChannelCount {
+        self.inner.channels()
+    }
+
+    fn sample_rate(&self) -> rodio::SampleRate {
+        self.inner.sample_rate()
+    }
+
+    fn total_duration(&self) -> Option<Duration> {
+        self.inner.total_duration()
+    }
+}
+
+/// A read's player with the progress of what was appended to it.
+pub struct ReadOutput<'a> {
+    pub player: &'a rodio::Player,
+    pub progress: &'a PlaybackProgress,
+}
+
+impl PlaybackQueue for ReadOutput<'_> {
     fn queued(&self) -> usize {
-        self.len()
+        self.player.len()
+    }
+
+    fn last_started(&self) -> bool {
+        self.progress.last_started()
     }
 }
 
@@ -59,6 +148,12 @@ pub enum Decision {
     Disabled,
     NoSelection,
     SameText,
+    /// The selection is what was already selected when the segment began
+    /// (on Linux, PRIMARY keeps a text after it is deselected).
+    Unchanged,
+    /// What was selected when the segment began is unknown, so a fresh
+    /// selection cannot be told from a stale one.
+    Unverified,
     TimedOut,
     Cancelled,
 }
@@ -80,14 +175,55 @@ pub struct Lookup<'a> {
     pub source: &'a Arc<dyn SelectionSource>,
     /// The normalized text of the segment being read.
     pub current_normalized: &'a str,
+    /// The normalized clean selection when the segment began, `""` when
+    /// there was none, `None` when unknown (see [`Baseline`]). Only a
+    /// selection that differs from it is new.
+    pub baseline: Option<&'a str>,
     pub normalize: &'a dyn Fn(&str) -> String,
     pub deadline: Duration,
 }
 
+/// The clean selection when a read begins, read off the read's thread.
+#[derive(Clone, Default)]
+pub struct Baseline(Arc<OnceLock<String>>);
+
+impl Baseline {
+    /// Starts reading the selection; [`Baseline::get`] is `None` until done.
+    pub fn capture(source: &Arc<dyn SelectionSource>, normalize: fn(&str) -> String) -> Self {
+        let baseline = Self::default();
+        let cell = Arc::clone(&baseline.0);
+        let source = Arc::clone(source);
+        thread::spawn(move || {
+            let value = source
+                .clean_selection()
+                .map(|text| normalize(&text))
+                .unwrap_or_default();
+            let _ = cell.set(value);
+        });
+        baseline
+    }
+
+    /// An already known baseline (a continuation's own text).
+    pub fn known(normalized: String) -> Self {
+        let cell = OnceLock::new();
+        let _ = cell.set(normalized);
+        Self(Arc::new(cell))
+    }
+
+    /// No baseline: a continuation is never verified.
+    pub fn unknown() -> Self {
+        Self::default()
+    }
+
+    pub fn get(&self) -> Option<&str> {
+        self.0.get().map(String::as_str)
+    }
+}
+
 /// Ends a segment whose chunks were all appended to `queue`: waits for its
 /// last chunk to start playing, then, if `enabled()` (asked only then),
-/// reads the selection once. A different text is returned to continue
-/// with. Otherwise `flush` appends what was held back and the audio drains.
+/// reads the selection once. A text other than the one read and than the
+/// selection when the segment began is returned to continue with. Otherwise `flush` appends what was held back and the audio drains.
 pub fn end_segment(
     queue: &dyn PlaybackQueue,
     enabled: impl FnOnce() -> bool,
@@ -96,8 +232,9 @@ pub fn end_segment(
     is_active: &dyn Fn() -> bool,
     poll: Duration,
 ) -> SegmentEnd {
-    // The last chunk starts playing once at most one source is left.
-    while queue.queued() > 1 {
+    // Started means its first sample was played: a pause before then (or
+    // a queue waiting on synthesis) holds the lookup back.
+    while !queue.last_started() {
         if !is_active() {
             return SegmentEnd::Cancelled;
         }
@@ -145,6 +282,9 @@ pub fn read_next_text(
     is_active: &dyn Fn() -> bool,
     poll: Duration,
 ) -> Decision {
+    let Some(baseline) = lookup.baseline else {
+        return Decision::Unverified;
+    };
     let (tx, rx) = mpsc::channel();
     let source = Arc::clone(lookup.source);
     thread::spawn(move || {
@@ -180,6 +320,9 @@ pub fn read_next_text(
     if normalized == lookup.current_normalized {
         return Decision::SameText;
     }
+    if normalized == baseline {
+        return Decision::Unchanged;
+    }
     Decision::Continue(NextText { text, normalized })
 }
 
@@ -212,26 +355,42 @@ mod tests {
 
     const POLL: Duration = Duration::from_millis(2);
 
-    /// A queue that plays one source per poll.
+    /// A queue that plays one source per poll. While `paused` is set, the
+    /// last source sits in the queue without starting.
     struct FakeQueue {
         queued: AtomicUsize,
+        paused: Arc<AtomicBool>,
     }
 
     impl FakeQueue {
         fn with(n: usize) -> Self {
             Self {
                 queued: AtomicUsize::new(n),
+                paused: Arc::new(AtomicBool::new(false)),
             }
+        }
+
+        fn advance(&self) -> usize {
+            let n = self.queued.load(Ordering::SeqCst);
+            let floor = if self.paused.load(Ordering::SeqCst) {
+                1
+            } else {
+                0
+            };
+            if n > floor {
+                self.queued.store(n - 1, Ordering::SeqCst);
+            }
+            n
         }
     }
 
     impl PlaybackQueue for FakeQueue {
         fn queued(&self) -> usize {
-            let n = self.queued.load(Ordering::SeqCst);
-            if n > 0 {
-                self.queued.store(n - 1, Ordering::SeqCst);
-            }
-            n
+            self.advance()
+        }
+
+        fn last_started(&self) -> bool {
+            self.advance() <= 1 && !self.paused.load(Ordering::SeqCst)
         }
     }
 
@@ -283,6 +442,16 @@ mod tests {
         queued: usize,
         is_active: &dyn Fn() -> bool,
     ) -> (SegmentEnd, bool) {
+        run_with_baseline(fake, enabled, queued, is_active, Some(""))
+    }
+
+    fn run_with_baseline(
+        fake: &Arc<FakeSelection>,
+        enabled: bool,
+        queued: usize,
+        is_active: &dyn Fn() -> bool,
+        baseline: Option<&str>,
+    ) -> (SegmentEnd, bool) {
         let source: Arc<dyn SelectionSource> = fake.clone();
         let current = normalize("First text.");
         let queue = FakeQueue::with(queued);
@@ -293,6 +462,7 @@ mod tests {
             Lookup {
                 source: &source,
                 current_normalized: &current,
+                baseline,
                 normalize: &normalize,
                 deadline: SELECTION_READ_DEADLINE,
             },
@@ -333,6 +503,7 @@ mod tests {
             Lookup {
                 source: &source,
                 current_normalized: "First text.",
+                baseline: Some(""),
                 normalize: &normalize,
                 deadline: SELECTION_READ_DEADLINE,
             },
@@ -388,6 +559,7 @@ mod tests {
             &Lookup {
                 source: &source,
                 current_normalized: "First text.",
+                baseline: Some(""),
                 normalize: &normalize,
                 deadline: Duration::from_millis(30),
             },
@@ -479,6 +651,112 @@ mod tests {
         let selection = crate::actions::selection_for_shortcut(fake.as_ref());
         assert_eq!(selection.as_deref(), Some("copied through the clipboard"));
         assert_eq!(fake.clipboard_calls.load(Ordering::SeqCst), 1);
+    }
+
+    /// Paused with the last chunk queued but not started: the selection is
+    /// looked at only once playback resumes and the chunk really starts.
+    #[test]
+    fn a_paused_last_chunk_delays_the_lookup() {
+        let queue = FakeQueue::with(3);
+        queue.paused.store(true, Ordering::SeqCst);
+        let resumed = Arc::new(AtomicBool::new(false));
+        let resumer = {
+            let paused = Arc::clone(&queue.paused);
+            let resumed = Arc::clone(&resumed);
+            thread::spawn(move || {
+                thread::sleep(Duration::from_millis(40));
+                resumed.store(true, Ordering::SeqCst);
+                paused.store(false, Ordering::SeqCst);
+            })
+        };
+        let fake = FakeSelection::with(Some("Other text."));
+        let source: Arc<dyn SelectionSource> = fake.clone();
+        let asked_after_resume = Mutex::new(None);
+        let end = end_segment(
+            &queue,
+            || {
+                *asked_after_resume.lock().unwrap() = Some(resumed.load(Ordering::SeqCst));
+                true
+            },
+            Lookup {
+                source: &source,
+                current_normalized: "First text.",
+                baseline: Some(""),
+                normalize: &normalize,
+                deadline: SELECTION_READ_DEADLINE,
+            },
+            || {},
+            &|| true,
+            POLL,
+        );
+        resumer.join().unwrap();
+        assert!(matches!(end, SegmentEnd::Continue(_)));
+        assert_eq!(*asked_after_resume.lock().unwrap(), Some(true));
+    }
+
+    /// What was already selected when the read began (a stale PRIMARY on
+    /// Linux) is not a new selection, even if it differs from the text.
+    #[test]
+    fn a_selection_unchanged_since_the_read_began_does_not_continue() {
+        let fake = FakeSelection::with(Some("Old  highlighted text."));
+        let old = normalize("Old highlighted text.");
+        let (end, flushed) = run_with_baseline(&fake, true, 3, &|| true, Some(&old));
+        assert_eq!(end, SegmentEnd::Finished);
+        assert!(flushed);
+    }
+
+    /// Without the selection at the start, freshness cannot be told: no
+    /// continuation, and the selection is not even read.
+    #[test]
+    fn an_unknown_baseline_does_not_continue() {
+        let fake = FakeSelection::with(Some("Second text."));
+        let (end, flushed) = run_with_baseline(&fake, true, 3, &|| true, None);
+        assert_eq!(end, SegmentEnd::Finished);
+        assert!(flushed);
+        assert_eq!(fake.clean_calls.load(Ordering::SeqCst), 0);
+    }
+
+    /// The marker records a start only when a sample is pulled, and only
+    /// the newest source counts as the last one.
+    #[test]
+    fn playback_progress_tracks_the_last_source_start() {
+        use rodio::buffer::SamplesBuffer;
+        use std::num::NonZero;
+        let progress = PlaybackProgress::new();
+        let buffer = || {
+            SamplesBuffer::new(
+                NonZero::new(1u16).unwrap(),
+                NonZero::new(24_000).unwrap(),
+                vec![0.1_f32; 8],
+            )
+        };
+        let mut first = progress.mark(buffer());
+        let mut second = progress.mark(buffer());
+        assert!(!progress.last_started());
+        first.next();
+        assert!(!progress.last_started(), "only the first one plays");
+        second.next();
+        assert!(progress.last_started());
+        let _third = progress.mark(buffer());
+        assert!(!progress.last_started(), "a newer source was queued");
+    }
+
+    #[test]
+    fn baseline_capture_reads_the_clean_selection_off_thread() {
+        let fake = FakeSelection::with(Some("  Already   selected. "));
+        let source: Arc<dyn SelectionSource> = fake.clone();
+        let baseline = Baseline::capture(&source, normalize);
+        let started = Instant::now();
+        while baseline.get().is_none() && started.elapsed() < Duration::from_secs(2) {
+            thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(
+            baseline.get(),
+            Some(normalize("Already selected.").as_str())
+        );
+        assert_eq!(fake.clipboard_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(Baseline::unknown().get(), None);
+        assert_eq!(Baseline::known("x".into()).get(), Some("x"));
     }
 
     #[test]

@@ -834,6 +834,16 @@ impl TTSManager {
             );
             let selection_source: Arc<dyn SelectionSource> =
                 Arc::new(crate::actions::PlatformSelection::new(&app_handle));
+            // What is selected as the read begins: only a selection made
+            // since then is continued with.
+            let mut baseline = if !is_preview
+                && crate::actions::clean_selection_supported()
+                && tts_settings.tts_continue_with_selection
+            {
+                continuation::Baseline::capture(&selection_source, normalize_text_for_tts)
+            } else {
+                continuation::Baseline::unknown()
+            };
 
             let _stream = match open_output_stream(&app_handle) {
                 Ok(s) => s,
@@ -853,6 +863,8 @@ impl TTSManager {
             };
 
             let player = Player::connect_new(_stream.mixer());
+            // Tells when the last chunk queued really starts playing.
+            let progress = continuation::PlaybackProgress::new();
             player.pause();
             let shared_sink = Arc::new(player);
 
@@ -927,7 +939,10 @@ impl TTSManager {
                     // read may go on with the text selected meanwhile.
                     let is_active = || request_is_active(&generation, &active_request, request_id);
                     let end = continuation::end_segment(
-                        shared_sink.as_ref(),
+                        &continuation::ReadOutput {
+                            player: shared_sink.as_ref(),
+                            progress: &progress,
+                        },
                         || {
                             !is_preview
                                 && crate::actions::clean_selection_supported()
@@ -940,16 +955,17 @@ impl TTSManager {
                         continuation::Lookup {
                             source: &selection_source,
                             current_normalized: &normalized_text,
+                            baseline: baseline.get(),
                             normalize: &normalize_text_for_tts,
                             deadline: continuation::SELECTION_READ_DEADLINE,
                         },
                         || {
                             if let Some(tail) = crossfade_tail.take() {
-                                shared_sink.append(SamplesBuffer::new(
+                                shared_sink.append(progress.mark(SamplesBuffer::new(
                                     NonZero::new(1u16).unwrap(),
                                     NonZero::new(collected_sample_rate).unwrap(),
                                     tail,
-                                ));
+                                )));
                             }
                         },
                         &is_active,
@@ -994,6 +1010,7 @@ impl TTSManager {
                             )
                         });
                     }
+                    baseline = continuation::Baseline::known(next.normalized.clone());
                     normalized_text = next.normalized;
                     let (next_chunks, next_source) = prepare_continuation(
                         &app_handle,
@@ -1006,11 +1023,11 @@ impl TTSManager {
                         // Not expected: the text was checked non-empty.
                         let _ = app_handle.emit("tts-continuation", false);
                         if let Some(tail) = crossfade_tail.take() {
-                            shared_sink.append(SamplesBuffer::new(
+                            shared_sink.append(progress.mark(SamplesBuffer::new(
                                 NonZero::new(1u16).unwrap(),
                                 NonZero::new(collected_sample_rate).unwrap(),
                                 tail,
-                            ));
+                            )));
                         }
                         break;
                     }
@@ -1230,11 +1247,11 @@ impl TTSManager {
                 // the overlay text updater's sleep timing doesn't drift ahead
                 // of real playback by CROSSFADE_SAMPLES on every chunk.
                 let appended_audio_seconds = samples.len() as f32 / synthesis.sample_rate as f32;
-                shared_sink.append(SamplesBuffer::new(
+                shared_sink.append(progress.mark(SamplesBuffer::new(
                     NonZero::new(1u16).unwrap(),
                     NonZero::new(synthesis.sample_rate).unwrap(),
                     samples,
-                ));
+                )));
                 // Feed the overlay text updater thread so it can schedule
                 // when to show each chunk's text during playback.
                 let _ = chunk_dur_tx.send((chunk_index, appended_audio_seconds));
@@ -1337,11 +1354,11 @@ impl TTSManager {
 
             // Flush any held-back crossfade tail from the final chunk
             if let Some(tail) = crossfade_tail.take() {
-                shared_sink.append(SamplesBuffer::new(
+                shared_sink.append(progress.mark(SamplesBuffer::new(
                     NonZero::new(1u16).unwrap(),
                     NonZero::new(collected_sample_rate).unwrap(),
                     tail,
-                ));
+                )));
             }
 
             if !started_playback {

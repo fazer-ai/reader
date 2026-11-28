@@ -47,6 +47,31 @@ fn default_enabled() -> bool {
 /// - Every rule matches against the original text only, so a replacement is
 ///   never rewritten again by another rule (or by itself).
 pub fn apply(text: &str, rules: &[PronunciationRule]) -> String {
+    let matches = find_matches(text, rules);
+    if matches.is_empty() {
+        return text.to_string();
+    }
+    let mut output = String::with_capacity(text.len());
+    let mut cursor = 0;
+    for (start, end, replacement) in matches {
+        output.push_str(&text[cursor..start]);
+        output.push_str(replacement);
+        cursor = end;
+    }
+    output.push_str(&text[cursor..]);
+    output
+}
+
+/// Byte spans of `text` that [`apply`] would replace, in order.
+pub fn match_spans(text: &str, rules: &[PronunciationRule]) -> Vec<(usize, usize)> {
+    find_matches(text, rules)
+        .into_iter()
+        .map(|(start, end, _)| (start, end))
+        .collect()
+}
+
+/// (start byte, end byte, replacement) of every match in `text`, in order.
+fn find_matches<'r>(text: &str, rules: &'r [PronunciationRule]) -> Vec<(usize, usize, &'r str)> {
     let mut prepared: Vec<(TermKey, &PronunciationRule)> = rules
         .iter()
         .filter(|rule| rule.enabled)
@@ -54,7 +79,7 @@ pub fn apply(text: &str, rules: &[PronunciationRule]) -> String {
         .filter(|(key, _)| !key.units.is_empty())
         .collect();
     if prepared.is_empty() || text.is_empty() {
-        return text.to_string();
+        return Vec::new();
     }
     // Stable sort: equal lengths keep the user's order.
     prepared.sort_by_key(|(key, _)| std::cmp::Reverse(key.units.len()));
@@ -91,20 +116,8 @@ pub fn apply(text: &str, rules: &[PronunciationRule]) -> String {
         }
     }
 
-    if matches.is_empty() {
-        return text.to_string();
-    }
     matches.sort_by_key(|(start, _, _)| *start);
-
-    let mut output = String::with_capacity(text.len());
-    let mut cursor = 0;
-    for (start, end, replacement) in matches {
-        output.push_str(&text[cursor..start]);
-        output.push_str(replacement);
-        cursor = end;
-    }
-    output.push_str(&text[cursor..]);
-    output
+    matches
 }
 
 /// Fields the user edits. The id is assigned by the backend.

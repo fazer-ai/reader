@@ -24,6 +24,11 @@ impl TextRules {
         }
     }
 
+    /// The dictionary rules of the read (the chunker keeps their terms whole).
+    pub fn dictionary(&self) -> &[PronunciationRule] {
+        &self.dictionary
+    }
+
     /// No rules: the text is spoken as it is.
     #[cfg(test)]
     pub fn none() -> Self {

@@ -789,7 +789,11 @@ impl TTSManager {
                 normalized_text.len()
             );
 
-            let chunks = split_text_for_playback(&normalized_text, shorten_first_chunk);
+            let chunks = split_text_for_playback_protecting(
+                &normalized_text,
+                shorten_first_chunk,
+                text_rules.dictionary(),
+            );
             if chunks.is_empty() {
                 let message = "No readable text found for TTS.";
                 error!("{}", message);
@@ -1878,12 +1882,95 @@ fn push_ramped_chunk(chunks: &mut Vec<String>, text: &str, shorten_first_chunk: 
     }
 }
 
+#[cfg(test)]
 fn split_text_for_playback(text: &str, shorten_first_chunk: bool) -> Vec<String> {
+    split_text_for_playback_protecting(text, shorten_first_chunk, &[])
+}
+
+/// Splits `text` into the chunks of a read, never inside a term of the
+/// pronunciation dictionary (`protected`) or a dotted token.
+fn split_text_for_playback_protecting(
+    text: &str,
+    shorten_first_chunk: bool,
+    protected: &[crate::pronunciation::PronunciationRule],
+) -> Vec<String> {
     let normalized = normalize_text_whitespace(text);
     if normalized.is_empty() {
         return vec![];
     }
+    // The splitters only cut at punctuation and spaces, so those characters
+    // are masked inside protected spans and restored in each chunk.
+    let Some(masked) = mask_protected_spans(&normalized, protected) else {
+        return split_normalized(normalized, shorten_first_chunk);
+    };
+    split_normalized(masked, shorten_first_chunk)
+        .into_iter()
+        .map(|chunk| unmask(&chunk))
+        .collect()
+}
 
+/// Stand-ins for the characters a splitter may cut at, from the Unicode
+/// private use area. Same order as [`MASK_TARGETS`].
+const MASK_BASE: u32 = 0xE000;
+const MASK_TARGETS: [char; 11] = ['.', ',', ';', ':', '!', '?', '…', ')', ']', ' ', '-'];
+
+/// `text` with the cut points inside protected spans replaced by stand-ins:
+/// the terms of the dictionary rules, and the inner dots of dotted tokens
+/// (`fazer.ai`, `U.S.A.`, `3.5`, `e.g.`). `None` when there is nothing to
+/// protect, or when the text already holds a stand-in character.
+fn mask_protected_spans(
+    text: &str,
+    rules: &[crate::pronunciation::PronunciationRule],
+) -> Option<String> {
+    if text.chars().any(|c| unmask_char(c) != c) {
+        return None;
+    }
+    let mut protect = vec![false; text.len()];
+    for (start, end) in crate::pronunciation::match_spans(text, rules) {
+        protect[start..end].iter_mut().for_each(|p| *p = true);
+    }
+    // A dot between two letters or digits is part of a token, never the
+    // end of a sentence.
+    let chars: Vec<(usize, char)> = text.char_indices().collect();
+    for window in chars.windows(3) {
+        let [(_, before), (idx, '.'), (_, after)] = window else {
+            continue;
+        };
+        if before.is_alphanumeric() && after.is_alphanumeric() {
+            protect[*idx] = true;
+        }
+    }
+    if !protect.iter().any(|p| *p) {
+        return None;
+    }
+    Some(
+        text.char_indices()
+            .map(
+                |(idx, ch)| match MASK_TARGETS.iter().position(|t| *t == ch) {
+                    Some(slot) if protect[idx] => {
+                        char::from_u32(MASK_BASE + slot as u32).unwrap_or(ch)
+                    }
+                    _ => ch,
+                },
+            )
+            .collect(),
+    )
+}
+
+fn unmask_char(ch: char) -> char {
+    let code = ch as u32;
+    if (MASK_BASE..MASK_BASE + MASK_TARGETS.len() as u32).contains(&code) {
+        MASK_TARGETS[(code - MASK_BASE) as usize]
+    } else {
+        ch
+    }
+}
+
+fn unmask(text: &str) -> String {
+    text.chars().map(unmask_char).collect()
+}
+
+fn split_normalized(normalized: String, shorten_first_chunk: bool) -> Vec<String> {
     let sentences = split_into_sentences(&normalized);
     let mut chunks: Vec<String> = Vec::new();
     let mut current_chunk = String::new();
@@ -2211,14 +2298,51 @@ mod tests {
         chunk_target_chars, estimate_kokoro_style_index, find_split_index,
         infer_kokoro_thread_count_for_cpu_count, normalize_kokoro_language_code, request_is_active,
         select_kokoro_voice_for_text, select_voice_for_language, split_into_sentences,
-        split_text_for_playback, take_engine_for_active_request, EngineTake, CHUNK_TARGET_CHARS,
-        FIRST_CHUNK_TARGET_CHARS, SENTENCE_JOIN_SOFT_LIMIT_CHARS,
+        split_text_for_playback, split_text_for_playback_protecting,
+        take_engine_for_active_request, EngineTake, CHUNK_TARGET_CHARS, FIRST_CHUNK_TARGET_CHARS,
+        SENTENCE_JOIN_SOFT_LIMIT_CHARS,
     };
     use crate::managers::engine_slot::{Checkout, EngineSlot};
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::Arc;
     use std::thread;
     use std::time::Duration;
+
+    fn dictionary_rule(term: &str) -> crate::pronunciation::PronunciationRule {
+        crate::pronunciation::PronunciationRule {
+            id: term.into(),
+            term: term.into(),
+            replacement: "x".into(),
+            case_sensitive: false,
+            enabled: true,
+        }
+    }
+
+    /// The chunker must not cut inside a dictionary term or a dotted token
+    /// (domain, acronym, decimal), or the dictionary never sees the term
+    /// whole. Each token is tried at every offset around the first chunk's
+    /// target, where the clause splitter looks for a boundary.
+    #[test]
+    fn chunks_keep_dictionary_terms_and_dotted_tokens_whole() {
+        let rules = [dictionary_rule("Dr. Silva"), dictionary_rule("fazer.ai")];
+        for token in ["fazer.ai", "U.S.A", "3.5", "e.g", "Dr. Silva"] {
+            for pad in 20..110 {
+                let text = format!(
+                    "{} {token} {}",
+                    "palavra ".repeat(pad / 8) + &"a".repeat(pad % 8),
+                    "e depois mais texto para ler em voz alta, com calma. ".repeat(6)
+                );
+                for shorten in [true, false] {
+                    let chunks = split_text_for_playback_protecting(&text, shorten, &rules);
+                    assert!(
+                        chunks.iter().any(|c| c.contains(token)),
+                        "{token:?} split at pad {pad}: {chunks:?}"
+                    );
+                    assert_eq!(words(&chunks.join(" ")), words(&text));
+                }
+            }
+        }
+    }
 
     #[test]
     fn keeps_sentence_boundaries_for_short_text() {

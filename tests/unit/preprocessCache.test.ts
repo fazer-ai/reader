@@ -28,7 +28,11 @@ const status = (enabled: boolean, size_bytes: number) => ({
 });
 
 beforeEach(() => {
-  usePreprocessCacheStore.setState({ cache: null, message: { kind: "idle" } });
+  usePreprocessCacheStore.setState({
+    cache: null,
+    message: { kind: "idle" },
+    pending: 0,
+  });
   for (const k of Object.keys(handlers)) delete handlers[k];
 });
 
@@ -102,5 +106,48 @@ describe("preprocess cache store", () => {
       params: { count: "2" },
     });
     expect(state.cache?.size_bytes).toBe(4096);
+  });
+
+  test("a status read asked during a clear waits for it and keeps its result", async () => {
+    usePreprocessCacheStore.setState({ cache: status(true, 8192) });
+    let finishClear!: () => void;
+    const order: string[] = [];
+    handlers.clear_preprocess_cache = () =>
+      new Promise((resolve) => {
+        order.push("clear");
+        finishClear = () => resolve(status(true, 0));
+      });
+    handlers.get_preprocess_cache_status = () => {
+      order.push("status");
+      return status(true, 0);
+    };
+    const clearing = clearPreprocessCache();
+    // The screen is left and opened again while the clear runs.
+    const loading = loadPreprocessCache();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(order).toEqual(["clear"]);
+    expect(usePreprocessCacheStore.getState().pending).toBe(2);
+    finishClear();
+    await Promise.all([clearing, loading]);
+    expect(order).toEqual(["clear", "status"]);
+    const state = usePreprocessCacheStore.getState();
+    expect(state.pending).toBe(0);
+    expect(state.cache?.size_bytes).toBe(0);
+    expect(state.message).toEqual({
+      kind: "success",
+      key: "settings.preprocess.cache.cleared",
+    });
+  });
+
+  test("a failed command still lets the next one run", async () => {
+    handlers.set_preprocess_cache_enabled = () => {
+      throw "store locked";
+    };
+    handlers.get_preprocess_cache_status = () => status(false, 10);
+    await setPreprocessCacheEnabled(false);
+    await loadPreprocessCache();
+    const state = usePreprocessCacheStore.getState();
+    expect(state.cache).toEqual(status(false, 10));
+    expect(state.pending).toBe(0);
   });
 });

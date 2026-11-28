@@ -23,7 +23,6 @@ export const formatCacheSize = (bytes: number, locale?: string): string => {
 
 type CacheMessage =
   | { kind: "idle" }
-  | { kind: "busy" }
   | ({ kind: "success" } & Message)
   | ({ kind: "error"; detail?: Message } & Message);
 
@@ -31,54 +30,79 @@ interface PreprocessCacheStore {
   /** `null` until read. */
   cache: PreprocessCacheStatus | null;
   message: CacheMessage;
+  /** Cache commands running or waiting their turn: the controls wait too. */
+  pending: number;
 }
 
 export const usePreprocessCacheStore = create<PreprocessCacheStore>(() => ({
   cache: null,
   message: { kind: "idle" },
+  pending: 0,
 }));
+
+const set = usePreprocessCacheStore.setState;
+
+/**
+ * Cache commands run one at a time, in the order they were asked for: a
+ * status read asked during a clear (the screen left and opened again)
+ * waits for it, so its answer is never older than the clear's, and the
+ * controls stay disabled until both are done.
+ */
+let queue: Promise<void> = Promise.resolve();
+
+const serialized = (op: () => Promise<void>): Promise<void> => {
+  set((s) => ({ pending: s.pending + 1 }));
+  const done = queue.then(op).finally(() => {
+    set((s) => ({ pending: s.pending - 1 }));
+  });
+  queue = done.catch(() => {});
+  return done;
+};
 
 type CacheResult =
   | { status: "ok"; data: PreprocessCacheStatus }
   | { status: "error"; error: string };
 
-/** Runs one cache command, keeping the screen's state in step. */
-const run = async (
-  call: () => Promise<CacheResult>,
-  failedKey: string,
-  success?: Message,
-): Promise<void> => {
-  usePreprocessCacheStore.setState({ message: { kind: "busy" } });
-  const failed = (error: unknown) =>
-    usePreprocessCacheStore.setState({
-      message: {
-        kind: "error",
-        key: failedKey,
-        detail: describeBackendError(error),
-      },
-    });
-  try {
-    const result = await call();
-    if (result.status !== "ok") {
-      failed(result.error);
-      return;
-    }
-    usePreprocessCacheStore.setState({
-      cache: result.data,
-      message: success ? { kind: "success", ...success } : { kind: "idle" },
-    });
-  } catch (error) {
-    failed(error);
-  }
-};
+const failed = (failedKey: string, error: unknown) =>
+  set({
+    message: {
+      kind: "error",
+      key: failedKey,
+      detail: describeBackendError(error),
+    },
+  });
 
-/** Reads whether the cache is on and its current size. */
+/** Reads whether the cache is on and its current size. Leaves the last
+ * action's message in place. */
 export const loadPreprocessCache = (): Promise<void> =>
-  run(() => commands.getPreprocessCacheStatus(), `${C}.loadFailed`);
+  serialized(async () => {
+    try {
+      const result = await commands.getPreprocessCacheStatus();
+      if (result.status === "ok") {
+        set({ cache: result.data });
+      } else {
+        failed(`${C}.loadFailed`, result.error);
+      }
+    } catch (error) {
+      failed(`${C}.loadFailed`, error);
+    }
+  });
 
 /** Applies right away, for the next reads. */
 export const setPreprocessCacheEnabled = (enabled: boolean): Promise<void> =>
-  run(() => commands.setPreprocessCacheEnabled(enabled), `${C}.actionFailed`);
+  serialized(async () => {
+    try {
+      const result: CacheResult =
+        await commands.setPreprocessCacheEnabled(enabled);
+      if (result.status === "ok") {
+        set({ cache: result.data, message: { kind: "idle" } });
+      } else {
+        failed(`${C}.actionFailed`, result.error);
+      }
+    } catch (error) {
+      failed(`${C}.actionFailed`, error);
+    }
+  });
 
 /** Matches the backend's error for a clear that left entries behind. */
 const CLEAR_INCOMPLETE =
@@ -88,45 +112,39 @@ const CLEAR_INCOMPLETE =
  * Deletes every stored rewrite. When some entries could not be deleted,
  * says so (with how many are left) and shows the size that remains.
  */
-export const clearPreprocessCache = async (): Promise<void> => {
-  usePreprocessCacheStore.setState({ message: { kind: "busy" } });
-  let error: unknown;
-  try {
-    const result = await commands.clearPreprocessCache();
-    if (result.status === "ok") {
-      usePreprocessCacheStore.setState({
-        cache: result.data,
-        message: { kind: "success", key: `${C}.cleared` },
-      });
+export const clearPreprocessCache = (): Promise<void> =>
+  serialized(async () => {
+    let error: unknown;
+    try {
+      const result = await commands.clearPreprocessCache();
+      if (result.status === "ok") {
+        set({
+          cache: result.data,
+          message: { kind: "success", key: `${C}.cleared` },
+        });
+        return;
+      }
+      error = result.error;
+    } catch (e) {
+      error = e;
+    }
+    const incomplete = CLEAR_INCOMPLETE.exec(String(error));
+    if (!incomplete) {
+      failed(`${C}.actionFailed`, error);
       return;
     }
-    error = result.error;
-  } catch (e) {
-    error = e;
-  }
-  const incomplete = CLEAR_INCOMPLETE.exec(String(error));
-  if (!incomplete) {
-    usePreprocessCacheStore.setState({
-      message: {
-        kind: "error",
-        key: `${C}.actionFailed`,
-        detail: describeBackendError(error),
-      },
-    });
-    return;
-  }
-  const message: CacheMessage = {
-    kind: "error",
-    key: `${C}.clearIncomplete`,
-    params: { count: incomplete[1] },
-  };
-  try {
-    const status = await commands.getPreprocessCacheStatus();
-    usePreprocessCacheStore.setState({
-      ...(status.status === "ok" ? { cache: status.data } : {}),
-      message,
-    });
-  } catch {
-    usePreprocessCacheStore.setState({ message });
-  }
-};
+    const message: CacheMessage = {
+      kind: "error",
+      key: `${C}.clearIncomplete`,
+      params: { count: incomplete[1] },
+    };
+    try {
+      const status = await commands.getPreprocessCacheStatus();
+      set({
+        ...(status.status === "ok" ? { cache: status.data } : {}),
+        message,
+      });
+    } catch {
+      set({ message });
+    }
+  });

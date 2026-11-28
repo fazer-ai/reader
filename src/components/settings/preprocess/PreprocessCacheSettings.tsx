@@ -19,13 +19,14 @@ export const PreprocessCacheSettings: React.FC = () => {
   const { t, i18n } = useTranslation();
   const cache = usePreprocessCacheStore((s) => s.cache);
   const message = usePreprocessCacheStore((s) => s.message);
+  const pending = usePreprocessCacheStore((s) => s.pending);
 
   // Read on every visit: reads in the meantime change the size.
   useEffect(() => {
     void loadPreprocessCache();
   }, []);
 
-  const busy = message.kind === "busy";
+  const busy = pending > 0;
   const disabled = !cache || busy;
 
   return (

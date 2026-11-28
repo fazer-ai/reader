@@ -45,8 +45,6 @@ pub struct LlmPreprocessor {
     model: String,
     api_key: Option<String>,
     system_prompt: String,
-    /// `scheme://host:port` of the endpoint, part of the cache key.
-    origin: String,
     /// Deadline shared by the key lookup and the first completion.
     first_call_deadline: std::sync::Mutex<Option<std::time::Instant>>,
     cache: Option<Arc<PreprocessCache>>,
@@ -179,7 +177,6 @@ impl LlmPreprocessor {
             model: settings.model.trim().to_string(),
             api_key,
             system_prompt,
-            origin: crate::model_families::remote_config::origin_of(&url),
             first_call_deadline: std::sync::Mutex::new(None),
             cache: None,
         })
@@ -198,7 +195,8 @@ impl LlmPreprocessor {
             &KeyParts {
                 system_prompt: &self.system_prompt,
                 model: &self.model,
-                origin: &self.origin,
+                endpoint: &self.endpoint,
+                credential: self.api_key.as_deref(),
             },
         )
     }
@@ -515,6 +513,43 @@ mod tests {
                 prepare(&pre, text).outcome,
                 PreprocessOutcome::FellBack(_)
             ));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn deployments_and_keys_on_one_origin_do_not_share_entries() {
+        use crate::preprocess::pipeline::PreprocessOutcome;
+        let dir = cache_dir("tenants");
+        let cache = Arc::new(PreprocessCache::new(dir.clone()));
+        let text = "Custa R$ 10,00 hoje.";
+        let (base, rx) = fake_server(
+            http("200 OK", "", &completion("Custa dez reais hoje.")),
+            Duration::ZERO,
+        );
+        let origin = base.trim_end_matches("/v1").to_string();
+        let tenant_a = settings(&format!("{origin}/tenant-a/v1"));
+        let pre = LlmPreprocessor::from_settings(&tenant_a, Some("sk-a".into()))
+            .unwrap()
+            .with_cache(Arc::clone(&cache));
+        assert_eq!(prepare(&pre, text).outcome, PreprocessOutcome::Rewritten);
+        rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(prepare(&pre, text).outcome, PreprocessOutcome::Cached);
+        // Same origin, another deployment, query or key: a miss (the
+        // server is gone, so the original text is read).
+        for (url, key) in [
+            (format!("{origin}/tenant-b/v1"), Some("sk-a")),
+            (format!("{origin}/tenant-a/v1?tenant=b"), Some("sk-a")),
+            (format!("{origin}/tenant-a/v1"), Some("sk-b")),
+            (format!("{origin}/tenant-a/v1"), None),
+        ] {
+            let pre = LlmPreprocessor::from_settings(&settings(&url), key.map(String::from))
+                .unwrap()
+                .with_cache(Arc::clone(&cache));
+            assert!(
+                matches!(prepare(&pre, text).outcome, PreprocessOutcome::FellBack(_)),
+                "{url} {key:?}"
+            );
         }
         let _ = std::fs::remove_dir_all(&dir);
     }

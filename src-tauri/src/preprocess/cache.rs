@@ -4,8 +4,9 @@
 //! Lives in the app data directory, under [`CACHE_DIR_NAME`], outside the
 //! only path the webview may read (`$APPDATA/audio/**`). One file per entry,
 //! named by its key: the SHA-256 of the normalized chunk text, the hash of
-//! the effective system prompt, the model, the endpoint's origin and
-//! [`FORMAT_VERSION`]. A change to any of them is a miss.
+//! the effective system prompt, the model, the full completion URL (path
+//! and query included, since they can select a deployment), the hash of the
+//! API key in use and [`FORMAT_VERSION`]. A change to any of them is a miss.
 //!
 //! Only output that passed validation is stored, never a rejected output or
 //! a fallback. Entries expire after [`DEFAULT_MAX_AGE`]; past
@@ -46,8 +47,11 @@ pub struct KeyParts<'a> {
     /// The system prompt actually sent (the default one when not edited).
     pub system_prompt: &'a str,
     pub model: &'a str,
-    /// `scheme://host:port` of the endpoint.
-    pub origin: &'a str,
+    /// The completion URL actually requested.
+    pub endpoint: &'a str,
+    /// The API key sent, if any: a key can select the tenant. Only its
+    /// hash goes into the key.
+    pub credential: Option<&'a str>,
 }
 
 /// Whitespace-normalized text, so spacing differences still hit.
@@ -72,7 +76,11 @@ pub fn cache_key(text: &str, parts: &KeyParts) -> String {
     field(normalize(text).as_bytes());
     field(&prompt_hash);
     field(parts.model.trim().as_bytes());
-    field(parts.origin.as_bytes());
+    field(parts.endpoint.as_bytes());
+    match parts.credential.filter(|c| !c.is_empty()) {
+        Some(credential) => field(&Sha256::digest(credential.as_bytes())),
+        None => field(b""),
+    }
     hex(&hasher.finalize())
 }
 
@@ -355,15 +363,16 @@ mod tests {
         dir
     }
 
-    fn parts<'a>(prompt: &'a str, model: &'a str, origin: &'a str) -> KeyParts<'a> {
+    fn parts<'a>(prompt: &'a str, model: &'a str, endpoint: &'a str) -> KeyParts<'a> {
         KeyParts {
             system_prompt: prompt,
             model,
-            origin,
+            endpoint,
+            credential: None,
         }
     }
 
-    const ORIGIN: &str = "http://127.0.0.1:11434";
+    const ORIGIN: &str = "http://127.0.0.1:11434/v1/chat/completions";
 
     #[test]
     fn key_changes_with_prompt_model_and_origin_but_not_spacing() {

@@ -51,21 +51,25 @@ pub struct PreparedChunk {
 /// Validates a preprocessor's output for `original` and falls back (Err)
 /// when it does not look like a faithful rewrite:
 /// - empty output;
-/// - output so much longer than the input that the model answered or
-///   commented instead of rewriting;
+/// - output longer than about 1.5x the input, beyond what spelling out its
+///   numbers, symbols and acronyms explains (the model answered or
+///   commented instead of rewriting);
 /// - output with less than half the input's letters and digits (text was
 ///   dropped);
 /// - output that keeps less than half of the input's words (the passage was
-///   replaced, e.g. by instructions hidden in the selected text).
+///   replaced, e.g. by instructions hidden in the selected text);
+/// - output where more than a quarter of the words are not in the input
+///   (added commentary), not counting number, currency, unit and month
+///   words, which spelling out legitimately introduces.
+///
+/// Words are compared lowercased and without accents.
 pub fn accept_preprocessed(original: &str, candidate: &str) -> Result<String, String> {
     let without_reasoning = strip_reasoning(candidate);
     let text = strip_code_fence(without_reasoning.trim()).trim();
     if text.is_empty() {
         return Err("empty output".into());
     }
-    // Spelling out numbers, currency and acronyms can triple a short chunk;
-    // a chatty answer ("Claro! Aqui está...") blows far past that.
-    let limit = original.chars().count() * 4 + 120;
+    let limit = length_limit(original);
     let len = text.chars().count();
     if len > limit {
         return Err(format!("output too long ({len} chars for {limit} allowed)"));
@@ -77,15 +81,81 @@ pub fn accept_preprocessed(original: &str, candidate: &str) -> Result<String, St
             "output too short ({output_alnum} letters and digits for {original_alnum})"
         ));
     }
-    if let Some(kept) = kept_word_ratio(original, text) {
-        if kept < 0.5 {
+    let source = grounding_words(original);
+    let output = grounding_words(text);
+    if source.len() >= MIN_GROUNDING_WORDS {
+        let kept = source.iter().filter(|w| output.contains(*w)).count();
+        let ratio = kept as f32 / source.len() as f32;
+        if ratio < 0.5 {
             return Err(format!(
                 "output keeps only {:.0}% of the words",
-                kept * 100.0
+                ratio * 100.0
+            ));
+        }
+    }
+    let counted: Vec<&String> = output
+        .iter()
+        .filter(|w| !SPELLED_OUT_WORDS.contains(&w.as_str()))
+        .collect();
+    if counted.len() >= MIN_GROUNDING_WORDS {
+        let new = counted.iter().filter(|w| !source.contains(**w)).count();
+        if new * 4 > counted.len() {
+            return Err(format!(
+                "output adds words not in the input ({new} of {})",
+                counted.len()
             ));
         }
     }
     Ok(text.to_string())
+}
+
+/// Characters allowed in the output: 1.5x the plain text, plus room to
+/// spell out each digit ("2026": "dois mil e vinte e seis"), symbol ("%":
+/// "por cento") and acronym letter ("IBGE": "i bê gê é"), plus a little
+/// slack for short chunks ("Dr.": "Doutor").
+fn length_limit(original: &str) -> usize {
+    const PER_DIGIT_OR_SYMBOL: usize = 10;
+    const PER_ACRONYM_LETTER: usize = 5;
+    const SLACK: usize = 20;
+    let mut plain = 0usize;
+    let mut expandable = 0usize;
+    for word in original.split_whitespace() {
+        let letters: Vec<char> = word.chars().filter(|c| c.is_alphabetic()).collect();
+        let acronym = letters.len() >= 2 && letters.iter().all(|c| c.is_uppercase());
+        for c in word.chars() {
+            if c.is_ascii_digit() {
+                expandable += PER_DIGIT_OR_SYMBOL;
+            } else if c.is_alphabetic() {
+                if acronym {
+                    expandable += PER_ACRONYM_LETTER;
+                } else {
+                    plain += 1;
+                }
+            } else if matches!(
+                c,
+                '%' | '$'
+                    | '€'
+                    | '£'
+                    | '¥'
+                    | '&'
+                    | '@'
+                    | '#'
+                    | '+'
+                    | '='
+                    | '°'
+                    | 'º'
+                    | 'ª'
+                    | '§'
+                    | '/'
+            ) {
+                expandable += PER_DIGIT_OR_SYMBOL;
+            } else {
+                plain += 1;
+            }
+        }
+        plain += 1; // the space after the word
+    }
+    plain * 3 / 2 + expandable + SLACK
 }
 
 fn alphanumeric_count(text: &str) -> usize {
@@ -95,25 +165,248 @@ fn alphanumeric_count(text: &str) -> usize {
 /// Words of at least this many letters are expected to survive a rewrite
 /// (numbers, symbols and short words may legitimately change).
 const MIN_GROUNDING_WORD_CHARS: usize = 4;
-/// Below this many such words the check is skipped: too little to judge.
+/// Below this many such words a check is skipped: too little to judge.
 const MIN_GROUNDING_WORDS: usize = 3;
 
-/// Fraction of the original's longer words present in the output, or `None`
-/// when the original has too few of them to judge.
-fn kept_word_ratio(original: &str, output: &str) -> Option<f32> {
-    fn words(text: &str) -> impl Iterator<Item = String> + '_ {
-        text.split(|c: char| !c.is_alphabetic())
-            .filter(|w| w.chars().count() >= MIN_GROUNDING_WORD_CHARS)
-            .map(|w| w.to_lowercase())
-    }
-    let source: std::collections::HashSet<String> = words(original).collect();
-    if source.len() < MIN_GROUNDING_WORDS {
-        return None;
-    }
-    let output: std::collections::HashSet<String> = words(output).collect();
-    let kept = source.iter().filter(|w| output.contains(*w)).count();
-    Some(kept as f32 / source.len() as f32)
+/// The text's words of at least [`MIN_GROUNDING_WORD_CHARS`] letters,
+/// lowercased and without accents.
+fn grounding_words(text: &str) -> std::collections::HashSet<String> {
+    text.split(|c: char| !c.is_alphabetic())
+        .filter(|w| w.chars().count() >= MIN_GROUNDING_WORD_CHARS)
+        .map(fold_word)
+        .collect()
 }
+
+fn fold_word(word: &str) -> String {
+    word.chars()
+        .flat_map(char::to_lowercase)
+        .map(|c| match c {
+            'á' | 'à' | 'â' | 'ã' | 'ä' | 'å' => 'a',
+            'é' | 'è' | 'ê' | 'ë' => 'e',
+            'í' | 'ì' | 'î' | 'ï' => 'i',
+            'ó' | 'ò' | 'ô' | 'õ' | 'ö' => 'o',
+            'ú' | 'ù' | 'û' | 'ü' => 'u',
+            'ç' => 'c',
+            'ñ' => 'n',
+            'ý' | 'ÿ' => 'y',
+            other => other,
+        })
+        .collect()
+}
+
+/// Words (folded, 4+ letters) that spelling out numbers, money, units and
+/// dates introduces; they do not count as added words. Portuguese, Spanish
+/// and English.
+const SPELLED_OUT_WORDS: &[&str] = &[
+    // pt
+    "zero",
+    "dois",
+    "duas",
+    "tres",
+    "quatro",
+    "cinco",
+    "seis",
+    "sete",
+    "oito",
+    "nove",
+    "dezesseis",
+    "dezessete",
+    "dezoito",
+    "dezenove",
+    "onze",
+    "doze",
+    "treze",
+    "quatorze",
+    "catorze",
+    "quinze",
+    "vinte",
+    "trinta",
+    "quarenta",
+    "cinquenta",
+    "sessenta",
+    "setenta",
+    "oitenta",
+    "noventa",
+    "cento",
+    "duzentos",
+    "duzentas",
+    "trezentos",
+    "trezentas",
+    "quatrocentos",
+    "quatrocentas",
+    "quinhentos",
+    "quinhentas",
+    "seiscentos",
+    "seiscentas",
+    "setecentos",
+    "setecentas",
+    "oitocentos",
+    "oitocentas",
+    "novecentos",
+    "novecentas",
+    "milhao",
+    "milhoes",
+    "bilhao",
+    "bilhoes",
+    "trilhao",
+    "trilhoes",
+    "virgula",
+    "ponto",
+    "meio",
+    "meia",
+    "primeiro",
+    "primeira",
+    "segundo",
+    "segunda",
+    "terceiro",
+    "terceira",
+    "quarto",
+    "quarta",
+    "quinto",
+    "quinta",
+    "sexto",
+    "sexta",
+    "setimo",
+    "setima",
+    "oitavo",
+    "oitava",
+    "nono",
+    "nona",
+    "decimo",
+    "decima",
+    "real",
+    "reais",
+    "centavo",
+    "centavos",
+    "dolar",
+    "dolares",
+    "euro",
+    "euros",
+    "libra",
+    "libras",
+    "porcento",
+    "graus",
+    "grau",
+    "metro",
+    "metros",
+    "quilometro",
+    "quilometros",
+    "quilo",
+    "quilos",
+    "grama",
+    "gramas",
+    "litro",
+    "litros",
+    "hora",
+    "horas",
+    "minuto",
+    "minutos",
+    "segundos",
+    "janeiro",
+    "fevereiro",
+    "marco",
+    "abril",
+    "maio",
+    "junho",
+    "julho",
+    "agosto",
+    "setembro",
+    "outubro",
+    "novembro",
+    "dezembro",
+    "numero",
+    "doutor",
+    "doutora",
+    "senhor",
+    "senhora",
+    // es
+    "cuatro",
+    "siete",
+    "ocho",
+    "nueve",
+    "diez",
+    "once",
+    "doce",
+    "trece",
+    "catorce",
+    "quince",
+    "veinte",
+    "treinta",
+    "cuarenta",
+    "cincuenta",
+    "sesenta",
+    "setenta",
+    "ochenta",
+    "noventa",
+    "ciento",
+    "cientos",
+    "millon",
+    "millones",
+    "coma",
+    "punto",
+    "dolares",
+    "pesos",
+    "enero",
+    "febrero",
+    "marzo",
+    "junio",
+    "julio",
+    "septiembre",
+    "octubre",
+    "noviembre",
+    "diciembre",
+    // en
+    "four",
+    "five",
+    "nine",
+    "eleven",
+    "twelve",
+    "thirteen",
+    "fourteen",
+    "fifteen",
+    "sixteen",
+    "seventeen",
+    "eighteen",
+    "nineteen",
+    "twenty",
+    "thirty",
+    "forty",
+    "fifty",
+    "sixty",
+    "seventy",
+    "eighty",
+    "ninety",
+    "hundred",
+    "thousand",
+    "million",
+    "millions",
+    "billion",
+    "point",
+    "percent",
+    "dollar",
+    "dollars",
+    "cents",
+    "pounds",
+    "first",
+    "second",
+    "third",
+    "fourth",
+    "fifth",
+    "january",
+    "february",
+    "march",
+    "april",
+    "june",
+    "july",
+    "august",
+    "september",
+    "october",
+    "november",
+    "december",
+    "number",
+    "doctor",
+    "mister",
+];
 
 /// Drops `<think>...</think>` blocks that reasoning models emit before the answer.
 fn strip_reasoning(text: &str) -> String {
@@ -175,6 +468,7 @@ pub fn prepare_chunk(
 
 /// The preprocessing worker of one read.
 pub struct PreprocessPipeline {
+    chunks: Arc<Vec<String>>,
     rx: mpsc::Receiver<PreparedChunk>,
     permits: Option<mpsc::Sender<()>>,
     cancel: CancelToken,
@@ -190,12 +484,13 @@ impl PreprocessPipeline {
         cancel: CancelToken,
     ) -> Self {
         let total = chunks.len();
+        let worker_chunks = Arc::clone(&chunks);
         // Permits bound the work, so the output channel needs no bound.
         let (tx, rx) = mpsc::channel();
         let (permits, permit_rx) = mpsc::channel::<()>();
         let worker_cancel = cancel.clone();
         let worker = std::thread::spawn(move || {
-            for (index, original) in chunks.iter().enumerate() {
+            for (index, original) in worker_chunks.iter().enumerate() {
                 // One permit per chunk, issued by the consumer.
                 if permit_rx.recv().is_err() || worker_cancel.is_cancelled() {
                     return;
@@ -210,6 +505,7 @@ impl PreprocessPipeline {
         // Chunk 0 is needed right away.
         let _ = permits.send(());
         Self {
+            chunks,
             rx,
             permits: Some(permits),
             cancel,
@@ -232,6 +528,21 @@ impl PreprocessPipeline {
             }
         }
         Ok(prepared)
+    }
+
+    /// After the worker died (a panic in the preprocessor): prepares the
+    /// next chunk inline from its original text, so the read goes on
+    /// without preprocessing. `None` once every chunk was handed out or the
+    /// read was cancelled.
+    fn next_without_worker(&mut self) -> Option<PreparedChunk> {
+        if self.cancel.is_cancelled() {
+            return None;
+        }
+        let original = self.chunks.get(self.received)?;
+        let mut prepared = prepare_chunk(self.received, original, None, &self.cancel);
+        prepared.outcome = PreprocessOutcome::FellBack("preprocessing worker stopped".into());
+        self.received += 1;
+        Some(prepared)
     }
 }
 
@@ -281,9 +592,10 @@ impl ChunkSource {
         matches!(self, ChunkSource::Inline { .. })
     }
 
-    /// The next chunk in order. `None` when the chunks are exhausted, the
-    /// read was cancelled (`is_active` false, polled every `poll`), or the
-    /// worker died.
+    /// The next chunk in order. `None` when the chunks are exhausted or the
+    /// read was cancelled (`is_active` false, polled every `poll`). If the
+    /// worker died, the remaining chunks are prepared inline from their
+    /// original text.
     pub fn next_chunk(
         &mut self,
         poll: Duration,
@@ -308,7 +620,11 @@ impl ChunkSource {
                             return None;
                         }
                     }
-                    Err(mpsc::RecvTimeoutError::Disconnected) => return None,
+                    // The worker exits on cancellation and after the last
+                    // chunk; otherwise it panicked.
+                    Err(mpsc::RecvTimeoutError::Disconnected) => {
+                        return pipeline.next_without_worker()
+                    }
                 }
             },
         }
@@ -566,6 +882,68 @@ mod tests {
             accept_preprocessed("Oi.", "```\nOlá.\n```").unwrap(),
             "Olá."
         );
+    }
+
+    /// Panics on the chunk containing "boom", like a bug in a preprocessor.
+    struct Panics;
+
+    impl TextPreprocessor for Panics {
+        fn preprocess(&self, text: &str, _cancel: &CancelToken) -> Result<String, String> {
+            if text.contains("boom") {
+                panic!("preprocessor bug");
+            }
+            Ok(text.to_uppercase())
+        }
+    }
+
+    #[test]
+    fn a_worker_panic_prepares_the_current_and_remaining_chunks_inline() {
+        let input = chunks(&["um", "boom", "tres", "quatro"]);
+        let mut source = ChunkSource::new(input, Some(Arc::new(Panics)), CancelToken::new());
+        let prepared = collect(&mut source);
+        let texts: Vec<_> = prepared.iter().map(|c| c.text.as_str()).collect();
+        assert_eq!(texts, vec!["UM", "boom", "tres", "quatro"]);
+        let indices: Vec<_> = prepared.iter().map(|c| c.index).collect();
+        assert_eq!(indices, vec![0, 1, 2, 3]);
+        assert_eq!(prepared[0].outcome, PreprocessOutcome::Rewritten);
+        assert!(prepared[1..]
+            .iter()
+            .all(|c| matches!(c.outcome, PreprocessOutcome::FellBack(_))));
+    }
+
+    #[test]
+    fn rejects_output_much_longer_than_the_input() {
+        let original = "A reunião de hoje foi produtiva e terminou mais cedo que o previsto.";
+        let doubled = format!("{original} {original}");
+        assert!(accept_preprocessed(original, &doubled).is_err());
+    }
+
+    #[test]
+    fn spelling_out_numbers_dates_and_acronyms_is_not_too_long() {
+        assert!(accept_preprocessed(
+            "O IBGE informou 2.345 casos em 12/03/2026.",
+            "O i bê gê é informou dois mil trezentos e quarenta e cinco casos em doze de março de dois mil e vinte e seis."
+        )
+        .is_ok());
+        assert!(accept_preprocessed(
+            "A conta de luz subiu 7,5% e passou de R$ 1.240,90 neste mês de março.",
+            "A conta de luz subiu sete vírgula cinco por cento e passou de mil duzentos e quarenta reais e noventa centavos neste mês de março."
+        )
+        .is_ok());
+    }
+
+    #[test]
+    fn rejects_output_with_too_many_words_not_in_the_input() {
+        let original = "Hoje o mercado subiu bastante e fechou em alta forte, puxado pelos bancos.";
+        let chatty = "Claro, aqui está o texto pronto para leitura: hoje o mercado subiu bastante e fechou em alta forte, puxado pelos bancos.";
+        assert!(accept_preprocessed(original, chatty).is_err());
+    }
+
+    #[test]
+    fn accents_and_case_do_not_make_words_new() {
+        let original = "A ACAO da reuniao mudou o numero de pecas hoje cedo.";
+        let accented = "A ação da reunião mudou o número de peças hoje cedo.";
+        assert_eq!(accept_preprocessed(original, accented).unwrap(), accented);
     }
 
     #[test]

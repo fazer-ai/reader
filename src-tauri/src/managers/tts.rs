@@ -840,7 +840,7 @@ impl TTSManager {
                         clear_sink_if_owned_by_request(&current_sink, request_id);
                         return;
                     }
-                    // Only a panic in the preprocessing thread gets here.
+                    // Not expected: a dead worker falls back to inline chunks.
                     error!(
                         "Preprocessing pipeline ended early at chunk {}/{}",
                         chunk_index + 1,

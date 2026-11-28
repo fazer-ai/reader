@@ -2,14 +2,13 @@
 
   <img src="parrot.webp" alt="fazer.ai reader" width="120" />
 
-# fazer.ai reader: AI Text-to-Speech
+# fazer.ai reader
 
-**A free, offline, private AI text-to-speech for your desktop**
+**Desktop text-to-speech with a voice that runs on your computer by default.**
 
-Highlight text in any app, press a shortcut<br/>
-Hear it read aloud _instantly, privately, on your device_
+Select text, press a shortcut, and listen.
 
-Supports **9 languages:**<br/>
+Supports 9 voice languages:<br/>
 English (US & UK) · Spanish · French · Hindi · Italian · Japanese · Portuguese (Brazilian) · Chinese (Mandarin)
 
 ![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-lightgrey)
@@ -21,42 +20,49 @@ English (US & UK) · Spanish · French · Hindi · Italian · Japanese · Portug
 
 ---
 
-## What is fazer.ai reader? 🦜
+## What is fazer.ai reader?
 
-fazer.ai reader reads your selected text aloud using a small text-to-speech model that runs entirely on your device. Your text never leaves your machine: no cloud, no accounts, no internet required after the initial model download.
+fazer.ai reader reads selected text aloud from any app when you press a keyboard shortcut. The default voice runs on your computer with Kokoro-82M and works offline after a one-time download. No account is required.
 
-The backend is written in Rust, keeping the app fast, lightweight, and resource-efficient. The model itself is only ~115 MB and runs on any modern CPU with no GPU required.
+fazer.ai forked Parrot and added four options. **OpenAI-compatible server** lets you use another speech engine. **LLM preprocessing** rewrites text before it is read aloud. The **Pronunciation dictionary** lets you specify how words sound. **Continue with a new selection** lets you pick what to hear next while a reading is in progress.
 
-### How It Works
+### How it works
 
 1. **Select text** in any application
 2. **Press the shortcut** (default: `Option+Space` on macOS, `Ctrl+Space` on Windows/Linux)
 3. A small overlay appears while fazer.ai reader synthesizes and plays the audio
-4. Press `Option+P` to pause/resume (all shortcuts are customizable)
-
-### 🔊 Here's how it sounds: [sample](https://drive.google.com/file/d/10nEemc1hR_0yckWwOrvKcle3hOjsCx5n/view?usp=sharing)
+4. Press `Option+P` on macOS or `Alt+P` on Windows/Linux to pause/resume (all shortcuts are customizable)
 
 ## Installation
 
-Download the latest stable version for macOS, Windows, and Linux from the [fazer.ai reader releases](https://github.com/fazer-ai/reader/releases/latest).
+Get the installer for macOS (Apple Silicon), Windows (x64 and ARM64), or Linux (x86_64 and ARM64) from the [latest release](https://github.com/fazer-ai/reader/releases/latest). Linux builds are available as AppImage, `.deb`, and `.rpm`.
 
-On first launch, fazer.ai reader prompts you to download the TTS model (~115 MB). Once downloaded, the app works completely offline.
+On first use, the app downloads about 115 MB for the default model and its voices. Local playback works offline once the download is complete.
+
+The app checks the fazer-ai/reader release feed. The macOS, Windows NSIS, and AppImage builds install updates in the app and accept only updates signed with the fazer.ai reader key. On `.deb` and `.rpm` installations, **Download Update** opens the release page. You can turn off **Check for Updates** in **Settings → Debug**.
 
 ## Features
 
-- **Private by design:** your text is processed locally and never sent anywhere
-- **Lightweight:** ~115 MB model, minimal memory footprint, Rust-powered backend
-- **Works in any app:** reads selected text from browsers, editors, PDFs, terminals, anywhere
-- **Streaming playback:** audio starts playing before the full text has been synthesized
-- **Free forever:** no subscription, no API key, no account required
-- **Pause & resume:** pause and resume playback mid-sentence with a keyboard shortcut
-- **Floating overlay:** a lightweight indicator shows speaking status with pause controls
+- **Streaming playback:** Audio starts before the app finishes synthesizing the full text.
+- **Speaking overlay:** A small overlay shows when a reading is in progress.
+- **Reading history:** Browse, replay, copy, or delete past readings.
+- **Custom shortcuts:** Set your shortcuts for reading aloud and pausing or resuming playback in **Settings → General**.
+- **Interface languages:** The interface is available in 17 languages.
+- **Continue with a new selection:** With this option enabled in **Settings → Advanced**, the app checks for a new selection when the last part starts and reads the new text next.
+- **Pronunciation dictionary:** Set how a word should sound in **Settings → Pronunciation**. Rules apply to every voice.
+- **LLM preprocessing:** In **Settings → Preprocessing**, configure a model to rewrite each passage before speech using a server that supports `POST /v1/chat/completions`.
+
+## Privacy
+
+With the local voice selected and preprocessing turned off, the text you read stays on your computer.
+
+Remote speech and LLM preprocessing are optional. When you use either, the app sends the text to the server you configured. API keys are stored in macOS Keychain, Windows Credential Manager, or Secret Service on Linux. The app sends keys to servers outside your computer only over HTTPS. The local preprocessing cache holds up to 50 MB of rewritten passages and deletes entries after 30 days.
 
 ## Models
 
-fazer.ai reader ships with **Kokoro-82M**, a compact neural TTS model that delivers natural-sounding speech at ~115 MB, small enough to download once and forget, efficient enough to run on any modern CPU without a GPU.
+Kokoro-82M runs on the CPU without a GPU. The download includes an 88 MB ONNX model and 27 MB of voice files. Kokoro offers 54 voices across nine languages. The app picks a voice based on your language setting, or you can choose one in **Settings → General**.
 
-Kokoro supports **54 voices** across 9 languages. The voice is selected automatically based on your language setting, or choose one manually in **Settings → General**.
+Under **Settings → Models**, choose **OpenAI-compatible server** to use a speech server that implements `/v1/audio/speech`. The server can run on your computer or online.
 
 ### Voices
 
@@ -90,7 +96,9 @@ The pause/resume shortcut is only active while fazer.ai reader is playing. It ca
 | Category               | Options                                                                                             |
 | ---------------------- | --------------------------------------------------------------------------------------------------- |
 | **General**            | Shortcuts, TTS language, voice, output device, audio feedback                                       |
-| **Models**             | Download, switch, and delete TTS models                                                             |
+| **Models**             | Download, switch, and delete TTS models, configure an OpenAI-compatible speech server               |
+| **Preprocessing**      | OpenAI-compatible server, model, API key, preprocessing cache                                       |
+| **Pronunciation**      | Rules for how words are read aloud                                                                  |
 | **Advanced → App**     | Start hidden, autostart, tray icon, overlay position, model unload timeout, keyboard implementation |
 | **Advanced → Speech**  | Playback speed, fast first response                                                                 |
 | **Advanced → History** | Entry limit, auto-delete period                                                                     |
@@ -168,8 +176,8 @@ pkill -USR2 -n fazer-ai-reader   # toggle TTS
 
 ```sh
 # Clone the repository
-git clone https://github.com/rishiskhare/parrot
-cd parrot
+git clone https://github.com/fazer-ai/reader
+cd reader
 
 # Install frontend dependencies
 bun install

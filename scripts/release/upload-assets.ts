@@ -3,14 +3,18 @@
 // every installer of the build passed verify-bundle.ts, so nothing
 // unverified reaches the release.
 //
-// An asset with the same name (a re-run of the job) is replaced, except with
-// --immutable: the source archives are named after what they hold, so one
-// already complete in the draft is kept, never replaced, and the installers
-// that point at it stay valid. A half-uploaded one is replaced.
+// It only ever changes a draft: a published release is refused before any
+// change. An asset with the same name (a re-run of the job) is replaced,
+// except with --immutable: the source archives are named after what they
+// hold and packed reproducibly, so one already complete in the draft with
+// the same SHA-256 is kept, and the installers that point at it stay valid.
+// A complete one with other bytes stops the upload (something replaced it),
+// and a half-uploaded one is replaced.
 //
 // usage: GITHUB_TOKEN=... bun scripts/release/upload-assets.ts \
 //          --repo <owner/name> --release-id <id> [--immutable] <file>...
 
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { basename } from "node:path";
 
@@ -42,6 +46,14 @@ export async function uploadAssets(options: UploadOptions) {
     "X-GitHub-Api-Version": "2022-11-28",
   };
   const api = `https://api.github.com/repos/${options.repo}/releases`;
+  const release = await http(`${api}/${options.releaseId}`, { headers });
+  if (!release.ok)
+    throw new Error(`reading the release: HTTP ${release.status}`);
+  if ((await release.json()).draft !== true) {
+    throw new Error(
+      `release ${options.releaseId} is not a draft: a published release is never changed`,
+    );
+  }
   const listed = await http(`${api}/${options.releaseId}/assets?per_page=100`, {
     headers,
   });
@@ -50,12 +62,21 @@ export async function uploadAssets(options: UploadOptions) {
     id: number;
     name: string;
     state?: string;
+    digest?: string;
   }>;
   for (const file of options.files) {
     const name = assetName(file);
     const old = existing.find((a) => a.name === name);
     if (old && options.immutable && old.state === "uploaded") {
-      console.log(`${name} is already in the release, kept`);
+      const local = `sha256:${createHash("sha256").update(readFileSync(file)).digest("hex")}`;
+      if (old.digest !== local) {
+        throw new Error(
+          `${name} is already in the release with other bytes (${old.digest ?? "no digest"}, this build has ${local}). Delete it from the draft only if it is not what an uploaded installer points at, then rerun.`,
+        );
+      }
+      console.log(
+        `${name} is already in the release with the same SHA-256, kept`,
+      );
       continue;
     }
     if (old) {

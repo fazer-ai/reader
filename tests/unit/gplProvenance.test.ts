@@ -531,6 +531,11 @@ describe("build.yml", () => {
     expect(upload).toContain(
       'release-manifest.ts write --out "$MANIFEST" \\\n            --target "${{ inputs.target }}"',
     );
+    // The manifest records the digest of each source tar, so it gets the files.
+    expect(upload).toContain('--gpl "$RUNNER_TEMP/gpl/$GPL_SOURCES_ASSET"');
+    expect(upload).toContain(
+      'APPIMAGE=(--appimage "$RUNNER_TEMP/gpl/$APPIMAGE_SOURCES_ASSET")',
+    );
   });
 
   test("the GPL sources become a release asset named after the build", () => {
@@ -553,7 +558,8 @@ describe("build.yml", () => {
     );
     expect(action).not.toContain("upload-artifact");
     expect(action).not.toContain("retention-days");
-    expect(action).toContain("tar -cf");
+    expect(action).toContain("pack-sources.ts");
+    expect(action).not.toContain("tar -cf");
   });
 
   test("the AppImage keeps GStreamer and carries its notices and sources", () => {
@@ -585,5 +591,47 @@ describe("build.yml", () => {
     expect(steps.indexOf(sources)).toBeLessThan(
       steps.findIndex((s) => s.includes("- name: Verify every installer")),
     );
+  });
+
+  test("building and publishing a release never run at the same time", () => {
+    const group = (file: string) =>
+      (
+        Bun.YAML.parse(
+          readFileSync(join(root, ".github/workflows", file), "utf8"),
+        ) as { concurrency?: { group: string; "cancel-in-progress": boolean } }
+      ).concurrency;
+    const release = group("release.yml");
+    const publish = group("publish-release.yml");
+    expect(release?.group).toBe("release-${{ github.repository }}");
+    expect(publish).toEqual(release);
+    expect(release?.["cancel-in-progress"]).toBe(false);
+  });
+});
+
+describe("pack-sources.ts", () => {
+  test("the same files give the same tar, byte for byte, that tar reads back", () => {
+    const pack = (dir: string, out: string) =>
+      Bun.spawnSync(
+        ["bun", join(root, "scripts/ci/pack-sources.ts"), dir, out],
+        { stderr: "pipe" },
+      );
+    const a = tempDir();
+    const b = tempDir();
+    // Same content, written in a different order and at different times.
+    writeFileSync(join(a, "z.tar.gz"), "zz");
+    writeFileSync(join(a, "PROVENANCE.json"), "{}\n");
+    writeFileSync(join(b, "PROVENANCE.json"), "{}\n");
+    Bun.spawnSync(["touch", "-t", "200001010000", join(b, "PROVENANCE.json")]);
+    writeFileSync(join(b, "z.tar.gz"), "zz");
+    const outA = join(tempDir(), "a.tar");
+    const outB = join(tempDir(), "b.tar");
+    expect(pack(a, outA).exitCode).toBe(0);
+    expect(pack(b, outB).exitCode).toBe(0);
+    expect(readFileSync(outA).equals(readFileSync(outB))).toBe(true);
+    const listed = Bun.spawnSync(["tar", "-tf", outA]).stdout.toString();
+    expect(listed.trim().split("\n")).toEqual(["PROVENANCE.json", "z.tar.gz"]);
+    const x = tempDir();
+    expect(Bun.spawnSync(["tar", "-xf", outA, "-C", x]).exitCode).toBe(0);
+    expect(readFileSync(join(x, "z.tar.gz"), "utf8")).toBe("zz");
   });
 });

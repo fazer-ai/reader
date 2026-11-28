@@ -664,7 +664,7 @@ jobs:
           case "${{ inputs.platform }}" in
             ubuntu*)
               SOURCES+=("$RUNNER_TEMP/gpl/$APPIMAGE_SOURCES_ASSET")
-              APPIMAGE=(--appimage "$APPIMAGE_SOURCES_ASSET")
+              APPIMAGE=(--appimage "$RUNNER_TEMP/gpl/$APPIMAGE_SOURCES_ASSET")
               ;;
           esac
           bun scripts/release/upload-assets.ts --repo "$REPO" --release-id "$RELEASE_ID" \
@@ -694,7 +694,7 @@ jobs:
           done < "$RUNNER_TEMP/installers.txt"
           MANIFEST="$RUNNER_TEMP/gpl/${SOURCE_ASSET_PREFIX}_sources.json"
           bun scripts/release/release-manifest.ts write --out "$MANIFEST" \
-            --target "${{ inputs.target }}" --gpl "$GPL_SOURCES_ASSET" ${APPIMAGE[@]+"${APPIMAGE[@]}"} "${INSTALLERS[@]}"
+            --target "${{ inputs.target }}" --gpl "$RUNNER_TEMP/gpl/$GPL_SOURCES_ASSET" ${APPIMAGE[@]+"${APPIMAGE[@]}"} "${INSTALLERS[@]}"
           bun scripts/release/upload-assets.ts --repo "$REPO" --release-id "$RELEASE_ID" "$MANIFEST"
 
           bun scripts/release/upload-assets.ts --repo "$REPO" --release-id "$RELEASE_ID" \

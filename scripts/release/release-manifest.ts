@@ -12,11 +12,14 @@
 //   has the SHA-256 its manifest recorded (a retry stopped between the
 //   manifest and the installers leaves an old installer under the same name);
 // - every installer a manifest names is in the release;
-// - every source asset an installer points at is fully uploaded.
+// - each target has exactly one manifest, each of its installers matches a
+//   name rule of that target, and no installer is claimed by two manifests;
+// - every source asset an installer points at is fully uploaded and has the
+//   SHA-256 its manifest recorded.
 //
 // usage:
 //   bun scripts/release/release-manifest.ts write --out <file> --target <triple> \
-//     --gpl <asset> [--appimage <asset>] <installer>...
+//     --gpl <tar> [--appimage <tar>] <installer>...
 //   GITHUB_TOKEN=... bun scripts/release/release-manifest.ts check \
 //     --repo <owner/name> (--release-id <id> | --tag <tag>)
 
@@ -24,18 +27,40 @@ import { createHash } from "node:crypto";
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { assetName } from "./upload-assets";
 
-/** Installer formats each target of the release matrix (release.yml)
- *  uploads, by asset name suffix. */
-export const EXPECTED_FORMATS: Record<string, string[]> = {
-  "aarch64-apple-darwin": [".dmg", ".app.tar.gz"],
-  "x86_64-unknown-linux-gnu": [".deb", ".rpm", ".AppImage"],
-  "aarch64-unknown-linux-gnu": [".deb", ".rpm", ".AppImage"],
-  "x86_64-pc-windows-msvc": [".msi", "-setup.exe"],
-  "aarch64-pc-windows-msvc": [".msi", "-setup.exe"],
+/** The installers each target of the release matrix (release.yml) uploads:
+ *  one asset per rule, matched by a name only that target produces. */
+export const EXPECTED_FORMATS: Record<
+  string,
+  Array<{ label: string; pattern: RegExp }>
+> = {
+  "aarch64-apple-darwin": [
+    { label: "DMG", pattern: /_aarch64\.dmg$/ },
+    { label: "macOS app archive", pattern: /_aarch64\.app\.tar\.gz$/ },
+  ],
+  "x86_64-unknown-linux-gnu": [
+    { label: "deb", pattern: /_amd64\.deb$/ },
+    { label: "RPM", pattern: /\.x86_64\.rpm$/ },
+    { label: "AppImage", pattern: /_amd64\.AppImage$/ },
+  ],
+  "aarch64-unknown-linux-gnu": [
+    { label: "deb", pattern: /_arm64\.deb$/ },
+    { label: "RPM", pattern: /\.aarch64\.rpm$/ },
+    { label: "AppImage", pattern: /_aarch64\.AppImage$/ },
+  ],
+  "x86_64-pc-windows-msvc": [
+    { label: "MSI", pattern: /_x64_[A-Za-z-]+\.msi$/ },
+    { label: "NSIS setup", pattern: /_x64-setup\.exe$/ },
+  ],
+  "aarch64-pc-windows-msvc": [
+    { label: "MSI", pattern: /_arm64_[A-Za-z-]+\.msi$/ },
+    { label: "NSIS setup", pattern: /_arm64-setup\.exe$/ },
+  ],
 };
 
 export interface Manifest {
   target: string;
+  /** SHA-256 of each source archive this build verified, by asset name. */
+  sources: Record<string, string>;
   installers: Record<string, { sha256: string; sources: string[] }>;
 }
 
@@ -53,18 +78,26 @@ const isSource = (name: string) =>
 const sha256 = (path: string) =>
   createHash("sha256").update(readFileSync(path)).digest("hex");
 
+/** `gplTar` and `appimageTar` are the verified source archives, as files. */
 export function buildManifest(
   target: string,
   installers: string[],
-  gplAsset: string,
-  appimageAsset?: string,
+  gplTar: string,
+  appimageTar?: string,
 ): Manifest {
-  const out: Manifest = { target, installers: {} };
+  const gpl = assetName(gplTar);
+  const out: Manifest = {
+    target,
+    sources: { [gpl]: sha256(gplTar) },
+    installers: {},
+  };
+  const appimage = appimageTar ? assetName(appimageTar) : undefined;
+  if (appimageTar && appimage) out.sources[appimage] = sha256(appimageTar);
   for (const file of installers) {
-    const sources = [gplAsset];
+    const sources = [gpl];
     if (file.endsWith(".AppImage")) {
-      if (!appimageAsset) throw new Error(`${file} needs its AppImage sources`);
-      sources.push(appimageAsset);
+      if (!appimage) throw new Error(`${file} needs its AppImage sources`);
+      sources.push(appimage);
     }
     out.installers[assetName(file)] = { sha256: sha256(file), sources };
   }
@@ -75,22 +108,57 @@ export function buildManifest(
 export function checkRelease(assets: Asset[], manifests: Manifest[]): string[] {
   if (manifests.length === 0) return ["the release has no sources manifest"];
   const problems: string[] = [];
-  for (const [target, formats] of Object.entries(EXPECTED_FORMATS)) {
-    const m = manifests.find((x) => x.target === target);
-    if (!m) {
+  for (const m of manifests) {
+    if (!EXPECTED_FORMATS[m.target])
+      problems.push(`${m.target} is not a target of the release matrix`);
+  }
+  for (const [target, rules] of Object.entries(EXPECTED_FORMATS)) {
+    const mine = manifests.filter((x) => x.target === target);
+    if (mine.length === 0) {
       problems.push(`${target} has no sources manifest in the release`);
       continue;
     }
-    for (const format of formats) {
-      if (!Object.keys(m.installers).some((n) => n.endsWith(format)))
-        problems.push(`${target} has no ${format} installer`);
+    if (mine.length > 1) {
+      problems.push(
+        `${target} has ${mine.length} sources manifests in the release`,
+      );
+      continue;
+    }
+    const names = Object.keys(mine[0].installers);
+    for (const name of names) {
+      if (!rules.some((r) => r.pattern.test(name)))
+        problems.push(
+          `${name} in the ${target} manifest is not an installer of that target`,
+        );
+    }
+    for (const rule of rules) {
+      const matched = names.filter((n) => rule.pattern.test(n));
+      if (matched.length === 0)
+        problems.push(`${target} has no ${rule.label} installer`);
+      else if (matched.length > 1)
+        problems.push(
+          `${target} has ${matched.length} ${rule.label} installers`,
+        );
     }
   }
   const byName = new Map(assets.map((a) => [a.name, a]));
   const described = new Map<string, Manifest["installers"][string]>();
-  for (const m of manifests)
-    for (const [installer, entry] of Object.entries(m.installers))
+  const recordedSources = new Map<string, string>();
+  for (const m of manifests) {
+    for (const [installer, entry] of Object.entries(m.installers)) {
+      if (described.has(installer))
+        problems.push(`${installer} is claimed by two manifests`);
       described.set(installer, entry);
+    }
+    for (const [source, digest] of Object.entries(m.sources ?? {})) {
+      const known = recordedSources.get(source);
+      if (known && known !== digest)
+        problems.push(
+          `${source} is recorded with two different SHA-256 values`,
+        );
+      recordedSources.set(source, digest);
+    }
+  }
   for (const a of assets) {
     // Updater signatures and latest.json describe installers, they are not ones.
     if (
@@ -130,7 +198,19 @@ export function checkRelease(assets: Asset[], manifests: Manifest[]): string[] {
         problems.push(
           `${installer} points at ${source}, which is not fully uploaded (${s.state})`,
         );
+      else if (!recordedSources.has(source))
+        problems.push(`${source} has no SHA-256 in any manifest`);
     }
+  }
+  // Each source archive is the one its manifest recorded, byte for byte.
+  for (const [source, digest] of recordedSources) {
+    const s = byName.get(source);
+    if (s?.state !== "uploaded") continue; // reported above, per installer
+    if (!s.digest) problems.push(`${source} has no digest to compare`);
+    else if (s.digest !== `sha256:${digest}`)
+      problems.push(
+        `${source} in the release is not the archive its manifest recorded (sha256 differs)`,
+      );
   }
   return problems;
 }
@@ -172,7 +252,7 @@ if (import.meta.main) {
     );
     if (!out || !target || !gpl || installers.length === 0) {
       throw new Error(
-        "usage: release-manifest.ts write --out <file> --target <triple> --gpl <asset> [--appimage <asset>] <installer>...",
+        "usage: release-manifest.ts write --out <file> --target <triple> --gpl <tar> [--appimage <tar>] <installer>...",
       );
     }
     const manifest = buildManifest(
@@ -218,12 +298,7 @@ if (import.meta.main) {
     // one, hash the uploaded bytes instead of skipping the comparison.
     for (const a of assets) {
       if (a.digest || a.state !== "uploaded" || isManifest(a.name)) continue;
-      if (
-        isSource(a.name) ||
-        a.name.endsWith(".sig") ||
-        a.name === "latest.json"
-      )
-        continue;
+      if (a.name.endsWith(".sig") || a.name === "latest.json") continue;
       const bytes = await (
         await github(
           `/repos/${repo}/releases/assets/${a.id}`,

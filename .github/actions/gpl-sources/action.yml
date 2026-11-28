@@ -3,7 +3,7 @@ description: >-
   Downloads the exact source archives listed in a provenance file (upstream
   tarballs and, for Debian/Ubuntu, the source package with the distro
   patches) plus the pinned source of the eSpeak NG data, checks their
-  digests and packs them into one .tar named after the build. That .tar is
+  digests and packs them into one reproducible .tar named after the build. That .tar is
   uploaded to the release next to the installers whose SOURCE.txt points at
   it, after verify-bundle.ts checked them together.
 inputs:
@@ -34,5 +34,6 @@ runs:
         EXTRA=()
         if [ "${{ inputs.without-espeak-data }}" = "true" ]; then EXTRA+=(--without-espeak-data); fi
         bun scripts/ci/fetch-gpl-sources.ts "${{ inputs.provenance }}" "${{ inputs.out }}" ${EXTRA[@]+"${EXTRA[@]}"}
-        tar -cf "${{ inputs.asset }}" -C "${{ inputs.out }}" .
+        # Reproducible: the same sources give the same bytes on every rerun.
+        bun scripts/ci/pack-sources.ts "${{ inputs.out }}" "${{ inputs.asset }}"
         ls -l "${{ inputs.asset }}"

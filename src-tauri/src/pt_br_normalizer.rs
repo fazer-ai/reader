@@ -62,13 +62,17 @@ const PASSES: &[Pass] = &[
     acronyms,
 ];
 
+/// Compiles a rule. `\d` means an ASCII digit: the rules parse what they
+/// match as ASCII numbers, and Unicode `\d` would also match the digits of
+/// other scripts ("١", "१"), which they cannot parse.
 fn re(pattern: &str) -> Regex {
-    Regex::new(pattern).expect("valid regex")
+    Regex::new(&pattern.replace(r"\d", "[0-9]")).expect("valid regex")
 }
 
 /// Text before byte `at`, for rules that look at the previous word.
 fn previous_word(text: &str, at: usize) -> String {
-    text[..at]
+    text.get(..at)
+        .unwrap_or("")
         .trim_end()
         .rsplit(|c: char| !c.is_alphanumeric())
         .next()
@@ -77,11 +81,35 @@ fn previous_word(text: &str, at: usize) -> String {
 }
 
 fn char_before(text: &str, at: usize) -> Option<char> {
-    text[..at].chars().next_back()
+    text.get(..at)?.chars().next_back()
 }
 
 fn char_after(text: &str, at: usize) -> Option<char> {
-    text[at..].chars().next()
+    text.get(at..)?.chars().next()
+}
+
+/// Whether `text[start..end]` is only part of a longer number: a '.' or
+/// ',' joins it to a digit on either side ("1.2345m²", "3,5%" inside
+/// "1.3,5%"). Such a match is left as written.
+fn glued_to_number(text: &str, start: usize, end: usize) -> bool {
+    let joiner = |c: Option<char>| c.is_some_and(|c| c == '.' || c == ',');
+    let before = text.get(..start).unwrap_or("");
+    let after = text.get(end..).unwrap_or("");
+    let mut back = before.chars().rev();
+    let mut ahead = after.chars();
+    (joiner(back.next()) && back.next().is_some_and(char::is_numeric))
+        || (joiner(ahead.next()) && ahead.next().is_some_and(char::is_numeric))
+}
+
+/// Whether `text[start..end]` is one piece of a dotted token ("SKU.de",
+/// "a.B.c"): a '.' joins it to a letter or digit on either side.
+fn dotted_token(text: &str, start: usize, end: usize) -> bool {
+    let before = text.get(..start).unwrap_or("");
+    let after = text.get(end..).unwrap_or("");
+    let mut back = before.chars().rev();
+    let mut ahead = after.chars();
+    (back.next() == Some('.') && back.next().is_some_and(char::is_alphanumeric))
+        || (ahead.next() == Some('.') && ahead.next().is_some_and(char::is_alphanumeric))
 }
 
 // ---------------------------------------------------------------- numbers
@@ -237,7 +265,7 @@ pub fn cardinal(n: u64, fem: bool) -> String {
 fn digits(s: &str) -> String {
     s.chars()
         .filter(|c| c.is_ascii_digit())
-        .map(|c| UNITS_M[c.to_digit(10).unwrap() as usize])
+        .filter_map(|c| UNITS_M.get(c.to_digit(10)? as usize).copied())
         .collect::<Vec<_>>()
         .join(" ")
 }
@@ -246,13 +274,12 @@ fn digits(s: &str) -> String {
 /// as a number ("05" is "zero cinco", "62" is "sessenta e dois").
 fn fraction_words(frac: &str) -> String {
     let zeros = frac.chars().take_while(|&c| c == '0').count();
-    let rest = &frac[zeros..];
+    let rest = frac.trim_start_matches('0');
     let mut parts: Vec<String> = std::iter::repeat_n("zero".to_string(), zeros).collect();
     if !rest.is_empty() {
-        if rest.len() <= 3 {
-            parts.push(cardinal(rest.parse().unwrap(), false));
-        } else {
-            parts.push(digits(rest));
+        match rest.parse::<u64>() {
+            Ok(n) if rest.len() <= 3 => parts.push(cardinal(n, false)),
+            _ => parts.push(digits(rest)),
         }
     }
     parts.join(" ")
@@ -332,7 +359,9 @@ const FEMININE_NOUNS: &[&str] = &[
 ];
 
 fn next_word_is_feminine(text: &str, end: usize) -> bool {
-    let next: String = text[end..]
+    let next: String = text
+        .get(end..)
+        .unwrap_or("")
         .trim_start()
         .chars()
         .take_while(|c| c.is_alphanumeric())
@@ -353,16 +382,22 @@ fn numbers(text: &str) -> String {
         if before.is_some_and(|c| c.is_alphanumeric()) {
             return None;
         }
-        if char_after(text, m.end()).is_some_and(|c| c.is_alphanumeric()) {
+        if char_after(text, m.end()).is_some_and(|c| c.is_alphanumeric() || c == '@') {
             return None;
         }
         // Part of a dotted run of digits like a version ("2.3.1").
         let glued = |c: Option<char>, next: Option<char>| {
-            c.is_some_and(|c| c == '.' || c == ',') && next.is_some_and(|n| n.is_ascii_digit())
+            c.is_some_and(|c| c == '.' || c == ',') && next.is_some_and(|n| n.is_numeric())
         };
-        let before_that = text[..m.start()].chars().rev().nth(1);
-        if glued(before, before_that)
-            || glued(char_after(text, m.end()), text[m.end()..].chars().nth(1))
+        let before_that = text.get(..m.start())?.chars().rev().nth(1);
+        // A sign stands between a separator and the digits ("31,-2"): not glued.
+        // After a dot glued to a word ("www.00", "v.2") it is part of a token.
+        let dotted = before == Some('.') && before_that.is_some_and(|c| c.is_alphanumeric());
+        if (!s.starts_with('-') && (glued(before, before_that) || dotted))
+            || glued(
+                char_after(text, m.end()),
+                text.get(m.end()..)?.chars().nth(1),
+            )
         {
             return None;
         }
@@ -410,7 +445,9 @@ fn replace_caps(
     let mut out = String::with_capacity(text.len());
     let mut last = 0;
     for caps in regex.captures_iter(text) {
-        let m = caps.get(0).unwrap();
+        let Some(m) = caps.get(0) else {
+            continue;
+        };
         if let Some(rep) = f(text, &caps) {
             out.push_str(&text[last..m.start()]);
             out.push_str(&rep);
@@ -472,7 +509,8 @@ fn ordinal(n: u64, fem: bool) -> Option<String> {
             .iter()
             .map(|w| {
                 if fem {
-                    format!("{}a", &w[..w.len() - 1])
+                    w.strip_suffix('o')
+                        .map_or_else(|| w.to_string(), |stem| format!("{stem}a"))
                 } else {
                     w.to_string()
                 }
@@ -485,9 +523,9 @@ fn ordinal(n: u64, fem: bool) -> Option<String> {
 fn ordinals(text: &str) -> String {
     static ORD: Lazy<Regex> = Lazy::new(|| re(r"\b(\d{1,4})\s?([ºª°])"));
     replace_caps(text, &ORD, |text, c| {
-        let end = c.get(0).unwrap().end();
+        let end = c.get(0)?.end();
         // 24°C and 24 °F are temperatures.
-        let after = text[end..].trim_start();
+        let after = text.get(end..)?.trim_start();
         if c[2].eq("°") && (after.starts_with('C') || after.starts_with('F')) {
             return None;
         }
@@ -579,13 +617,20 @@ fn money(text: &str) -> String {
     static BARE: Lazy<Regex> =
         Lazy::new(|| re(r"(R\$|US\$|U\$|€)\s?(mil|milhões|milhão|bilhões|bilhão)?\b"));
     let text = replace_caps(text, &AMOUNT, |text, c| {
-        let start = c.get(0).unwrap().start();
+        let start = c.get(0)?.start();
         if &c[1] == "$" && char_before(text, start).is_some_and(|ch| ch.is_alphanumeric()) {
             return None;
         }
         Some(money_words(&c[1], &c[2], c.get(3).map(|m| m.as_str())))
     });
-    replace_caps(&text, &BARE, |_, c| {
+    replace_caps(&text, &BARE, |text, c| {
+        let m = c.get(0)?;
+        // Only a symbol standing alone: "U$€" or "R$abc" is not an amount.
+        let glued =
+            |ch: Option<char>| ch.is_some_and(|ch| ch.is_alphanumeric() || "$€".contains(ch));
+        if glued(char_before(text, m.start())) || glued(char_after(text, m.end())) {
+            return None;
+        }
         let (_, many) = currency(&c[1]);
         Some(match c.get(2).map(|m| m.as_str()) {
             Some("mil") => format!("mil {many}"),
@@ -626,8 +671,8 @@ fn money_words(symbol: &str, amount: &str, scale: Option<&str>) -> String {
             let frac_value = if frac.is_empty() {
                 0
             } else {
-                let padded = format!("{frac:0<3}");
-                padded[..3].parse::<u64>().unwrap_or(0)
+                let padded: String = format!("{frac:0<3}").chars().take(3).collect();
+                padded.parse::<u64>().unwrap_or(0)
             };
             return format!("{} {many}", cardinal(int * 1000 + frac_value, false));
         }
@@ -642,11 +687,8 @@ fn money_words(symbol: &str, amount: &str, scale: Option<&str>) -> String {
             ),
         };
     }
-    let cents = match frac.len() {
-        0 => 0,
-        1 => frac.parse::<u64>().unwrap_or(0) * 10,
-        _ => frac[..2].parse::<u64>().unwrap_or(0),
-    };
+    let cents_digits: String = format!("{frac:0<2}").chars().take(2).collect();
+    let cents = cents_digits.parse::<u64>().unwrap_or(0);
     let cents_words = |n: u64| {
         format!(
             "{} {}",
@@ -683,8 +725,10 @@ fn money_words(symbol: &str, amount: &str, scale: Option<&str>) -> String {
 fn percent(text: &str) -> String {
     static PCT: Lazy<Regex> = Lazy::new(|| re(&format!(r"({NUM})\s?%")));
     replace_caps(text, &PCT, |text, c| {
-        let start = c.get(0).unwrap().start();
-        if char_before(text, start).is_some_and(|ch| ch.is_alphanumeric()) {
+        let m = c.get(0)?;
+        if char_before(text, m.start()).is_some_and(|ch| ch.is_alphanumeric())
+            || glued_to_number(text, m.start(), c.get(1)?.end())
+        {
             return None;
         }
         Some(format!("{} por cento", number_words(&c[1], false)))
@@ -738,12 +782,14 @@ fn unit_pattern() -> String {
 fn units(text: &str) -> String {
     static UNIT: Lazy<Regex> = Lazy::new(|| re(&format!(r"(-?)({NUM})\s?({})", unit_pattern())));
     replace_caps(text, &UNIT, |text, c| {
-        let m = c.get(0).unwrap();
+        let m = c.get(0)?;
         let before = char_before(text, m.start());
-        if before.is_some_and(|ch| ch.is_alphanumeric()) {
+        if before.is_some_and(|ch| ch.is_alphanumeric())
+            || glued_to_number(text, m.start(), c.get(2)?.end())
+        {
             return None;
         }
-        if char_after(text, m.end()).is_some_and(|ch| ch.is_alphanumeric()) {
+        if char_after(text, m.end()).is_some_and(|ch| ch.is_alphanumeric() || ch == '@') {
             return None;
         }
         let (one, many) = unit_names(&c[3])?;
@@ -770,7 +816,10 @@ fn dimensions(text: &str) -> String {
         ))
     });
     replace_caps(text, &DIM, |text, c| {
-        if char_after(text, c.get(0).unwrap().end()).is_some_and(|ch| ch.is_alphanumeric()) {
+        let m = c.get(0)?;
+        if char_after(text, m.end()).is_some_and(|ch| ch.is_alphanumeric() || ch == '@')
+            || glued_to_number(text, m.start(), c.get(1)?.start())
+        {
             return None;
         }
         let unit = match c.get(3) {
@@ -875,13 +924,13 @@ fn hours(text: &str) -> String {
     static H: Lazy<Regex> = Lazy::new(|| re(r"\b(\d{1,2})h(\d{2})?\b"));
     static COLON: Lazy<Regex> = Lazy::new(|| re(r"\b(\d{1,2}):(\d{2})\b"));
     let text = replace_caps(text, &H, |text, c| {
-        let start = c.get(0).unwrap().start();
+        let start = c.get(0)?.start();
         let clock = CLOCK_WORDS.contains(&previous_word(text, start).as_str());
         let m = c.get(2).map_or(Some(0), |m| m.as_str().parse().ok())?;
         hour_words(c[1].parse().ok()?, m, clock)
     });
     replace_caps(&text, &COLON, |text, c| {
-        let end = c.get(0).unwrap().end();
+        let end = c.get(0)?.end();
         // "12:30:15" or "1:2" are not hours on the clock.
         if char_after(text, end).is_some_and(|ch| ch == ':' || ch.is_ascii_digit()) {
             return None;
@@ -964,7 +1013,7 @@ fn ids(text: &str) -> String {
 fn ranges(text: &str) -> String {
     static RANGE: Lazy<Regex> = Lazy::new(|| re(r"\b(\d{1,4})\s?-\s?(\d{1,4})\b"));
     replace_caps(text, &RANGE, |text, c| {
-        let m = c.get(0).unwrap();
+        let m = c.get(0)?;
         if char_before(text, m.start())
             .is_some_and(|ch| ch.is_alphanumeric() || ch == '.' || ch == '/' || ch == '-')
         {
@@ -973,6 +1022,9 @@ fn ranges(text: &str) -> String {
         if char_after(text, m.end())
             .is_some_and(|ch| ch.is_alphanumeric() || ch == '-' || ch == '/')
         {
+            return None;
+        }
+        if glued_to_number(text, m.start(), m.end()) {
             return None;
         }
         let a: u64 = c[1].parse().ok()?;
@@ -1029,25 +1081,25 @@ fn abbreviations(text: &str) -> String {
 }
 
 fn symbols(text: &str) -> String {
-    static AMP: Lazy<Regex> = Lazy::new(|| re(r"\s&\s"));
-    static PLUS: Lazy<Regex> = Lazy::new(|| re(r"(^|\s)\+(\s|\d)"));
-    static EQUALS: Lazy<Regex> = Lazy::new(|| re(r"\s=\s"));
+    static SYMBOL: Lazy<Regex> = Lazy::new(|| re(r"[&+=]"));
     static PER: Lazy<Regex> =
         Lazy::new(|| re(r"(\p{L})/(ano|mês|mes|dia|semana|hora|pessoa|unidade)\b"));
-    let s = AMP.replace_all(text, " e ");
-    let s = PLUS.replace_all(&s, |c: &Captures| {
-        let next = &c[2];
-        format!(
-            "{}mais{}",
-            &c[1],
-            if next.trim().is_empty() {
-                next.to_string()
-            } else {
-                format!(" {next}")
+    // The neighbors are looked at, not consumed, so "+ +2" reads both signs.
+    let s = replace_checked(text, &SYMBOL, |text, m| {
+        let before = char_before(text, m.start());
+        let after = char_after(text, m.end());
+        let spaced_before = before.is_none_or(char::is_whitespace);
+        let spaced_after = after.is_some_and(char::is_whitespace);
+        match m.as_str() {
+            "&" if spaced_before && spaced_after && before.is_some() => Some("e".into()),
+            "=" if spaced_before && spaced_after && before.is_some() => Some("igual a".into()),
+            "+" if spaced_before && spaced_after => Some("mais".into()),
+            "+" if spaced_before && after.is_some_and(|c| c.is_ascii_digit()) => {
+                Some("mais ".into())
             }
-        )
+            _ => None,
+        }
     });
-    let s = EQUALS.replace_all(&s, " igual a ");
     PER.replace_all(&s, "$1 por $2").into_owned()
 }
 
@@ -1129,7 +1181,7 @@ fn domains(text: &str) -> String {
         ))
     });
     replace_caps(text, &DOMAIN, |text, c| {
-        let m = c.get(0).unwrap();
+        let m = c.get(0)?;
         // "S.A" or a sentence glued to the next ("fim.Com") is not a domain.
         if c[2].chars().any(|ch| ch.is_uppercase())
             || c[1].chars().all(|ch| ch.is_uppercase() || ch == '.')
@@ -1226,19 +1278,18 @@ fn pronounceable(word: &str) -> bool {
             valid_onset(run)
         } else if last {
             match run.len() {
-                1 => CODAS.contains(&run.chars().next().unwrap()),
-                2 => {
-                    let mut it = run.chars();
-                    let (a, b) = (it.next().unwrap(), it.next().unwrap());
-                    (a == 'N' || a == 'R') && b == 'S'
-                }
+                1 => run.chars().next().is_some_and(|c| CODAS.contains(&c)),
+                2 => matches!(run.as_str(), "NS" | "RS"),
                 _ => false,
             }
         } else {
             match run.len() {
                 1 => true,
-                2 => valid_onset(run) || CODAS.contains(&run.chars().next().unwrap()),
-                3 => CODAS.contains(&run.chars().next().unwrap()) && valid_onset(&run[1..]),
+                2 => valid_onset(run) || run.chars().next().is_some_and(|c| CODAS.contains(&c)),
+                3 => {
+                    let mut it = run.chars();
+                    it.next().is_some_and(|c| CODAS.contains(&c)) && valid_onset(it.as_str())
+                }
                 _ => false,
             }
         };
@@ -1258,6 +1309,7 @@ fn acronyms(text: &str) -> String {
         if char_before(text, m.start()).is_some_and(|c| c.is_alphanumeric())
             || char_after(text, m.end()).is_some_and(|c| c.is_alphanumeric())
             || word.chars().all(|c| "IVX".contains(c))
+            || dotted_token(text, m.start(), m.end())
         {
             return None;
         }
@@ -1521,6 +1573,57 @@ mod tests {
             CASES.len(),
             failures.concat()
         );
+    }
+
+    /// Inputs that crashed the normalizer: Unicode digits glued to ASCII
+    /// ones, amounts too big for any integer.
+    #[test]
+    fn never_panics_on_reported_inputs() {
+        for input in ["1,١", "R$ 1,0١", "R$ 1,١", "3,٣%", "2ª١"] {
+            let once = normalize(input);
+            assert_eq!(normalize(&once), once, "from {input}");
+        }
+    }
+
+    /// Small deterministic generator (xorshift), so the property test needs
+    /// no extra crate and every failure is reproducible from its seed.
+    struct Rng(u64);
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0
+        }
+        fn pick<'a>(&mut self, items: &[&'a str]) -> &'a str {
+            items[(self.next() % items.len() as u64) as usize]
+        }
+    }
+
+    /// Random text made of the pieces the rules react to, plus Unicode
+    /// digits of other scripts, combining marks, emoji and huge numbers:
+    /// the normalizer never panics and a second pass changes nothing.
+    #[test]
+    fn random_text_never_panics_and_is_idempotent() {
+        const PIECES: &[&str] = &[
+            "R$", "US$", "U$", "€", "$", "%", "º", "ª", "°", "°C", "h", ":", "/", "-", ".", ",",
+            " ", " ", " ", "às", "das", "versão", "Version", "mil", "mi", "bi", "kg", "km/h", "m²",
+            "x", "GB", "ago", "mais", "de", "CPF", "IBGE", "fazer.ai", "www.", "@", "+", "=", "&",
+            "_", "SKU", "XIV", "Dom", "século", "pessoas", "doses", "0", "1", "2", "5", "9", "00",
+            "12", "31", "59", "99", "100", "1000", "2026", "1.234", "1.234,56", "0,5", "١", "٣",
+            "۵", "१", "１", "\u{0301}", "é", "ç", "Ä", "🎉", "\u{200d}", "ß", "İ",
+        ];
+        for seed in 1..=20000u64 {
+            let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+            let len = 1 + rng.next() % 12;
+            let text: String = (0..len).map(|_| rng.pick(PIECES)).collect();
+            let once = normalize(&text);
+            let twice = normalize(&once);
+            assert!(
+                twice == once,
+                "seed {seed}\n  in:    {text:?}\n  once:  {once:?}\n  twice: {twice:?}"
+            );
+        }
     }
 
     /// The text an LLM already wrote out, and the normalizer's own output,

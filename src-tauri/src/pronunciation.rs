@@ -94,17 +94,29 @@ fn find_matches<'r>(text: &str, rules: &'r [PronunciationRule]) -> Vec<(usize, u
 
     for (key, rule) in &prepared {
         let view = if rule.case_sensitive { &exact } else { &folded };
+        // Every unit offset where the term occurs, found in one linear
+        // pass, and how many segments before each one earlier rules
+        // claimed (this rule's own claims are all behind `c`).
+        let occurs = occurrences(&view.units, &key.units);
+        let mut claimed_before = Vec::with_capacity(count + 1);
+        claimed_before.push(0usize);
+        for taken in &claimed {
+            claimed_before.push(claimed_before.last().unwrap() + usize::from(*taken));
+        }
         let mut c = 0;
         while c < count {
             if claimed[c] || (key.starts_word && c > 0 && segments[c - 1].is_word) {
                 c += 1;
                 continue;
             }
-            let Some(k) = view.match_at(c, &key.units) else {
+            let Some(k) = occurs[view.first_unit[c]]
+                .then(|| view.end_segment(c, key.units.len()))
+                .flatten()
+            else {
                 c += 1;
                 continue;
             };
-            if claimed[c..k].iter().any(|taken| *taken)
+            if claimed_before[k] != claimed_before[c]
                 || (key.ends_word && k < count && segments[k].is_word)
             {
                 c += 1;
@@ -384,16 +396,48 @@ impl View {
         }
     }
 
-    /// If `term` matches starting at segment `start` and ends on a segment
-    /// boundary, return the exclusive end segment.
-    fn match_at(&self, start: usize, term: &[char]) -> Option<usize> {
-        let from = self.first_unit[start];
-        let to = from + term.len();
-        if to > self.units.len() || self.units[from..to] != *term {
-            return None;
-        }
-        self.segment_at_unit[to]
+    /// The exclusive end segment of `len` units starting at segment
+    /// `start`, if they end on a segment boundary.
+    fn end_segment(&self, start: usize, len: usize) -> Option<usize> {
+        let to = self.first_unit[start] + len;
+        self.segment_at_unit.get(to).copied().flatten()
     }
+}
+
+/// `found[i]` is whether `needle` occurs in `haystack` at offset `i`
+/// (Knuth-Morris-Pratt: linear in both lengths). One extra entry for the
+/// end, always `false`.
+fn occurrences(haystack: &[char], needle: &[char]) -> Vec<bool> {
+    let mut found = vec![false; haystack.len() + 1];
+    if needle.is_empty() || needle.len() > haystack.len() {
+        return found;
+    }
+    // failure[i]: length of the longest proper border of needle[..=i].
+    let mut failure = vec![0usize; needle.len()];
+    let mut k = 0;
+    for i in 1..needle.len() {
+        while k > 0 && needle[i] != needle[k] {
+            k = failure[k - 1];
+        }
+        if needle[i] == needle[k] {
+            k += 1;
+        }
+        failure[i] = k;
+    }
+    let mut k = 0;
+    for (i, c) in haystack.iter().enumerate() {
+        while k > 0 && *c != needle[k] {
+            k = failure[k - 1];
+        }
+        if *c == needle[k] {
+            k += 1;
+        }
+        if k == needle.len() {
+            found[i + 1 - k] = true;
+            k = failure[k - 1];
+        }
+    }
+    found
 }
 
 #[cfg(test)]
@@ -914,6 +958,42 @@ mod tests {
             "took {:?}",
             started.elapsed()
         );
+    }
+
+    #[test]
+    fn long_near_match_across_many_words_is_fast() {
+        // Every word starts a candidate, and each one matches almost the
+        // whole term before failing on its last letter.
+        let term = format!("{}z", "a ".repeat(50_000));
+        let text = "a ".repeat(300_000);
+        let rules = [rule(&term, "x")];
+        let started = std::time::Instant::now();
+        assert_eq!(apply(&text, &rules), text);
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(2),
+            "took {:?}",
+            started.elapsed()
+        );
+        // Matches are still found, and the longest rule still wins.
+        let text = format!("{term} a z");
+        let rules = [rule("a z", "y"), rule(&term, "x")];
+        assert_eq!(apply(&text, &rules), "x y");
+    }
+
+    #[test]
+    fn occurrences_finds_overlapping_matches() {
+        let chars = |s: &str| s.chars().collect::<Vec<_>>();
+        let at = |hay: &str, needle: &str| -> Vec<usize> {
+            occurrences(&chars(hay), &chars(needle))
+                .iter()
+                .enumerate()
+                .filter_map(|(i, f)| f.then_some(i))
+                .collect()
+        };
+        assert_eq!(at("aaa", "aa"), [0, 1]);
+        assert_eq!(at("abababc", "ababc"), [2]);
+        assert_eq!(at("abc", "abcd"), Vec::<usize>::new());
+        assert_eq!(at("xyz", "z"), [2]);
     }
 
     #[test]

@@ -23,7 +23,9 @@ Regras:
 - Dinheiro por extenso: \"R$ 0,00\" vira \"zero reais\", \"R$ 1.234,56\" vira \"mil duzentos e trinta e quatro reais e cinquenta e seis centavos\", \"US$ 139\" vira \"cento e trinta e nove dólares\", \"€ 20\" vira \"vinte euros\".
 - Números por extenso quando a leitura literal soaria estranha: porcentagens (\"15%\" vira \"quinze por cento\"), ordinais (\"1º\" vira \"primeiro\"), decimais com vírgula, intervalos (\"10-20\" vira \"de dez a vinte\"), anos (\"2026\" vira \"dois mil e vinte e seis\").
 - Datas e horas por extenso: \"27/11/2026\" vira \"vinte e sete de novembro de dois mil e vinte e seis\", \"14h30\" vira \"catorze e trinta\".
-- Siglas: soletre as que se leem letra por letra (\"CPF\" vira \"cê pê efe\", \"API\" vira \"a pê i\") e mantenha as que se leem como palavra (\"ONU\", \"FIFA\").
+- Sequências de dígitos que identificam algo (telefone, CPF, CNPJ, CEP, conta, protocolo) não são quantidades: leia em grupos curtos, dígito a dígito, seguindo a pontuação original, e diga \"barra\" e \"traço\" onde houver. \"(34) 99999-1234\" vira \"trinta e quatro, nove nove nove nove nove, um dois três quatro\". \"123.456.789-09\" vira \"um dois três, quatro cinco seis, sete oito nove, traço zero nove\". \"12.345.678/0001-90\" vira \"um dois, três quatro cinco, seis sete oito, barra zero zero zero um, traço nove zero\". \"38400-100\" vira \"três oito quatro zero zero, traço um zero zero\".
+- Siglas que não se pronunciam como palavra: soletre letra a letra pelo nome das letras (\"LGPD\" vira \"ele gê pê dê\", \"DPO\" vira \"dê pê ó\", \"GPU\" vira \"gê pê u\", \"CNPJ\" vira \"cê ene pê jota\", \"CPF\" vira \"cê pê efe\", \"API\" vira \"a pê i\").
+- Siglas que se pronunciam como palavra ficam como estão, para serem lidas como palavra (\"ONU\", \"Unesco\", \"FIFA\", \"Petrobras\").
 - URL e e-mail: diga só o endereço principal de forma natural (\"https://www.exemplo.com.br/pagina?id=3\" vira \"exemplo ponto com ponto br\"), sem protocolo, caminho ou parâmetros.
 - Markdown e símbolos: remova a marcação (asteriscos, cerquilhas, crases, colchetes e parênteses de links) e mantenha o texto. Troque símbolos por palavras (\"&\" vira \"e\", \"+\" vira \"mais\", \"x\" entre números vira \"por\").
 - Lista: transforme cada item numa frase curta terminada em ponto, para haver pausa entre os itens.
@@ -438,7 +440,24 @@ mod tests {
     fn default_prompt_covers_the_reading_cases() {
         let prompt = DEFAULT_SYSTEM_PROMPT;
         for needle in [
-            "R$ 0,00", "US$ 139", "data", "sigla", "URL", "markdown", "lista",
+            "R$ 0,00",
+            "US$ 139",
+            "data",
+            "sigla",
+            "URL",
+            "markdown",
+            "lista",
+            "telefone",
+            "CPF",
+            "CNPJ",
+            "CEP",
+            "dígito a dígito",
+            "LGPD",
+            "DPO",
+            "GPU",
+            "ONU",
+            "Unesco",
+            "sem resumir",
         ] {
             assert!(
                 prompt.to_lowercase().contains(&needle.to_lowercase()),
@@ -446,6 +465,7 @@ mod tests {
             );
         }
         assert!(!prompt.contains('—') && !prompt.contains('–'));
+        assert!(!prompt.contains(';'));
     }
 
     #[test]

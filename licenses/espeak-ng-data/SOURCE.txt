@@ -1,0 +1,16 @@
+eSpeak NG 1.52.0 data
+
+The files in src-tauri/resources/espeak-ng-data are a subset (the languages
+the app reads) of, and each byte-identical to, the
+espeak-ng-data directory of the Homebrew bottle espeak-ng 1.52.0
+(arm64_sequoia, sha256 330873deca13228ec98927f86fb4e18e990e8707f888aaf665b6e12a55efaf47).
+licenses/espeak-ng-data/SHA256SUMS lists each file, and a unit test fails
+when the data changes without this record.
+
+That bottle is built by the Homebrew formula at
+https://github.com/Homebrew/homebrew-core/blob/e1f90b3bf981eb44d7d3d797533639776be630c5/Formula/e/espeak-ng.rb
+from the unpatched upstream source:
+  https://github.com/espeak-ng/espeak-ng/archive/refs/tags/1.52.0.tar.gz
+  sha256 bb4338102ff3b49a81423da8a1a158b420124b055b60fa76cfb4b18677130a23
+The data is compiled from the dictsource and phsource directories of that
+archive by its own build (espeak-ng --compile).

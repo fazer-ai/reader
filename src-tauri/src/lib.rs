@@ -526,7 +526,8 @@ pub fn run() {
         .expect("error while running tauri application");
 }
 
-#[cfg(test)]
+// Same gate as `export_bindings`, so release-profile tests compile.
+#[cfg(all(test, debug_assertions))]
 mod bindings_tests {
     /// Regenerates `src/bindings.ts` without launching the app:
     /// `cargo test --lib export_bindings -- --ignored`.

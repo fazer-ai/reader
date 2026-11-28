@@ -315,16 +315,7 @@ fn segment(text: &str) -> Vec<Segment> {
             start,
             end,
             canonical: canonical_grapheme(grapheme),
-            // Classified by its base character, past any Prepend ones
-            // (U+0600 before a digit is a digit): a symbol followed by a
-            // variation selector (a mark) is still a symbol. A mark that
-            // starts its own grapheme (nothing to attach to) counts as a
-            // word character. A grapheme of Prepend characters only is
-            // classified by them (U+0D4E is a letter).
-            is_word: match grapheme.chars().find(|c| !is_prepend(*c)) {
-                Some(base) => is_word_char(base),
-                None => grapheme.chars().any(is_word_char),
-            },
+            is_word: grapheme_is_word(grapheme),
         });
     }
     segments
@@ -348,6 +339,22 @@ fn fold_case(canonical: &str) -> impl Iterator<Item = char> + '_ {
         .chars()
         .flat_map(char::to_lowercase)
         .map(|c| if c == '\u{03C2}' { '\u{03C3}' } else { c })
+}
+
+/// Whether a grapheme counts as a word character: a leading Prepend
+/// character that is a letter (U+0D4E) makes it one, whatever follows in
+/// the grapheme; otherwise its base character (the first past the Prepend
+/// ones: U+0600 before a digit is a digit) decides, so a symbol followed by
+/// a variation selector (a mark) is still a symbol. A mark that starts its
+/// own grapheme (nothing to attach to) counts as a word character.
+fn grapheme_is_word(grapheme: &str) -> bool {
+    let mut chars = grapheme.chars().peekable();
+    while let Some(c) = chars.next_if(|c| is_prepend(*c)) {
+        if is_word_char(c) {
+            return true;
+        }
+    }
+    chars.next().is_some_and(is_word_char)
 }
 
 /// Grapheme_Cluster_Break=Prepend (Unicode 16): characters that join the
@@ -645,6 +652,10 @@ mod tests {
         // U+0D4E (Malayalam letter dot reph) at the end is a letter.
         assert_eq!(apply("cat\u{D4E}", &rules), "cat\u{D4E}");
         assert_eq!(apply("cat\u{600}", &rules), "gato\u{600}");
+        // A Prepend letter keeps its grapheme a word even when punctuation
+        // follows it in the same grapheme.
+        assert_eq!(apply("cat\u{D4E}!", &rules), "cat\u{D4E}!");
+        assert_eq!(apply("cat\u{600}!", &rules), "gato\u{600}!");
         // Before a symbol it does not make a word character either.
         let rules = [rule("\u{2600}\u{FE0F}", "sol")];
         assert_eq!(apply("Sol\u{2600}\u{FE0F}", &rules), "Solsol");

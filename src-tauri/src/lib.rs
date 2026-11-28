@@ -19,6 +19,7 @@ mod text_normalization;
 mod text_rules;
 mod tray;
 mod tray_i18n;
+mod updates;
 mod utils;
 
 use cli::CliArgs;
@@ -223,7 +224,7 @@ fn initialize_core_logic(
             }
             "check_updates" => {
                 let settings = settings::get_settings(app);
-                if settings.update_checks_enabled {
+                if updates::ENABLED && settings.update_checks_enabled {
                     show_main_window(app);
                     let _ = app.emit("check-for-updates", ());
                 }
@@ -286,7 +287,7 @@ fn initialize_core_logic(
 #[specta::specta]
 fn trigger_update_check(app: AppHandle) -> Result<(), String> {
     let settings = settings::get_settings(&app);
-    if !settings.update_checks_enabled {
+    if !updates::ENABLED || !settings.update_checks_enabled {
         return Ok(());
     }
     app.emit("check-for-updates", ())
@@ -445,7 +446,7 @@ pub fn run() {
         }))
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_process::init())
-        .plugin(tauri_plugin_updater::Builder::new().build())
+        // No updater plugin until fazer.ai reader has its own feed (see `updates`).
         .plugin(tauri_plugin_os::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_macos_permissions::init())

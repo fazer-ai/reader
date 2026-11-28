@@ -120,21 +120,22 @@ pub fn update_tray_menu(app: &AppHandle, locale: Option<&str>) {
         .expect("failed to create quit item");
     let separator = || PredefinedMenuItem::separator(app).expect("failed to create separator");
 
-    let menu = Menu::with_items(
-        app,
-        &[
-            &version_i,
-            &separator(),
-            &copy_last_text_i,
-            &unload_model_i,
-            &separator(),
-            &settings_i,
-            &check_updates_i,
-            &separator(),
-            &quit_i,
-        ],
-    )
-    .expect("failed to create menu");
+    let (separator_1, separator_2, separator_3) = (separator(), separator(), separator());
+    let mut items: Vec<&dyn tauri::menu::IsMenuItem<tauri::Wry>> = vec![
+        &version_i,
+        &separator_1,
+        &copy_last_text_i,
+        &unload_model_i,
+        &separator_2,
+        &settings_i,
+    ];
+    // No update feed of our own yet (see `updates`).
+    if crate::updates::ENABLED {
+        items.push(&check_updates_i);
+    }
+    items.push(&separator_3);
+    items.push(&quit_i);
+    let menu = Menu::with_items(app, &items).expect("failed to create menu");
 
     let tray = app.state::<TrayIcon>();
     let _ = tray.set_menu(Some(menu));

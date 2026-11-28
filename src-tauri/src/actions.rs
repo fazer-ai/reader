@@ -60,12 +60,33 @@ impl ShortcutAction for TestAction {
 // Speak Action — reads selected text via macOS Accessibility API and speaks it with Kokoro TTS.
 struct SpeakAction;
 
+/// Serializes AX reads: a bounded read sets the process-wide AX timeout
+/// for its focused-element lookup and restores the default afterwards.
+#[cfg(target_os = "macos")]
+static AX_READ_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Seconds left of an AX read's `limit` after `elapsed`, `None` once spent.
+#[cfg(target_os = "macos")]
+fn ax_budget_left(limit: std::time::Duration, elapsed: std::time::Duration) -> Option<f32> {
+    let left = limit.checked_sub(elapsed)?;
+    (left >= std::time::Duration::from_millis(1)).then(|| left.as_secs_f32())
+}
+
+/// Whether the focused element belongs to this app (its overlay or
+/// windows): the continuation never reads its own text back.
+#[cfg(target_os = "macos")]
+fn is_own_pid(pid: i32) -> bool {
+    u32::try_from(pid).is_ok_and(|pid| pid == std::process::id())
+}
+
 /// Read the currently selected text using the macOS Accessibility API.
 /// Does not touch the clipboard. Returns `None` when nothing is selected or
-/// accessibility is unavailable. `timeout_secs` bounds the wait on the
-/// focused app (the system default is several seconds).
+/// accessibility is unavailable. With `limit` (the continuation), both AX
+/// queries share that time budget, the read fails if the timeout cannot be
+/// set, and a selection in this app is ignored. Without it the system
+/// default timeout applies (several seconds).
 #[cfg(target_os = "macos")]
-fn get_selected_text(timeout_secs: Option<f32>) -> Option<String> {
+fn get_selected_text(limit: Option<std::time::Duration>) -> Option<String> {
     use std::ffi::{c_char, c_void, CStr};
     use std::ptr;
 
@@ -77,6 +98,7 @@ fn get_selected_text(timeout_secs: Option<f32>) -> Option<String> {
         fn AXUIElementCreateSystemWide() -> Ptr;
         fn AXUIElementCopyAttributeValue(element: Ptr, attribute: Ptr, value: *mut Ptr) -> i32;
         fn AXUIElementSetMessagingTimeout(element: Ptr, timeout_secs: f32) -> i32;
+        fn AXUIElementGetPid(element: Ptr, pid: *mut i32) -> i32;
     }
 
     #[link(name = "CoreFoundation", kind = "framework")]
@@ -115,24 +137,46 @@ fn get_selected_text(timeout_secs: Option<f32>) -> Option<String> {
             .map(str::to_owned)
     }
 
+    let _ax_guard = AX_READ_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let started = std::time::Instant::now();
+
     unsafe {
         let system = AXUIElementCreateSystemWide();
         if system.is_null() {
             return None;
         }
 
+        // The timeout set on the system-wide element is the process-wide
+        // one: it bounds the focused-element lookup, and is reset to the
+        // default (0) right after, under `AX_READ_LOCK`.
+        if let Some(limit) = limit {
+            if AXUIElementSetMessagingTimeout(system, limit.as_secs_f32()) != 0 {
+                CFRelease(system);
+                return None;
+            }
+        }
         let focused_attr = cf_str(b"AXFocusedUIElement");
         let mut focused: Ptr = ptr::null_mut();
         let err = AXUIElementCopyAttributeValue(system, focused_attr, &mut focused);
         CFRelease(focused_attr);
+        if limit.is_some() {
+            AXUIElementSetMessagingTimeout(system, 0.0);
+        }
         CFRelease(system);
         if err != 0 || focused.is_null() {
             return None;
         }
 
-        if let Some(timeout) = timeout_secs {
-            // Per element: the global timeout of the shortcut's reads stays.
-            AXUIElementSetMessagingTimeout(focused, timeout);
+        if let Some(limit) = limit {
+            let mut pid: i32 = 0;
+            let own = AXUIElementGetPid(focused, &mut pid) == 0 && is_own_pid(pid);
+            // What is left of the budget, on this element only.
+            let set = ax_budget_left(limit, started.elapsed())
+                .is_some_and(|left| AXUIElementSetMessagingTimeout(focused, left) == 0);
+            if own || !set {
+                CFRelease(focused);
+                return None;
+            }
         }
 
         let text_attr = cf_str(b"AXSelectedText");
@@ -158,7 +202,7 @@ pub fn selection_for_shortcut(source: &dyn SelectionSource) -> Option<String> {
         if delay_ms > 0 {
             std::thread::sleep(std::time::Duration::from_millis(delay_ms));
         }
-        if let Some(text) = source.clean_selection() {
+        if let Some(text) = source.shortcut_clean_selection() {
             return Some(text);
         }
     }
@@ -299,9 +343,10 @@ pub fn clean_selection_supported() -> bool {
     cfg!(any(target_os = "macos", target_os = "linux"))
 }
 
-/// Deadline the continuation gives the focused app to answer the AX query.
+/// Budget the continuation gives the focused app to answer both AX queries
+/// (under the selection read's own deadline).
 #[cfg(target_os = "macos")]
-const CONTINUATION_AX_TIMEOUT_SECS: f32 = 0.25;
+const CONTINUATION_AX_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(250);
 
 /// The selection of the app in front.
 pub struct PlatformSelection {
@@ -318,7 +363,7 @@ impl SelectionSource for PlatformSelection {
     fn clean_selection(&self) -> Option<String> {
         #[cfg(target_os = "macos")]
         {
-            get_selected_text(Some(CONTINUATION_AX_TIMEOUT_SECS))
+            get_selected_text(Some(CONTINUATION_AX_TIMEOUT))
         }
         #[cfg(target_os = "linux")]
         {
@@ -328,6 +373,11 @@ impl SelectionSource for PlatformSelection {
         {
             None
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn shortcut_clean_selection(&self) -> Option<String> {
+        get_selected_text(None)
     }
 
     fn clipboard_selection(&self) -> Option<String> {
@@ -491,5 +541,26 @@ mod tests {
             None
         );
         assert_eq!(prefer_copied_then_primary(None, || None), None);
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod macos_tests {
+    use super::{ax_budget_left, is_own_pid};
+    use std::time::Duration;
+
+    #[test]
+    fn ax_budget_discounts_the_time_already_spent() {
+        let limit = Duration::from_millis(250);
+        let left = ax_budget_left(limit, Duration::from_millis(100)).unwrap();
+        assert!((left - 0.15).abs() < 1e-3, "{left}");
+        assert_eq!(ax_budget_left(limit, Duration::from_millis(250)), None);
+        assert_eq!(ax_budget_left(limit, Duration::from_millis(400)), None);
+    }
+
+    #[test]
+    fn the_app_recognizes_its_own_selection() {
+        assert!(is_own_pid(std::process::id() as i32));
+        assert!(!is_own_pid(1));
     }
 }

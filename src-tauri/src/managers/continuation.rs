@@ -30,6 +30,13 @@ pub trait SelectionSource: Send + Sync {
     /// The selection, read without touching the clipboard or sending keys.
     /// `None` when nothing is selected or the platform has no clean read.
     fn clean_selection(&self) -> Option<String>;
+    /// The clean read the speak shortcut tries first, without the
+    /// continuation's time budget and own-app filter. (Only macOS's
+    /// shortcut tries a clean read first.)
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    fn shortcut_clean_selection(&self) -> Option<String> {
+        self.clean_selection()
+    }
     /// The selection through a synthetic copy (Cmd+C, Ctrl+C) and the
     /// clipboard. Only the shortcut may use it, never a continuation.
     fn clipboard_selection(&self) -> Option<String>;

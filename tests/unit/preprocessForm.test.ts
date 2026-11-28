@@ -525,6 +525,11 @@ describe("backend errors", () => {
         "The system keychain did not answer in time. The change is saved if it answers later; open these settings again to check.",
       ),
     ).toEqual({ key: "settings.preprocess.errors.keychainTimeout" });
+    expect(
+      describeBackendError(
+        "Another save is still waiting for the system keychain. Nothing was changed: try again.",
+      ),
+    ).toEqual({ key: "settings.preprocess.errors.saveExpired" });
   });
 
   test("anything else is shown as it came, never dropped", () => {

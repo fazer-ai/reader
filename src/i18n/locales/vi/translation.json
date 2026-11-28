@@ -309,6 +309,7 @@
         "keychainRemove": "Could not remove the key from the system keychain. Detail: {{detail}}",
         "keychainRead": "Could not read the key from the system keychain. Detail: {{detail}}",
         "keychainTimeout": "The system keychain did not answer in time. If it answers later, the change is saved: open this screen again to check.",
+        "saveExpired": "An earlier save is still waiting for the system keychain, so nothing was changed. Try again.",
         "keyOriginChanged": "The saved key only works with {{origin}}. Type a new key for this server or choose to go without one.",
         "keyNeedsUrl": "Enter a valid base URL before the API key. The key is tied to that server.",
         "urlCredentials": "The base URL must not contain a user name or password. Put the key in the API key field.",

@@ -388,6 +388,11 @@ export const describeBackendError = (error: unknown): Message => {
   if (raw.startsWith("The system keychain did not answer in time.")) {
     return { key: `${P}.errors.keychainTimeout` };
   }
+  if (
+    raw.startsWith("Another save is still waiting for the system keychain.")
+  ) {
+    return { key: `${P}.errors.saveExpired` };
+  }
   for (const [pattern, name] of KEYCHAIN_ERRORS) {
     const match = pattern.exec(raw);
     if (match) {

@@ -309,6 +309,7 @@
         "keychainRemove": "Não foi possível remover a chave do chaveiro do sistema. Detalhe: {{detail}}",
         "keychainRead": "Não foi possível ler a chave do chaveiro do sistema. Detalhe: {{detail}}",
         "keychainTimeout": "O chaveiro do sistema não respondeu a tempo. Se ele responder depois, a mudança é salva: abra esta tela de novo para conferir.",
+        "saveExpired": "Um salvamento anterior ainda espera o chaveiro do sistema, então nada mudou. Tente de novo.",
         "keyOriginChanged": "A chave salva só vale para {{origin}}. Digite uma nova chave para este servidor ou escolha ficar sem chave.",
         "keyNeedsUrl": "Informe uma URL base válida antes da chave de API. A chave fica vinculada a esse servidor.",
         "urlCredentials": "A URL base não pode ter usuário nem senha. Coloque a chave no campo de chave de API.",

@@ -17,6 +17,25 @@ use crate::managers::model::{
     hf_file_url, size_mb, EngineType, HfSibling, ModelComponent, ModelInfo,
 };
 
+/// How the caller steers a streaming synthesis.
+pub struct StreamControl<'a> {
+    /// False once the synthesis should stop (stop, model switch).
+    pub keep_going: &'a dyn Fn() -> bool,
+    /// False while the player has no room for more audio: a streaming
+    /// engine waits before reading more.
+    pub has_room: &'a dyn Fn() -> bool,
+}
+
+impl StreamControl<'_> {
+    /// Never stops, always has room.
+    pub fn unbounded() -> StreamControl<'static> {
+        StreamControl {
+            keep_going: &|| true,
+            has_room: &|| true,
+        }
+    }
+}
+
 /// A loaded model that can turn text into audio.
 pub trait SpeechEngine: Send {
     fn list_voices(&self) -> Vec<String>;
@@ -36,9 +55,10 @@ pub trait SpeechEngine: Send {
 
     /// Synthesizes `text`, handing audio to `on_audio` (mono samples and
     /// their sample rate) as it becomes available. Engines that stream call
-    /// it several times, from the first audio on, and return promptly once
-    /// `keep_going` turns false; the default hands over the whole result of
-    /// [`SpeechEngine::synthesize`] at once.
+    /// it several times, from the first audio on, return promptly once
+    /// `control.keep_going` turns false, and wait (without blocking their
+    /// deadline) while `control.has_room` is false. The default hands over
+    /// the whole result of [`SpeechEngine::synthesize`] at once.
     fn synthesize_streaming(
         &mut self,
         text: &str,
@@ -46,7 +66,7 @@ pub trait SpeechEngine: Send {
         style_index: usize,
         speed: f32,
         on_audio: &mut openai_compatible::AudioSink<'_>,
-        _keep_going: &dyn Fn() -> bool,
+        _control: &StreamControl<'_>,
     ) -> Result<(), String> {
         let result = self.synthesize(text, voice, style_index, speed)?;
         if !result.samples.is_empty() {

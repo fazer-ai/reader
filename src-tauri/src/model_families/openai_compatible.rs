@@ -23,11 +23,12 @@ use std::time::Duration;
 use futures_util::StreamExt;
 use tts_rs::SynthesisResult;
 
-use super::{HfRepo, LoadContext, ModelFamily, SpeechEngine};
+use super::{HfRepo, LoadContext, ModelFamily, SpeechEngine, StreamControl};
 use crate::managers::model::{EngineType, ModelInfo};
 
 use super::remote_config::{
     is_loopback, load_engine_config, validate, validate_config, AudioFormat, KeyringStore, UiError,
+    MAX_PCM_SAMPLE_RATE, MIN_PCM_SAMPLE_RATE,
 };
 pub use super::remote_config::{RemoteConfig, CONFIG_FILE};
 
@@ -340,13 +341,14 @@ fn body_kind(content_type: Option<&str>) -> BodyKind {
 /// for it and the server supports it, else fetching a whole WAV. A PCM
 /// request the server refuses or answers in another format is retried as
 /// WAV, and the server is remembered (see [`PCM_UNSUPPORTED`]).
-async fn fetch_audio<F: FnMut(Vec<f32>, u32) + ?Sized>(
+async fn fetch_audio<F: FnMut(Vec<f32>, u32) + ?Sized, H: Fn() -> bool + ?Sized>(
     client: &reqwest::Client,
     config: &RemoteConfig,
     text: &str,
     speed: f32,
     max_bytes: u64,
     on_audio: &mut F,
+    has_room: &H,
 ) -> Result<Fetched, FetchError> {
     if !streams_pcm(config) {
         return fetch_once(
@@ -357,6 +359,7 @@ async fn fetch_audio<F: FnMut(Vec<f32>, u32) + ?Sized>(
             AudioFormat::Wav,
             max_bytes,
             on_audio,
+            has_room,
         )
         .await;
     }
@@ -368,6 +371,7 @@ async fn fetch_audio<F: FnMut(Vec<f32>, u32) + ?Sized>(
         AudioFormat::Pcm,
         max_bytes,
         on_audio,
+        has_room,
     )
     .await;
     match pcm {
@@ -383,6 +387,7 @@ async fn fetch_audio<F: FnMut(Vec<f32>, u32) + ?Sized>(
                 AudioFormat::Wav,
                 max_bytes,
                 on_audio,
+                has_room,
             )
             .await;
             if wav.is_ok() {
@@ -405,11 +410,13 @@ async fn fetch_audio<F: FnMut(Vec<f32>, u32) + ?Sized>(
         AudioFormat::Wav,
         max_bytes,
         on_audio,
+        has_room,
     )
     .await
 }
 
-async fn fetch_once<F: FnMut(Vec<f32>, u32) + ?Sized>(
+#[allow(clippy::too_many_arguments)]
+async fn fetch_once<F: FnMut(Vec<f32>, u32) + ?Sized, H: Fn() -> bool + ?Sized>(
     client: &reqwest::Client,
     config: &RemoteConfig,
     text: &str,
@@ -417,6 +424,7 @@ async fn fetch_once<F: FnMut(Vec<f32>, u32) + ?Sized>(
     format: AudioFormat,
     max_bytes: u64,
     on_audio: &mut F,
+    has_room: &H,
 ) -> Result<Fetched, FetchError> {
     let mut request = client
         .post(endpoint_url(&config.base_url, &["audio", "speech"]))
@@ -446,7 +454,14 @@ async fn fetch_once<F: FnMut(Vec<f32>, u32) + ?Sized>(
         )),
         (AudioFormat::Pcm, BodyKind::OtherAudio) => Err(FetchError::FormatIgnored),
         (AudioFormat::Pcm, BodyKind::Pcm) => {
-            stream_pcm(response, config.pcm_sample_rate, max_bytes, on_audio).await
+            stream_pcm(
+                response,
+                config.pcm_sample_rate,
+                max_bytes,
+                on_audio,
+                has_room,
+            )
+            .await
         }
         _ => read_whole(response, max_bytes).await.map(Fetched::Wav),
     }
@@ -469,17 +484,14 @@ fn pcm16_to_f32(bytes: &[u8]) -> Vec<f32> {
 
 /// Hands PCM to `on_audio` as it arrives. A body that turns out to be a WAV
 /// file (some servers send one for any format) is read whole instead.
-async fn stream_pcm<F: FnMut(Vec<f32>, u32) + ?Sized>(
+async fn stream_pcm<F: FnMut(Vec<f32>, u32) + ?Sized, H: Fn() -> bool + ?Sized>(
     response: reqwest::Response,
     sample_rate: u32,
     max_bytes: u64,
     on_audio: &mut F,
+    has_room: &H,
 ) -> Result<Fetched, FetchError> {
-    if sample_rate == 0 {
-        return Err(FetchError::BadAudio(
-            "PCM sample rate must be above 0".into(),
-        ));
-    }
+    check_sample_rate(sample_rate).map_err(FetchError::BadAudio)?;
     let batch_bytes = ((u64::from(sample_rate) * 2 * PCM_BATCH_MS / 1000).max(2) & !1) as usize;
     let mut body = std::pin::pin!(response.bytes_stream());
     let mut pending: Vec<u8> = Vec::new();
@@ -487,6 +499,12 @@ async fn stream_pcm<F: FnMut(Vec<f32>, u32) + ?Sized>(
     let mut sniffed = false;
     let mut handed_over = false;
     loop {
+        // Backpressure: while the player is far ahead, the body is not
+        // read. The wait is asynchronous, so the request's deadline and a
+        // stop still end it.
+        while !has_room() {
+            tokio::time::sleep(CANCEL_POLL).await;
+        }
         let chunk = match body.next().await {
             Some(chunk) => chunk.map_err(network_error)?,
             None => break,
@@ -592,7 +610,15 @@ pub async fn test_synthesis(config: &RemoteConfig, text: &str) -> Result<Synthes
             samples.extend_from_slice(&piece);
         };
         bounded(
-            fetch_audio(&client, config, text, 1.0, MAX_RESPONSE_BYTES, &mut collect),
+            fetch_audio(
+                &client,
+                config,
+                text,
+                1.0,
+                MAX_RESPONSE_BYTES,
+                &mut collect,
+                &|| true,
+            ),
             deadline,
             &|| true,
         )
@@ -643,7 +669,7 @@ impl SpeechEngine for RemoteEngine {
                 sample_rate = rate;
                 samples.extend_from_slice(&piece);
             },
-            &|| true,
+            &StreamControl::unbounded(),
         )?;
         Ok(SynthesisResult {
             samples,
@@ -658,7 +684,7 @@ impl SpeechEngine for RemoteEngine {
         _style_index: usize,
         speed: f32,
         on_audio: &mut AudioSink<'_>,
-        keep_going: &dyn Fn() -> bool,
+        control: &StreamControl<'_>,
     ) -> Result<(), String> {
         if let Some(path) = self.config_path.as_deref() {
             if !path.is_file() {
@@ -677,9 +703,10 @@ impl SpeechEngine for RemoteEngine {
                 speed,
                 self.max_response_bytes,
                 on_audio,
+                control.has_room,
             ),
             deadline,
-            keep_going,
+            control.keep_going,
         ))
         .map_err(|e| e.into_engine_error(self.config.timeout_secs))?;
         if let Fetched::Wav(bytes) = fetched {
@@ -692,12 +719,25 @@ impl SpeechEngine for RemoteEngine {
     }
 }
 
+/// Audio is accepted only at the sample rates the settings accept for PCM:
+/// a rate far from the read's would expand hugely when resampled.
+fn check_sample_rate(rate: u32) -> Result<(), String> {
+    if (MIN_PCM_SAMPLE_RATE..=MAX_PCM_SAMPLE_RATE).contains(&rate) {
+        Ok(())
+    } else {
+        Err(format!(
+            "unsupported sample rate ({rate} Hz, expected {MIN_PCM_SAMPLE_RATE} to {MAX_PCM_SAMPLE_RATE})"
+        ))
+    }
+}
+
 /// Decode a WAV body into mono f32 samples.
 pub fn decode_wav(bytes: &[u8]) -> Result<SynthesisResult, String> {
     let mut reader =
         hound::WavReader::new(Cursor::new(bytes)).map_err(|e| format!("not a WAV body: {}", e))?;
     let spec = reader.spec();
-    if spec.sample_rate == 0 || spec.channels == 0 {
+    check_sample_rate(spec.sample_rate)?;
+    if spec.channels == 0 {
         return Err(format!(
             "invalid WAV header ({} Hz, {} channels)",
             spec.sample_rate, spec.channels
@@ -1249,6 +1289,14 @@ mod tests {
         engine: &mut RemoteEngine,
         keep_going: &dyn Fn() -> bool,
     ) -> (Result<(), String>, Vec<Piece>) {
+        stream_with_room(engine, keep_going, &|| true)
+    }
+
+    fn stream_with_room(
+        engine: &mut RemoteEngine,
+        keep_going: &dyn Fn() -> bool,
+        has_room: &dyn Fn() -> bool,
+    ) -> (Result<(), String>, Vec<Piece>) {
         let mut pieces = Vec::new();
         let result = engine.synthesize_streaming(
             "Olá.",
@@ -1256,9 +1304,83 @@ mod tests {
             0,
             1.0,
             &mut |samples, rate| pieces.push((std::time::Instant::now(), samples, rate)),
-            keep_going,
+            &StreamControl {
+                keep_going,
+                has_room,
+            },
         );
         (result, pieces)
+    }
+
+    #[test]
+    fn no_room_pauses_the_body_read_and_the_deadline_still_ends_it() {
+        let pieces = (0..50)
+            .map(|_| (Duration::from_millis(20), pcm(&[0; 240])))
+            .collect();
+        let (url, _served) = scripted_server(vec![Scripted::ok("audio/pcm", pieces)]);
+        let mut c = config(&url, None);
+        c.timeout_secs = 1;
+        let mut engine = RemoteEngine::new(c, None).unwrap();
+        let started = std::time::Instant::now();
+        // The player stays full after the first piece.
+        let handed = std::sync::atomic::AtomicUsize::new(0);
+        let (result, got) = {
+            let mut pieces = Vec::new();
+            let result = engine.synthesize_streaming(
+                "Olá.",
+                "v",
+                0,
+                1.0,
+                &mut |samples, _| {
+                    handed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    pieces.push(samples)
+                },
+                &StreamControl {
+                    keep_going: &|| true,
+                    has_room: &|| handed.load(std::sync::atomic::Ordering::SeqCst) == 0,
+                },
+            );
+            (result, pieces)
+        };
+        assert!(result.unwrap_err().contains("timed out"));
+        assert_eq!(got.len(), 1, "nothing read while there was no room");
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "{:?}",
+            started.elapsed()
+        );
+    }
+
+    #[test]
+    fn reading_resumes_when_the_player_has_room_again() {
+        let pieces = (0..3).map(|_| (Duration::ZERO, pcm(&[0; 240]))).collect();
+        let (url, _served) = scripted_server(vec![Scripted::ok("audio/pcm", pieces)]);
+        let room_at = std::time::Instant::now() + Duration::from_millis(300);
+        let (result, got) = stream_with_room(&mut engine_for(&url), &|| true, &|| {
+            std::time::Instant::now() >= room_at
+        });
+        result.unwrap();
+        assert!(got[0].0 >= room_at, "no audio before there was room");
+        assert_eq!(got.iter().map(|p| p.1.len()).sum::<usize>(), 720);
+    }
+
+    #[test]
+    fn wav_at_a_rate_outside_the_accepted_range_is_refused() {
+        for rate in [4_000, 384_000] {
+            let bytes = wav_bytes(
+                hound::WavSpec {
+                    channels: 1,
+                    sample_rate: rate,
+                    bits_per_sample: 16,
+                    sample_format: hound::SampleFormat::Int,
+                },
+                |w| w.write_sample(0_i16).unwrap(),
+            );
+            let Err(err) = decode_wav(&bytes) else {
+                panic!("{rate} Hz must be refused");
+            };
+            assert!(err.contains("sample rate"), "{rate}: {err}");
+        }
     }
 
     #[test]

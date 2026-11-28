@@ -301,11 +301,15 @@ fn segment(text: &str) -> Vec<Segment> {
             start,
             end,
             canonical: canonical_grapheme(grapheme),
-            // Classified by its base character: a symbol followed by a
+            // Classified by its base character, past any Prepend ones
+            // (U+0600 before a digit is a digit): a symbol followed by a
             // variation selector (a mark) is still a symbol. A mark that
             // starts its own grapheme (nothing to attach to) counts as a
             // word character.
-            is_word: grapheme.chars().next().is_some_and(is_word_char),
+            is_word: grapheme
+                .chars()
+                .find(|c| !is_prepend(*c))
+                .is_some_and(is_word_char),
         });
     }
     segments
@@ -329,6 +333,30 @@ fn fold_case(canonical: &str) -> impl Iterator<Item = char> + '_ {
         .chars()
         .flat_map(char::to_lowercase)
         .map(|c| if c == '\u{03C2}' { '\u{03C3}' } else { c })
+}
+
+/// Grapheme_Cluster_Break=Prepend (Unicode 16): characters that join the
+/// grapheme of what follows them.
+fn is_prepend(c: char) -> bool {
+    matches!(
+        c,
+        '\u{0600}'..='\u{0605}'
+            | '\u{06DD}'
+            | '\u{070F}'
+            | '\u{0890}'..='\u{0891}'
+            | '\u{08E2}'
+            | '\u{0D4E}'
+            | '\u{110BD}'
+            | '\u{110CD}'
+            | '\u{111C2}'..='\u{111C3}'
+            | '\u{113D1}'
+            | '\u{1193F}'
+            | '\u{11941}'
+            | '\u{11A3A}'
+            | '\u{11A84}'..='\u{11A89}'
+            | '\u{11D46}'
+            | '\u{11F02}'
+    )
 }
 
 fn is_word_char(c: char) -> bool {
@@ -588,6 +616,19 @@ mod tests {
         let rules = [rule("pa", "XX")];
         assert_eq!(apply("pa\u{301}", &rules), "pa\u{301}");
         assert_eq!(apply("\u{301}pa", &rules), "\u{301}pa");
+    }
+
+    #[test]
+    fn a_prepended_mark_does_not_hide_the_word_character_after_it() {
+        // U+0600 (Arabic number sign) is Prepend: it and the digit after it
+        // are one grapheme, which is a digit, so "cat" is not a whole word.
+        let rules = [rule("cat", "gato")];
+        assert_eq!(apply("cat\u{600}1", &rules), "cat\u{600}1");
+        assert_eq!(apply("1\u{600}cat", &rules), "1\u{600}cat");
+        assert_eq!(apply("cat \u{600}1", &rules), "gato \u{600}1");
+        // Before a symbol it does not make a word character either.
+        let rules = [rule("\u{2600}\u{FE0F}", "sol")];
+        assert_eq!(apply("Sol\u{2600}\u{FE0F}", &rules), "Solsol");
     }
 
     #[test]

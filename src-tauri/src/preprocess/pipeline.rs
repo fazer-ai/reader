@@ -93,10 +93,8 @@ pub fn accept_preprocessed(original: &str, candidate: &str) -> Result<String, St
             ));
         }
     }
-    let counted: Vec<&String> = output
-        .iter()
-        .filter(|w| !SPELLED_OUT_WORDS.contains(&w.as_str()))
-        .collect();
+    let exempt = Expandable::of(original);
+    let counted: Vec<&String> = output.iter().filter(|w| !exempt.covers(w)).collect();
     if counted.len() >= MIN_GROUNDING_WORDS {
         let rejoined = rejoined_words(original);
         let new = counted
@@ -181,6 +179,82 @@ fn grounding_words(text: &str) -> std::collections::HashSet<String> {
         .collect()
 }
 
+/// What the input has that a reading legitimately expands into words.
+/// Expansion words are exempt only when the input has the matching token,
+/// so a sentence added out of them is still caught.
+struct Expandable {
+    /// A digit or a Roman numeral (II, XIV).
+    numbers: bool,
+    /// A symbol: `%`, `/`, `-`, `@`, `#` and the like.
+    symbols: bool,
+    /// An acronym: two or more capitals, dots allowed (CNPJ, S.A.).
+    acronyms: bool,
+    /// Abbreviations: 1 to 5 letters followed by a dot (Tel., Av., pág.),
+    /// folded.
+    abbreviations: Vec<String>,
+}
+
+impl Expandable {
+    fn of(text: &str) -> Self {
+        let numbers = text.chars().any(|c| c.is_ascii_digit())
+            || text
+                .split(|c: char| !c.is_alphanumeric())
+                .any(|w| w.chars().count() >= 2 && w.chars().all(|c| "IVXLCDM".contains(c)));
+        let symbols = text
+            .chars()
+            .any(|c| "%/\\-–@#*+=&|°ºª§$€£¥²³_~^".contains(c));
+        let acronyms = text.split_whitespace().any(|w| {
+            let letters: Vec<char> = w.chars().filter(|c| c.is_alphabetic()).collect();
+            letters.len() >= 2
+                && letters.iter().all(|c| c.is_uppercase())
+                && w.chars()
+                    .all(|c| c.is_alphabetic() || c == '.' || !c.is_alphanumeric())
+        });
+        let mut abbreviations = Vec::new();
+        let chars: Vec<char> = text.chars().collect();
+        for (i, c) in chars.iter().enumerate() {
+            if *c != '.' {
+                continue;
+            }
+            let mut start = i;
+            while start > 0 && chars[start - 1].is_alphabetic() {
+                start -= 1;
+            }
+            let len = i - start;
+            if (1..=5).contains(&len) {
+                abbreviations.push(fold_word(&chars[start..i].iter().collect::<String>()));
+            }
+        }
+        Self {
+            numbers,
+            symbols,
+            acronyms,
+            abbreviations,
+        }
+    }
+
+    fn covers(&self, word: &str) -> bool {
+        (self.numbers && SPELLED_OUT_WORDS.contains(&word))
+            || (self.symbols && SYMBOL_WORDS.contains(&word))
+            || (self.acronyms && LETTER_WORDS.contains(&word))
+            || (ABBREVIATION_WORDS.contains(&word)
+                && self.abbreviations.iter().any(|a| abbreviates(a, word)))
+    }
+}
+
+/// Whether `abbreviation` (folded) can stand for `word`: same first
+/// letter, and its letters appear in `word` in order ("tel" for
+/// "telefone", "dr" for "doutor", "ltda" for "limitada").
+fn abbreviates(abbreviation: &str, word: &str) -> bool {
+    let mut letters = word.chars();
+    let mut wanted = abbreviation.chars();
+    match (wanted.next(), letters.next()) {
+        (Some(a), Some(w)) if a == w => {}
+        _ => return false,
+    }
+    wanted.all(|a| letters.any(|w| w == a))
+}
+
 /// Words the input splits with a hyphen, optionally followed by a line
 /// break or spaces ("informa-\nção", "su- cesso"), joined and folded: the
 /// fix a reading makes for text pasted from a PDF. The joined word is not
@@ -233,8 +307,8 @@ fn fold_word(word: &str) -> String {
 }
 
 /// Words (folded, 4+ letters) that spelling out numbers, money, units,
-/// dates, symbols, letters and abbreviations introduces; they do not count
-/// as added words. Portuguese, Spanish and English. Duplicates are harmless.
+/// ordinals and dates introduces: exempt when the input has a digit or a
+/// Roman numeral. Portuguese, Spanish and English. Duplicates are harmless.
 const SPELLED_OUT_WORDS: &[&str] = &[
     // pt
     "zero",
@@ -322,7 +396,6 @@ const SPELLED_OUT_WORDS: &[&str] = &[
     "euros",
     "libra",
     "libras",
-    "porcento",
     "graus",
     "grau",
     "metro",
@@ -352,11 +425,6 @@ const SPELLED_OUT_WORDS: &[&str] = &[
     "outubro",
     "novembro",
     "dezembro",
-    "numero",
-    "doutor",
-    "doutora",
-    "senhor",
-    "senhora",
     // es
     "cuatro",
     "siete",
@@ -420,7 +488,6 @@ const SPELLED_OUT_WORDS: &[&str] = &[
     "millions",
     "billion",
     "point",
-    "percent",
     "dollar",
     "dollars",
     "cents",
@@ -441,9 +508,6 @@ const SPELLED_OUT_WORDS: &[&str] = &[
     "october",
     "november",
     "december",
-    "number",
-    "doctor",
-    "mister",
     // pt: units (SI and common), with the words that qualify them
     "quilograma",
     "quilogramas",
@@ -553,90 +617,9 @@ const SPELLED_OUT_WORDS: &[&str] = &[
     "centesimos",
     "milesimos",
     // pt: names of symbols
-    "barra",
-    "barras",
-    "hifen",
-    "traco",
-    "travessao",
-    "arroba",
-    "cerquilha",
-    "hashtag",
-    "asterisco",
-    "porcentagem",
     "igual",
-    "dividido",
-    "elevado",
-    "potencia",
-    "raiz",
-    "aspas",
-    "parentese",
-    "parenteses",
-    "colchete",
-    "colchetes",
-    "chaves",
-    "sublinhado",
-    "underline",
-    "contrabarra",
-    "pontos",
-    "porcento",
     // pt: letters as spelled out
-    "jota",
-    "esse",
-    "erre",
-    "ipsilon",
-    "ipsilone",
-    "dabliu",
-    "dablio",
     // pt: abbreviations read in full
-    "avenida",
-    "alameda",
-    "rodovia",
-    "travessa",
-    "praca",
-    "telefone",
-    "celular",
-    "ramal",
-    "pagina",
-    "paginas",
-    "capitulo",
-    "capitulos",
-    "artigo",
-    "artigos",
-    "paragrafo",
-    "paragrafos",
-    "inciso",
-    "incisos",
-    "alinea",
-    "volume",
-    "volumes",
-    "edicao",
-    "figura",
-    "figuras",
-    "tabela",
-    "tabelas",
-    "exemplo",
-    "etcetera",
-    "feira",
-    "terca",
-    "sabado",
-    "domingo",
-    "companhia",
-    "limitada",
-    "sociedade",
-    "anonima",
-    "professor",
-    "professora",
-    "engenheiro",
-    "engenheira",
-    "excelentissimo",
-    "excelencia",
-    "senhorita",
-    "aproximadamente",
-    "referencia",
-    "observacao",
-    "atenciosamente",
-    "departamento",
-    "apartamento",
     // es: units, symbols, abbreviations
     "kilogramo",
     "kilogramos",
@@ -654,16 +637,6 @@ const SPELLED_OUT_WORDS: &[&str] = &[
     "segundos",
     "minutos",
     "horas",
-    "pagina",
-    "paginas",
-    "capitulo",
-    "telefono",
-    "avenida",
-    "calle",
-    "porciento",
-    "barra",
-    "guion",
-    "arroba",
     // en: units, symbols, letters, abbreviations
     "kilogram",
     "kilograms",
@@ -720,25 +693,6 @@ const SPELLED_OUT_WORDS: &[&str] = &[
     "thousands",
     "hundreds",
     "dozen",
-    "page",
-    "pages",
-    "chapter",
-    "section",
-    "figure",
-    "table",
-    "volume",
-    "avenue",
-    "street",
-    "road",
-    "telephone",
-    "phone",
-    "extension",
-    "versus",
-    "slash",
-    "dash",
-    "hyphen",
-    "hashtag",
-    "asterisk",
     "sixth",
     "seventh",
     "eighth",
@@ -747,15 +701,129 @@ const SPELLED_OUT_WORDS: &[&str] = &[
     "twentieth",
     "hundredth",
     "thousandth",
+];
+
+/// Names of symbols, exempt when the input has a symbol.
+const SYMBOL_WORDS: &[&str] = &[
+    "barra",
+    "barras",
+    "hifen",
+    "traco",
+    "travessao",
+    "arroba",
+    "cerquilha",
+    "hashtag",
+    "asterisco",
+    "porcentagem",
+    "porcento",
+    "potencia",
+    "elevado",
+    "raiz",
+    "dividido",
+    "aspas",
+    "parentese",
+    "parenteses",
+    "colchete",
+    "colchetes",
+    "chaves",
+    "sublinhado",
+    "underline",
+    "contrabarra",
+    "pontos",
+    "porciento",
+    "guion",
+    "slash",
+    "dash",
+    "hyphen",
+    "asterisk",
+    "percent",
+];
+
+/// Letters as spelled out, exempt when the input has an acronym.
+const LETTER_WORDS: &[&str] = &[
+    "jota", "esse", "erre", "ipsilon", "ipsilone", "dabliu", "dablio",
+];
+
+/// Words abbreviations stand for, exempt when the input has an
+/// abbreviation of that word (see [`abbreviates`]).
+const ABBREVIATION_WORDS: &[&str] = &[
+    "avenida",
+    "alameda",
+    "rodovia",
+    "travessa",
+    "praca",
+    "telefone",
+    "celular",
+    "ramal",
+    "pagina",
+    "paginas",
+    "capitulo",
+    "capitulos",
+    "artigo",
+    "artigos",
+    "paragrafo",
+    "paragrafos",
+    "inciso",
+    "incisos",
+    "alinea",
+    "volume",
+    "volumes",
+    "edicao",
+    "figura",
+    "figuras",
+    "tabela",
+    "tabelas",
+    "exemplo",
+    "etcetera",
+    "feira",
+    "terca",
+    "sabado",
+    "domingo",
+    "companhia",
+    "limitada",
+    "sociedade",
+    "anonima",
+    "professor",
+    "professora",
+    "engenheiro",
+    "engenheira",
+    "excelentissimo",
+    "excelencia",
+    "senhorita",
+    "aproximadamente",
+    "referencia",
+    "observacao",
+    "atenciosamente",
+    "departamento",
+    "apartamento",
+    "numero",
+    "doutor",
+    "doutora",
+    "senhor",
+    "senhora",
+    "telefono",
+    "calle",
+    "page",
+    "pages",
+    "chapter",
+    "section",
+    "figure",
+    "table",
+    "avenue",
+    "street",
+    "road",
+    "telephone",
+    "phone",
+    "extension",
+    "versus",
     "doctor",
     "mister",
     "missus",
-    "professor",
     "company",
     "incorporated",
     "limited",
     "corporation",
-    "etcetera",
+    "number",
 ];
 
 /// Drops `<think>...</think>` blocks that reasoning models emit before the answer.
@@ -1395,6 +1463,29 @@ mod tests {
                 accept_preprocessed(original, reading)
             );
         }
+    }
+
+    /// Expansion words are exempt only when the input has something they
+    /// expand (a number, symbol, acronym or abbreviation): otherwise an
+    /// added sentence made of them slips through.
+    #[test]
+    fn expansion_words_need_a_matching_token_in_the_input() {
+        assert!(accept_preprocessed(
+            "Please review the document.",
+            "Please review the document. The phone company closed."
+        )
+        .is_err());
+        assert!(accept_preprocessed(
+            "Leia o relatório completo.",
+            "Leia o relatório completo. Telefone avenida página."
+        )
+        .is_err());
+        // The same words are fine where the input abbreviates them.
+        assert!(accept_preprocessed(
+            "Ligue no Tel. da loja na Av. Paulista, pág. dois.",
+            "Ligue no telefone da loja na avenida Paulista, página dois."
+        )
+        .is_ok());
     }
 
     #[test]

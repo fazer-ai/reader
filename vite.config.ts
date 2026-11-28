@@ -19,6 +19,10 @@ export default defineConfig(async () => ({
 
   // Multiple entry points for main app and overlay
   build: {
+    // The webview is the system's: WKWebView on macOS, whose bundle allows
+    // 10.13 (Safari 13), so syntax newer than that (`??` before Safari
+    // 13.1) is lowered instead of failing to parse.
+    target: "safari13",
     rollupOptions: {
       input: {
         main: resolve(__dirname, "index.html"),

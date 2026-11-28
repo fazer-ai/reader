@@ -219,6 +219,7 @@ fn initialize_core_logic(
             )
             .unwrap(),
         )
+        .tooltip("fazer.ai reader")
         .show_menu_on_left_click(true)
         .icon_as_template(true)
         .on_menu_event(|app, event| match event.id.as_ref() {
@@ -428,7 +429,7 @@ pub fn run() {
                     }),
                     // File logs respect the user's settings (stored in FILE_LOG_LEVEL atomic)
                     Target::new(TargetKind::LogDir {
-                        file_name: Some("parrot".into()),
+                        file_name: Some("fazer-ai-reader".into()),
                     })
                     .filter(|metadata| {
                         let file_level = FILE_LOG_LEVEL.load(Ordering::Relaxed);

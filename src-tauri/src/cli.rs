@@ -1,5 +1,5 @@
 /// Legacy command-line flags, kept so existing launchers and window-manager
-/// bindings (e.g. `parrot --toggle-transcription`) keep working.
+/// bindings (e.g. `fazer-ai-reader --toggle-transcription`) keep working.
 #[derive(Debug, Clone, Default)]
 pub struct CliArgs {
     /// Start with the main window hidden

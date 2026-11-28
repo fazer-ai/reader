@@ -86,6 +86,9 @@ enum TtsLifecycleState {
 struct ActiveSink {
     request_id: u64,
     sink: Arc<Player>,
+    /// The read's start cue is still playing: speech waits for it, so a
+    /// resume in the meantime only marks the read as speaking.
+    cue_playing: bool,
 }
 
 pub struct TTSManager {
@@ -650,21 +653,7 @@ impl TTSManager {
         let Some(active_sink) = sink_guard.as_ref() else {
             return Err(anyhow!("No active TTS playback"));
         };
-        let player = &active_sink.sink;
-
-        match self.current_lifecycle_state() {
-            TtsLifecycleState::Speaking => {
-                player.pause();
-                self.set_lifecycle_state(TtsLifecycleState::Paused);
-                Ok(true)
-            }
-            TtsLifecycleState::Paused => {
-                player.play();
-                self.set_lifecycle_state(TtsLifecycleState::Speaking);
-                Ok(false)
-            }
-            _ => Err(anyhow!("TTS playback is not in a pausable state")),
-        }
+        toggle_pause_locked(active_sink, &self.lifecycle_state)
     }
 
     /// Synthesize and play for a previously-started request.
@@ -890,6 +879,7 @@ impl TTSManager {
                 *sink_guard = Some(ActiveSink {
                     request_id,
                     sink: shared_sink.clone(),
+                    cue_playing: true,
                 });
             }
 
@@ -1005,7 +995,7 @@ impl TTSManager {
                                 audio_feedback::SoundType::Start,
                                 &|| request_is_active(&generation, &active_request, request_id),
                             );
-                            if start_player_if_speaking(&current_sink, &lifecycle, request_id) {
+                            if end_start_cue(&current_sink, &lifecycle, request_id) {
                                 info!(
                                     "{}",
                                     format_chunk_playback(
@@ -2547,20 +2537,42 @@ fn normalize_kokoro_language_code(language: Option<&str>) -> Option<&'static str
     }
 }
 
-/// Starts `request_id`'s player after its start cue, unless the read was
-/// stopped or paused meanwhile. Under the sink lock, which pause, resume
-/// and every stop take, so it cannot undo either.
-fn start_player_if_speaking(
+/// Pause or resume, under the sink lock. A resume while the start cue
+/// plays only marks the read as speaking: [`end_start_cue`] starts the
+/// speech once the cue is over.
+fn toggle_pause_locked(active: &ActiveSink, lifecycle_state: &AtomicU8) -> Result<bool> {
+    let state = lifecycle_state.load(Ordering::SeqCst);
+    if state == TtsLifecycleState::Speaking as u8 {
+        active.sink.pause();
+        lifecycle_state.store(TtsLifecycleState::Paused as u8, Ordering::SeqCst);
+        Ok(true)
+    } else if state == TtsLifecycleState::Paused as u8 {
+        if !active.cue_playing {
+            active.sink.play();
+        }
+        lifecycle_state.store(TtsLifecycleState::Speaking as u8, Ordering::SeqCst);
+        Ok(false)
+    } else {
+        Err(anyhow!("TTS playback is not in a pausable state"))
+    }
+}
+
+/// `request_id`'s start cue is over: records it and starts the player,
+/// unless the read was stopped or is paused (a later resume starts it).
+/// Under the sink lock, which pause, resume and every stop take, so it
+/// cannot undo either. Returns whether playback started.
+fn end_start_cue(
     current_sink: &Mutex<Option<ActiveSink>>,
     lifecycle_state: &AtomicU8,
     request_id: u64,
 ) -> bool {
-    let Ok(sink_guard) = current_sink.lock() else {
+    let Ok(mut sink_guard) = current_sink.lock() else {
         return false;
     };
-    let Some(active) = sink_guard.as_ref().filter(|s| s.request_id == request_id) else {
+    let Some(active) = sink_guard.as_mut().filter(|s| s.request_id == request_id) else {
         return false;
     };
+    active.cue_playing = false;
     if lifecycle_state.load(Ordering::SeqCst) != TtsLifecycleState::Speaking as u8 {
         return false;
     }
@@ -3079,7 +3091,7 @@ mod tests {
         ChunkJoiner, EngineTake, BUFFERED_CHUNK_LIMITS, CROSSFADE_SAMPLES,
         FIRST_CHUNK_TARGET_CHARS, STREAMING_CHUNK_LIMITS,
     };
-    use super::{enqueue_if_current, start_player_if_speaking, ActiveSink, Enqueue};
+    use super::{end_start_cue, enqueue_if_current, toggle_pause_locked, ActiveSink, Enqueue};
     use crate::managers::engine_slot::{Checkout, EngineSlot};
     use crate::managers::request_state::RequestState;
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -3962,33 +3974,63 @@ Finally, the third paragraph closes the test. If you can hear this sentence, pla
         assert_eq!(player.len(), queued);
     }
 
+    fn sink_in_cue(player: &Arc<rodio::Player>) -> std::sync::Mutex<Option<ActiveSink>> {
+        player.pause();
+        std::sync::Mutex::new(Some(ActiveSink {
+            request_id: 7,
+            sink: Arc::clone(player),
+            cue_playing: true,
+        }))
+    }
+
     #[test]
     fn playback_starts_after_the_cue_only_if_the_read_still_speaks() {
         use std::sync::atomic::AtomicU8;
-        use std::sync::Mutex;
         let (player, _queue) = rodio::Player::new();
         let player = Arc::new(player);
-        player.pause();
-        let current_sink = Mutex::new(Some(ActiveSink {
-            request_id: 7,
-            sink: Arc::clone(&player),
-        }));
-        let lifecycle = AtomicU8::new(TtsLifecycleState::Paused as u8);
+        let current_sink = sink_in_cue(&player);
+        let lifecycle = AtomicU8::new(TtsLifecycleState::Speaking as u8);
 
-        // Paused during the cue: the pause stands.
-        assert!(!start_player_if_speaking(&current_sink, &lifecycle, 7));
-        assert!(player.is_paused());
         // Another read owns the player now.
-        lifecycle.store(TtsLifecycleState::Speaking as u8, Ordering::SeqCst);
-        assert!(!start_player_if_speaking(&current_sink, &lifecycle, 8));
+        assert!(!end_start_cue(&current_sink, &lifecycle, 8));
         assert!(player.is_paused());
         // Stopped (the sink was cleared).
         let taken = current_sink.lock().unwrap().take();
-        assert!(!start_player_if_speaking(&current_sink, &lifecycle, 7));
+        assert!(!end_start_cue(&current_sink, &lifecycle, 7));
         assert!(player.is_paused());
         *current_sink.lock().unwrap() = taken;
         // Still speaking: playback starts.
-        assert!(start_player_if_speaking(&current_sink, &lifecycle, 7));
+        assert!(end_start_cue(&current_sink, &lifecycle, 7));
+        assert!(!player.is_paused());
+    }
+
+    #[test]
+    fn a_pause_and_resume_during_the_cue_wait_for_it_to_end() {
+        use std::sync::atomic::AtomicU8;
+        let (player, _queue) = rodio::Player::new();
+        let player = Arc::new(player);
+        let current_sink = sink_in_cue(&player);
+        let lifecycle = AtomicU8::new(TtsLifecycleState::Speaking as u8);
+        let toggle =
+            || toggle_pause_locked(current_sink.lock().unwrap().as_ref().unwrap(), &lifecycle);
+
+        // Pause, then resume, while the cue plays: no speech over the cue.
+        assert!(toggle().unwrap());
+        assert!(!toggle().unwrap());
+        assert!(player.is_paused());
+        // The cue ends: speech starts.
+        assert!(end_start_cue(&current_sink, &lifecycle, 7));
+        assert!(!player.is_paused());
+
+        // Paused when the cue ends: the pause stands, and resume starts it.
+        let current_sink = sink_in_cue(&player);
+        let toggle =
+            || toggle_pause_locked(current_sink.lock().unwrap().as_ref().unwrap(), &lifecycle);
+        lifecycle.store(TtsLifecycleState::Speaking as u8, Ordering::SeqCst);
+        assert!(toggle().unwrap());
+        assert!(!end_start_cue(&current_sink, &lifecycle, 7));
+        assert!(player.is_paused());
+        assert!(!toggle().unwrap());
         assert!(!player.is_paused());
     }
 

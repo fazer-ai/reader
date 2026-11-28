@@ -1,0 +1,86 @@
+# Releasing fazer.ai reader
+
+How a release is built, checked and published, and what the in-app updater expects from it.
+
+## Feed
+
+The app checks `https://github.com/fazer-ai/reader/releases/latest/download/latest.json` and installs only what is signed by the fazer.ai reader updater key (minisign key id `EAAD73EC5CF53D66`, public half in `src-tauri/tauri.conf.json` and pinned by the tests in `src-tauri/src/updates.rs`).
+
+Installed apps fetch the feed and the installers anonymously, without a GitHub token or the browser's login. **While the repository is private, those downloads fail**, so a published release reaches no installed app. The repository stays private until launch and is made public by hand. The "Publish release" workflow refuses to publish while it is private.
+
+Each platform in `latest.json` points at one installer, because updater 2.9.0 asks only for `{os}-{arch}`:
+
+| Platform          | Installer                  |
+| ----------------- | -------------------------- |
+| `darwin-aarch64`  | `*_aarch64.app.tar.gz`     |
+| `linux-x86_64`    | `*_amd64.AppImage`         |
+| `linux-aarch64`   | `*_aarch64.AppImage`       |
+| `windows-x86_64`  | `*_x64-setup.exe` (NSIS)   |
+| `windows-aarch64` | `*_arm64-setup.exe` (NSIS) |
+
+The table lives in `PLATFORM_ASSETS` in `scripts/release/verify-updater.mjs`. A `.deb` or `.rpm` install does not update itself: the app shows "Download Update" and opens the releases page (`update_install_mode` in `src-tauri/src/updates.rs`).
+
+## Secrets
+
+| Name                                                                                                                                                      | Used by                                 | Required                               |
+| --------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------- | -------------------------------------- |
+| `TAURI_SIGNING_PRIVATE_KEY`                                                                                                                               | updater artifacts                       | yes, the release fails without it      |
+| `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`                                                                                                                      | updater artifacts                       | yes                                    |
+| `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`, `KEYCHAIN_PASSWORD`                                                                                    | macOS signing                           | no, the build is unsigned without them |
+| `APPLE_ID`, `APPLE_PASSWORD`, `APPLE_TEAM_ID`                                                                                                             | macOS notarization                      | no                                     |
+| `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET`, `AZURE_TENANT_ID` plus the variables `AZURE_SIGNING_ENDPOINT`, `AZURE_SIGNING_ACCOUNT`, `AZURE_SIGNING_PROFILE` | Windows signing (Azure Trusted Signing) | no                                     |
+
+The updater key and its password are in the vault as `reader-updater-chave-privada` and `reader-updater-senha`. `TAURI_SIGNING_PRIVATE_KEY` holds the key file exactly as `tauri signer generate` writes it.
+
+Only the release workflow passes secrets to the build. Test builds (`build-test.yml`, `pr-test-build.yml`) get no secrets, sign nothing and run with a read-only token.
+
+Release jobs use the environment named by the `RELEASE_ENVIRONMENT` repository variable. It is empty for now because environments in a private repository need a paid GitHub plan. Once available, create a `release` environment limited to `main`, move the secrets into it and set the variable to `release`.
+
+## Steps
+
+1. Bump the version in `package.json`, `src-tauri/Cargo.toml` and `src-tauri/tauri.conf.json` (the lint workflow checks they match) and merge to `main`.
+2. Run the **Release** workflow on `main`. It:
+   - reads the version and the commit SHA, and refuses a tag `v<version>` that already exists on another commit;
+   - signs a probe with the updater key and verifies it against the public key in `tauri.conf.json` (Tauri CLI signs with a mismatched key and only warns);
+   - creates a draft release targeting that exact SHA, refusing an existing release for the tag;
+   - builds every platform from that SHA. tauri-action only builds: on Linux, `scripts/ci/tauri-linux.sh` repacks the AppImage without `libwayland-client.so` and with the notices of its libraries, then signs it again. Every final installer (DMG, `.app` and its updater archive, deb, rpm, AppImage, MSI, NSIS) passes `scripts/release/verify-bundle.ts`, and only then does the build upload, in this order: its source archives (named after what they hold, kept when already in the draft), a `<prefix>_sources.json` manifest mapping each installer to its sources, then the installers and their `.sig` files. See "Third-party sources" below;
+   - in one job after every upload, makes `latest.json` from the uploaded assets, verifies each entry's installer type and signature against the uploaded bytes, and uploads it. If that job is rerun and the draft already has a `latest.json`, it regenerates the manifest with the same `pub_date`, and succeeds only when the bytes match and the installers verify.
+3. Make the repository public, if it is not yet. This is a manual decision.
+4. Run the **Publish release** workflow with the version. It:
+   - refuses while the repository is private;
+   - checks that the draft exists, targets an exact commit and has `latest.json`;
+   - refuses a version that is not greater, by SemVer, than the current latest release, since publishing an older draft would move the feed backward;
+   - downloads the draft's `latest.json` and the five installers it points at and verifies them again, right before publishing;
+   - checks that every installer in the draft has the source assets it points at (`scripts/release/release-manifest.ts check`);
+   - publishes the draft as the latest release;
+   - downloads `latest.json` with no token, as an installed app would, and requires it to be byte for byte the manifest it just verified, then downloads the macOS archive anonymously, checks its signature and checks that every feed URL answers without a token.
+
+Do not publish the draft from the GitHub UI: that skips the private-repository check and the smoke test.
+
+If the smoke test fails, the release is already published: turn it back into a draft in the GitHub UI so installed apps stop seeing it, and find out why an anonymous client cannot download it.
+
+## Third-party sources
+
+Every installer carries eSpeak NG (GPL-3.0-or-later), and the AppImage carries LGPL libraries (GStreamer, WebKitGTK, GTK). Their exact sources go to the release next to the installers:
+
+- `fazer-ai-reader_<version>_<target>_gpl-sources-<digest>.tar`: the eSpeak NG and pcaudiolib source archives of that build and the pinned source of the eSpeak NG data. `resources/espeak-ng/SOURCE.txt` in each installer points at it.
+- `fazer-ai-reader_<version>_<target>_appimage-sources-<digest>.tar` (Linux): the Ubuntu source packages of every library in the AppImage. `usr/share/doc/fazer-ai-reader/appimage/LIBRARIES.txt` inside the AppImage points at it.
+- `fazer-ai-reader_<version>_<target>_sources.json`: which installer points at which archive.
+
+The digest in the name comes from the archives inside, so a rerun with the same sources keeps the asset already in the draft and a rerun with different ones adds a new asset, never replacing one an installer points at. The Release workflow ends with a `check-sources` job, and the Publish release workflow runs the same check before publishing.
+
+## Caches
+
+No release job restores or saves a cache (`cache-mode: none` on the release and publish workflows, and every cache step in `build.yml` is off when it signs). A test build of a pull request dispatched from `main` runs under `main`'s cache scope, so its caches cannot be trusted by a job that holds signing keys. `pr-test-build.yml` also runs with `cache-mode: none`.
+
+## Rotating the updater key
+
+**There is no tested transition path. Changing the updater key means every existing install must be reinstalled by hand.**
+
+Installed builds trust only the public key they shipped with. A release signed with a new key is rejected by all of them, so they stop updating until the user downloads and installs a new build manually.
+
+The pipeline cannot produce a transition build either: one that embeds the new public key but is signed with the old private key. The release probe and the manifest check both verify against the key in `tauri.conf.json`, so such a build fails the release. Supporting it would need a release mode that verifies with the previous public key while embedding the next one, and a test of an old build updating through it. Until that exists, rotate only when the key is compromised or lost:
+
+1. Generate a new pair with `bun tauri signer generate`, store both halves in the vault and replace the `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` secrets.
+2. Change `plugins.updater.pubkey` in `tauri.conf.json` and `PUBKEY` (and the key id in its test) in `src-tauri/src/updates.rs` together.
+3. Release as usual and tell users that this version must be installed manually.

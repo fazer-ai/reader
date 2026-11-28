@@ -55,7 +55,14 @@ export function checkRelease(
       described.set(installer, sources);
   const problems: string[] = [];
   for (const a of assets) {
-    if (isManifest(a.name) || isSource(a.name)) continue;
+    // Updater signatures and latest.json describe installers, they are not ones.
+    if (
+      isManifest(a.name) ||
+      isSource(a.name) ||
+      a.name.endsWith(".sig") ||
+      a.name === "latest.json"
+    )
+      continue;
     if (!described.has(a.name))
       problems.push(`${a.name} is not in any sources manifest`);
   }

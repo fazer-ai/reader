@@ -90,4 +90,17 @@ describe("release manifest", () => {
       "the release has no sources manifest",
     ]);
   });
+
+  test("signatures and latest.json are not installers", () => {
+    expect(
+      checkRelease(
+        [
+          ...complete,
+          asset("fazer.ai.reader_1.0.0_amd64.AppImage.sig"),
+          asset("latest.json"),
+        ],
+        [linux],
+      ),
+    ).toEqual([]);
+  });
 });

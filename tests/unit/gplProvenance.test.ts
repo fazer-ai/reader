@@ -408,8 +408,9 @@ describe("build.yml", () => {
     const order = [
       "Bundle espeak-ng licenses (Windows)",
       "Collect GPL sources",
+      "Install FUSE for AppImage processing",
       "Build with Tauri",
-      "Post-process the AppImage",
+      "Collect AppImage sources",
       "Verify every installer",
       "Upload to the release",
       "Upload artifacts (macOS)",
@@ -418,7 +419,10 @@ describe("build.yml", () => {
     expect([...order].sort((a, b) => a - b)).toEqual(order);
     // tauri-action only builds: nothing reaches the release before the check.
     const build = step("Build with Tauri");
-    expect(build).not.toMatch(/releaseId|tagName|releaseName/);
+    expect(build).not.toMatch(/releaseId|tagName|releaseName|GITHUB_TOKEN/);
+    expect(build).toContain(
+      "tauriScript: ${{ contains(inputs.platform, 'ubuntu') && 'bash scripts/ci/tauri-linux.sh' || '' }}",
+    );
     const verify = step("Verify every installer");
     for (const kind of [
       "dmg",
@@ -478,37 +482,52 @@ describe("build.yml", () => {
   });
 
   test("the release is checked before it can be published", () => {
-    const release = readFileSync(
-      join(root, ".github/workflows/release.yml"),
-      "utf8",
-    );
-    const parsed = Bun.YAML.parse(release) as {
-      jobs: Record<
-        string,
-        { needs?: string | string[]; steps?: Array<{ run?: string }> }
-      >;
-    };
-    const check = parsed.jobs["check-release"];
-    expect(check).toBeDefined();
-    expect(check.needs).toEqual(["create-release", "publish-tauri"]);
-    expect(JSON.stringify(check.steps)).toContain("release-manifest.ts check");
-    const publish = Bun.YAML.parse(
-      readFileSync(join(root, ".github/workflows/publish-release.yml"), "utf8"),
+    const release = Bun.YAML.parse(
+      readFileSync(join(root, ".github/workflows/release.yml"), "utf8"),
     ) as {
       jobs: Record<
         string,
-        { steps: Array<{ name?: string; run?: string; uses?: string }> }
+        { needs?: string[]; steps?: Array<{ run?: string }> }
       >;
     };
+    const check = release.jobs["check-sources"];
+    expect(check).toBeDefined();
+    expect(check.needs).toEqual(["prepare", "create-release", "publish-tauri"]);
+    expect(JSON.stringify(check.steps)).toContain("release-manifest.ts check");
+    // One publish workflow with every gate: public repository, SemVer and
+    // newer version (ci-release), installers and their sources (this one).
+    const publish = Bun.YAML.parse(
+      readFileSync(join(root, ".github/workflows/publish-release.yml"), "utf8"),
+    ) as {
+      jobs: Record<string, { steps: Array<{ name?: string; run?: string }> }>;
+    };
     const steps = Object.values(publish.jobs)[0].steps;
-    const checkAt = steps.findIndex((s) =>
-      s.run?.includes("release-manifest.ts check"),
+    const at = (name: string) => {
+      const i = steps.findIndex((s) => s.name === name);
+      expect(i, name).toBeGreaterThanOrEqual(0);
+      return i;
+    };
+    const publishAt = at("Publish the draft");
+    for (const gate of [
+      "Validate the version",
+      "Refuse while the repository is private",
+      "Refuse a version that is not newer than the latest release",
+      "Verify the draft's latest.json and installers",
+      "Check every installer has its sources",
+    ])
+      expect(at(gate)).toBeLessThan(publishAt);
+    expect(steps[at("Check every installer has its sources")].run).toContain(
+      "release-manifest.ts check",
     );
-    const publishAt = steps.findIndex((s) =>
-      JSON.stringify(s).includes("draft: false"),
+  });
+
+  test("the updater archive is verified and uploaded under the name latest.json expects", () => {
+    expect(step("Verify every installer")).toContain(
+      '"*/bundle/macos/*.app.tar.gz"',
     );
-    expect(checkAt).toBeGreaterThanOrEqual(0);
-    expect(publishAt).toBeGreaterThan(checkAt);
+    const upload = step("Upload to the release");
+    expect(upload).toContain('_${ARCH%%-*}.app.tar.gz"');
+    expect(upload).toContain('SIGNATURES+=("$f.sig")');
   });
 
   test("the GPL sources become a release asset named after the build", () => {
@@ -540,17 +559,22 @@ describe("build.yml", () => {
     );
     // The webview plays the history audio (<audio>), which needs GStreamer.
     expect(conf.bundle.linux.appimage.bundleMediaFramework).toBe(true);
-    const post = step("Post-process the AppImage");
+    const post = readFileSync(join(root, "scripts/ci/tauri-linux.sh"), "utf8");
     const at = (needle: string) => {
       const i = post.indexOf(needle);
-      expect(i).toBeGreaterThan(0);
+      expect(i, needle).toBeGreaterThan(0);
       return i;
     };
-    expect(at("--appimage-extract")).toBeLessThan(at("appimage-licenses.ts"));
-    expect(at("appimage-licenses.ts")).toBeLessThan(at("appimagetool"));
-    expect(post).toContain('--release-download "$RELEASE_DOWNLOAD"');
-    expect(post).toContain('--asset-prefix "$SOURCE_ASSET_PREFIX"');
-    expect(post).toContain('--env-out "$GITHUB_ENV"');
+    const inventory = 'bun "$root/scripts/ci/appimage-licenses.ts"';
+    expect(at("--appimage-extract")).toBeLessThan(at(inventory));
+    expect(at(inventory)).toBeLessThan(at('"./$tool" --no-appstream'));
+    // The updater signature is made after the notices are in.
+    expect(at('"./$tool" --no-appstream')).toBeLessThan(
+      at("bun tauri signer sign"),
+    );
+    expect(post).toContain('--release-download "${RELEASE_DOWNLOAD:?}"');
+    expect(post).toContain('--asset-prefix "${SOURCE_ASSET_PREFIX:?}"');
+    expect(post).toContain('--env-out "${GITHUB_ENV:?}"');
     const sources = step("Collect AppImage sources");
     expect(sources).toContain("uses: ./.github/actions/gpl-sources");
     expect(sources).toContain('without-espeak-data: "true"');

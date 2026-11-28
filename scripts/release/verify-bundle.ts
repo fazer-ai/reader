@@ -5,9 +5,9 @@
 //
 // usage: bun scripts/release/verify-bundle.ts <artifact>... [--sources <asset>]
 //          [--appimage-sources <asset>]
-//   <artifact>  a .app directory, a .dmg, a .deb, an .rpm, an .AppImage, a
-//               Windows NSIS .exe or .msi, or a directory that holds the
-//               app's resources
+//   <artifact>  a .app directory, a .dmg, the updater .app.tar.gz, a .deb,
+//               an .rpm, an .AppImage, a Windows NSIS .exe or .msi, or a
+//               directory that holds the app's resources
 //   --sources   the gpl-sources release asset of the same build (a .tar, or
 //               the directory it was packed from). SOURCE.txt in every
 //               installer must point at it. Without it, each source URL
@@ -80,6 +80,7 @@ export function unpack(artifact: string): {
   if (path.endsWith(".deb")) spawn(["dpkg-deb", "-x", path, out]);
   else if (path.endsWith(".rpm")) spawn(["bsdtar", "-xf", path, "-C", out]);
   else if (path.endsWith(".tar")) spawn(["tar", "-xf", path, "-C", out]);
+  else if (path.endsWith(".tar.gz")) spawn(["tar", "-xzf", path, "-C", out]);
   else if (path.endsWith(".AppImage")) {
     spawn(["chmod", "+x", path]);
     spawn([path, "--appimage-extract"], out);

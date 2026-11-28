@@ -230,6 +230,13 @@ async triggerUpdateCheck() : Promise<Result<null, string>> {
     else return { status: "error", error: e  as any };
 }
 },
+/**
+ * Whether the app may install an update itself or must send the user to
+ * the release page.
+ */
+async updateInstallMode() : Promise<UpdateInstallMode> {
+    return await TAURI_INVOKE("update_install_mode");
+},
 async cancelOperation() : Promise<void> {
     await TAURI_INVOKE("cancel_operation");
 },
@@ -897,6 +904,18 @@ export type SoundTheme = "marimba" | "pop" | "custom"
  * (`settings.models.remoteEngine.backend.<code>`) and its parameters.
  */
 export type UiError = { code: string; params: Partial<{ [key in string]: string }> }
+/**
+ * How this installation takes an update.
+ */
+export type UpdateInstallMode = 
+/**
+ * Download, verify and install from inside the app.
+ */
+"in_app" | 
+/**
+ * Tell the user and open the release page instead.
+ */
+"manual"
 
 /** tauri-specta globals **/
 

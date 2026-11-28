@@ -15,6 +15,7 @@ import {
   findResources,
   parseArgs,
   parseSums,
+  unpack,
   verifyResources,
   VerifyError,
 } from "../../scripts/release/verify-bundle";
@@ -230,6 +231,28 @@ describe("verify-bundle", () => {
         cwd: root,
       }).stdout.toString();
       expect(out.trim()).toBe(`${path}: text: unset`);
+    }
+  });
+
+  test("an updater .app.tar.gz is unpacked and verified like the .app", async () => {
+    const f = fakeInstaller();
+    const archive = join(f.dir, "fazer.ai reader.app.tar.gz");
+    const made = Bun.spawnSync([
+      "tar",
+      "-czf",
+      archive,
+      "-C",
+      f.dir,
+      "Contents",
+    ]);
+    expect(made.exitCode).toBe(0);
+    const { dir, cleanup } = unpack(archive);
+    try {
+      const resources = findResources(dir);
+      expect(resources).not.toBeNull();
+      await verifyResources(resources!, { ...withData(f), sources: f.sources });
+    } finally {
+      cleanup();
     }
   });
 

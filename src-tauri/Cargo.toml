@@ -85,6 +85,7 @@ libc = "0.2"
 tauri-plugin-autostart = "2.5.1"
 tauri-plugin-global-shortcut = "2.3.1"
 tauri-plugin-single-instance = "2.3.2"
+tauri-plugin-updater = "2.9.0"
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.61.3", features = [
@@ -106,6 +107,8 @@ gtk = "0.18"
 
 [dev-dependencies]
 tempfile = "3"
+base64 = "0.22"
+minisign-verify = "0.2.4"
 
 [profile.release]
 lto = true

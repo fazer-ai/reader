@@ -1437,7 +1437,7 @@ mod huggingface_tests {
     fn rejects_repos_without_supported_files() {
         let siblings = [sibling("model.safetensors", 10), sibling("config.json", 1)];
         let err = models_from_hf_repo("someone/llm", &siblings).unwrap_err();
-        assert!(err.to_string().contains("no model Parrot can run"));
+        assert!(err.to_string().contains("no model fazer.ai reader can run"));
     }
 
     #[test]

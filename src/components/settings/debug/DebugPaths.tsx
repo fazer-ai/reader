@@ -27,7 +27,7 @@ export const DebugPaths: React.FC<DebugPathsProps> = ({
           </span>{" "}
           {/* eslint-disable-next-line i18next/no-literal-string */}
           <span className="font-mono text-xs select-text">
-            %APPDATA%/parrot
+            %APPDATA%/ai.fazer.reader
           </span>
         </div>
         <div>
@@ -36,7 +36,7 @@ export const DebugPaths: React.FC<DebugPathsProps> = ({
           </span>{" "}
           {/* eslint-disable-next-line i18next/no-literal-string */}
           <span className="font-mono text-xs select-text">
-            %APPDATA%/parrot/models
+            %APPDATA%/ai.fazer.reader/models
           </span>
         </div>
         <div>
@@ -45,7 +45,7 @@ export const DebugPaths: React.FC<DebugPathsProps> = ({
           </span>{" "}
           {/* eslint-disable-next-line i18next/no-literal-string */}
           <span className="font-mono text-xs select-text">
-            %APPDATA%/parrot/settings_store.json
+            %APPDATA%/ai.fazer.reader/settings_store.json
           </span>
         </div>
       </div>

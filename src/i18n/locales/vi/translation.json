@@ -39,7 +39,7 @@
     },
     "permissions": {
       "title": "Cần cấp quyền",
-      "description": "Parrot cần một số quyền để hoạt động bình thường.",
+      "description": "fazer.ai reader cần một số quyền để hoạt động bình thường.",
       "accessibility": {
         "title": "Quyền truy cập Trợ năng",
         "description": "Cần thiết để nhập văn bản vào các ứng dụng của bạn."
@@ -107,7 +107,7 @@
     "general": {
       "title": "Chung",
       "shortcut": {
-        "title": "Phím tắt Parrot",
+        "title": "Phím tắt fazer.ai reader",
         "description": "Cấu hình phím tắt cho chuyển đổi văn bản thành giọng nói",
         "loading": "Đang tải phím tắt...",
         "none": "Chưa cấu hình phím tắt",
@@ -209,7 +209,7 @@
           "newKeyRequired": "Paste the new key or cancel the change.",
           "keyOriginChanged": "The saved key is only sent to {{origin}}. Change or remove the key to use another server."
         },
-        "keyCleanupPending": "An old key is still in the system credential store. Parrot tries to delete it again every time this screen opens.",
+        "keyCleanupPending": "An old key is still in the system credential store. fazer.ai reader tries to delete it again every time this screen opens.",
         "backend": {
           "requiredBaseUrl": "Fill in the base URL.",
           "requiredModel": "Fill in the model.",
@@ -298,11 +298,11 @@
       },
       "autostart": {
         "label": "Khởi động cùng hệ thống",
-        "description": "Tự động khởi động Parrot khi bạn đăng nhập vào máy tính."
+        "description": "Tự động khởi động fazer.ai reader khi bạn đăng nhập vào máy tính."
       },
       "showTrayIcon": {
         "label": "Hiển thị biểu tượng khay",
-        "description": "Hiển thị biểu tượng Parrot trong khay hệ thống."
+        "description": "Hiển thị biểu tượng fazer.ai reader trong khay hệ thống."
       },
       "overlay": {
         "title": "Vị trí lớp phủ",
@@ -351,7 +351,7 @@
       },
       "updateChecks": {
         "label": "Kiểm tra cập nhật",
-        "description": "Tự động kiểm tra phiên bản mới của Parrot"
+        "description": "Tự động kiểm tra phiên bản mới của fazer.ai reader"
       },
       "soundTheme": {
         "label": "Chủ đề âm thanh",
@@ -388,11 +388,11 @@
       "title": "Giới thiệu",
       "version": {
         "title": "Phiên bản",
-        "description": "Phiên bản hiện tại của Parrot"
+        "description": "Phiên bản hiện tại của fazer.ai reader"
       },
       "appDataDirectory": {
         "title": "Thư mục dữ liệu ứng dụng",
-        "description": "Vị trí Parrot lưu trữ dữ liệu"
+        "description": "Vị trí fazer.ai reader lưu trữ dữ liệu"
       },
       "sourceCode": {
         "title": "Mã nguồn",
@@ -401,11 +401,16 @@
       },
       "supportDevelopment": {
         "title": "Hỗ trợ phát triển",
-        "description": "Giúp chúng tôi tiếp tục xây dựng Parrot",
+        "description": "Giúp chúng tôi tiếp tục xây dựng fazer.ai reader",
         "button": "Quyên góp"
       },
       "acknowledgments": {
         "title": "Lời cảm ơn",
+        "parrot": {
+          "title": "Parrot",
+          "description": "The project fazer.ai reader was forked from",
+          "details": "fazer.ai reader is a fork of Parrot by Rishi Khare, released under the MIT License. Thanks for the read-aloud app this one is built on."
+        },
         "handy": {
           "title": "Handy",
           "description": "Dự án gốc mà Parrot được tách ra từ đó",
@@ -454,7 +459,7 @@
   },
   "accessibility": {
     "permissionsRequired": "Cần quyền truy cập",
-    "permissionsDescription": "Parrot cần quyền truy cập để hoạt động bình thường.",
+    "permissionsDescription": "fazer.ai reader cần quyền truy cập để hoạt động bình thường.",
     "openSettings": "Mở Cài đặt Hệ thống",
     "dismiss": "Bỏ qua"
   },
@@ -467,7 +472,7 @@
   },
   "appLanguage": {
     "title": "Ngôn ngữ ứng dụng",
-    "description": "Thay đổi ngôn ngữ giao diện của Parrot"
+    "description": "Thay đổi ngôn ngữ giao diện của fazer.ai reader"
   },
   "overlay": {
     "speaking": "Đang phát giọng nói...",

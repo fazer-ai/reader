@@ -39,7 +39,7 @@
     },
     "permissions": {
       "title": "Permissões necessárias",
-      "description": "O Parrot precisa de algumas permissões para funcionar corretamente.",
+      "description": "O fazer.ai reader precisa de algumas permissões para funcionar corretamente.",
       "accessibility": {
         "title": "Acesso de acessibilidade",
         "description": "Necessário para ler o texto selecionado nos seus aplicativos."
@@ -107,7 +107,7 @@
     "general": {
       "title": "Geral",
       "shortcut": {
-        "title": "Atalhos do Parrot",
+        "title": "Atalhos do fazer.ai reader",
         "description": "Configure os atalhos de teclado da leitura em voz alta",
         "loading": "Carregando atalhos...",
         "none": "Nenhum atalho configurado",
@@ -209,7 +209,7 @@
           "newKeyRequired": "Cole a nova chave ou cancele a troca.",
           "keyOriginChanged": "A chave salva só é enviada para {{origin}}. Troque ou remova a chave para usar outro servidor."
         },
-        "keyCleanupPending": "Uma chave antiga ainda está no cofre de senhas do sistema. O Parrot tenta apagá-la de novo sempre que esta tela abre.",
+        "keyCleanupPending": "Uma chave antiga ainda está no cofre de senhas do sistema. O fazer.ai reader tenta apagá-la de novo sempre que esta tela abre.",
         "backend": {
           "requiredBaseUrl": "Preencha a URL base.",
           "requiredModel": "Preencha o modelo.",
@@ -298,11 +298,11 @@
       },
       "autostart": {
         "label": "Iniciar com o sistema",
-        "description": "Iniciar automaticamente o Parrot quando você fizer login no seu computador."
+        "description": "Iniciar automaticamente o fazer.ai reader quando você fizer login no seu computador."
       },
       "showTrayIcon": {
         "label": "Mostrar ícone na bandeja",
-        "description": "Exibir o ícone do Parrot na bandeja do sistema."
+        "description": "Exibir o ícone do fazer.ai reader na bandeja do sistema."
       },
       "overlay": {
         "title": "Posição da sobreposição",
@@ -351,7 +351,7 @@
       },
       "updateChecks": {
         "label": "Verificar atualizações",
-        "description": "Verificar automaticamente novas versões do Parrot"
+        "description": "Verificar automaticamente novas versões do fazer.ai reader"
       },
       "soundTheme": {
         "label": "Tema de som",
@@ -388,11 +388,11 @@
       "title": "Sobre",
       "version": {
         "title": "Versão",
-        "description": "Versão atual do Parrot"
+        "description": "Versão atual do fazer.ai reader"
       },
       "appDataDirectory": {
         "title": "Pasta de dados do app",
-        "description": "Local onde o Parrot armazena seus dados"
+        "description": "Local onde o fazer.ai reader armazena seus dados"
       },
       "sourceCode": {
         "title": "Código-fonte",
@@ -401,11 +401,16 @@
       },
       "supportDevelopment": {
         "title": "Apoie o desenvolvimento",
-        "description": "Ajude-nos a continuar construindo o Parrot",
+        "description": "Ajude-nos a continuar construindo o fazer.ai reader",
         "button": "Doar"
       },
       "acknowledgments": {
         "title": "Agradecimentos",
+        "parrot": {
+          "title": "Parrot",
+          "description": "O projeto do qual o fazer.ai reader derivou",
+          "details": "O fazer.ai reader é um fork do Parrot, de Rishi Khare, distribuído sob a licença MIT. Obrigado pelo app de leitura em voz alta sobre o qual este foi construído."
+        },
         "handy": {
           "title": "Handy",
           "description": "O projeto original do qual o Parrot derivou",
@@ -454,7 +459,7 @@
   },
   "accessibility": {
     "permissionsRequired": "Permissões de acessibilidade necessárias",
-    "permissionsDescription": "O Parrot precisa de permissões de acessibilidade para funcionar corretamente.",
+    "permissionsDescription": "O fazer.ai reader precisa de permissões de acessibilidade para funcionar corretamente.",
     "openSettings": "Abrir configurações do sistema",
     "dismiss": "Dispensar"
   },
@@ -467,7 +472,7 @@
   },
   "appLanguage": {
     "title": "Idioma do app",
-    "description": "Alterar o idioma da interface do Parrot"
+    "description": "Alterar o idioma da interface do fazer.ai reader"
   },
   "overlay": {
     "speaking": "Falando...",

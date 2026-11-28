@@ -1,7 +1,7 @@
 [package]
 name = "parrot"
 version = "26.11.1"
-description = "Parrot"
+description = "fazer.ai reader"
 authors = ["Rishi Khare <rishiskhare@gmail.com>"]
 repository = "https://github.com/rishiskhare/parrot"
 edition = "2021"

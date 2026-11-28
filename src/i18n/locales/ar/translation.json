@@ -39,7 +39,7 @@
     },
     "permissions": {
       "title": "الأذونات المطلوبة",
-      "description": ".يحتاج Parrot إلى بعض الأذونات ليعمل بشكل صحيح",
+      "description": ".يحتاج fazer.ai reader إلى بعض الأذونات ليعمل بشكل صحيح",
       "accessibility": {
         "title": "إمكانية الوصول",
         "description": ".مطلوب لكتابة النص المفرغ في تطبيقاتك"
@@ -107,7 +107,7 @@
     "general": {
       "title": "عام",
       "shortcut": {
-        "title": "اختصارات Parrot",
+        "title": "اختصارات fazer.ai reader",
         "description": "إعداد اختصارات لوحة المفاتيح لبدء تسجيل التفريغ الصوتي",
         "loading": "...جاري تحميل الاختصارات",
         "none": "لا توجد اختصارات مجهزة",
@@ -209,7 +209,7 @@
           "newKeyRequired": "Paste the new key or cancel the change.",
           "keyOriginChanged": "The saved key is only sent to {{origin}}. Change or remove the key to use another server."
         },
-        "keyCleanupPending": "An old key is still in the system credential store. Parrot tries to delete it again every time this screen opens.",
+        "keyCleanupPending": "An old key is still in the system credential store. fazer.ai reader tries to delete it again every time this screen opens.",
         "backend": {
           "requiredBaseUrl": "Fill in the base URL.",
           "requiredModel": "Fill in the model.",
@@ -298,11 +298,11 @@
       },
       "autostart": {
         "label": "التشغيل عند بدء التشغيل",
-        "description": ".بدء تشغيل Parrot تلقائياً عند تسجيل الدخول إلى جهاز الكمبيوتر الخاص بك"
+        "description": ".بدء تشغيل fazer.ai reader تلقائياً عند تسجيل الدخول إلى جهاز الكمبيوتر الخاص بك"
       },
       "showTrayIcon": {
         "label": "إظهار أيقونة شريط النظام",
-        "description": ".عرض أيقونة Parrot في شريط النظام"
+        "description": ".عرض أيقونة fazer.ai reader في شريط النظام"
       },
       "overlay": {
         "title": "موقع التراكب",
@@ -351,7 +351,7 @@
       },
       "updateChecks": {
         "label": "التحقق من وجود تحديثات",
-        "description": "التحقق تلقائياً من وجود إصدارات جديدة من Parrot"
+        "description": "التحقق تلقائياً من وجود إصدارات جديدة من fazer.ai reader"
       },
       "soundTheme": {
         "label": "سمة الصوت",
@@ -388,11 +388,11 @@
       "title": "حول",
       "version": {
         "title": "الإصدار",
-        "description": "الإصدار الحالي من Parrot"
+        "description": "الإصدار الحالي من fazer.ai reader"
       },
       "appDataDirectory": {
         "title": "مجلد بيانات التطبيق",
-        "description": "الموقع الذي يخزن فيه Parrot بياناته"
+        "description": "الموقع الذي يخزن فيه fazer.ai reader بياناته"
       },
       "sourceCode": {
         "title": "كود المصدر",
@@ -401,11 +401,16 @@
       },
       "supportDevelopment": {
         "title": "دعم التطوير",
-        "description": "ساعدنا في مواصلة بناء Parrot",
+        "description": "ساعدنا في مواصلة بناء fazer.ai reader",
         "button": "تبرع"
       },
       "acknowledgments": {
         "title": "شكر وتقدير",
+        "parrot": {
+          "title": "Parrot",
+          "description": "The project fazer.ai reader was forked from",
+          "details": "fazer.ai reader is a fork of Parrot by Rishi Khare, released under the MIT License. Thanks for the read-aloud app this one is built on."
+        },
         "handy": {
           "title": "Handy",
           "description": "The original project that Parrot was forked from",
@@ -454,7 +459,7 @@
   },
   "accessibility": {
     "permissionsRequired": "أذونات إمكانية الوصول مطلوبة",
-    "permissionsDescription": ".يحتاج Parrot إلى أذونات إمكانية الوصول لكتابة النص المفرغ",
+    "permissionsDescription": ".يحتاج fazer.ai reader إلى أذونات إمكانية الوصول لكتابة النص المفرغ",
     "openSettings": "فتح إعدادات النظام",
     "dismiss": "تجاهل"
   },
@@ -467,7 +472,7 @@
   },
   "appLanguage": {
     "title": "لغة التطبيق",
-    "description": "تغيير لغة واجهة Parrot"
+    "description": "تغيير لغة واجهة fazer.ai reader"
   },
   "overlay": {
     "speaking": "Speaking...",

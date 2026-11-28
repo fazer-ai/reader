@@ -39,7 +39,7 @@
     },
     "permissions": {
       "title": "権限が必要です",
-      "description": "Parrotが正常に動作するにはいくつかの権限が必要です。",
+      "description": "fazer.ai readerが正常に動作するにはいくつかの権限が必要です。",
       "accessibility": {
         "title": "アクセシビリティへのアクセス",
         "description": "アプリケーションに文字起こしテキストを入力するために必要です。"
@@ -107,7 +107,7 @@
     "general": {
       "title": "一般",
       "shortcut": {
-        "title": "Parrotショートカット",
+        "title": "fazer.ai readerショートカット",
         "description": "音声録音を開始するキーボードショートカットを設定",
         "loading": "ショートカットを読み込み中...",
         "none": "ショートカットが設定されていません",
@@ -209,7 +209,7 @@
           "newKeyRequired": "Paste the new key or cancel the change.",
           "keyOriginChanged": "The saved key is only sent to {{origin}}. Change or remove the key to use another server."
         },
-        "keyCleanupPending": "An old key is still in the system credential store. Parrot tries to delete it again every time this screen opens.",
+        "keyCleanupPending": "An old key is still in the system credential store. fazer.ai reader tries to delete it again every time this screen opens.",
         "backend": {
           "requiredBaseUrl": "Fill in the base URL.",
           "requiredModel": "Fill in the model.",
@@ -298,11 +298,11 @@
       },
       "autostart": {
         "label": "起動時に実行",
-        "description": "コンピューターにログインしたときにParrotを自動的に起動。"
+        "description": "コンピューターにログインしたときにfazer.ai readerを自動的に起動。"
       },
       "showTrayIcon": {
         "label": "トレイアイコンを表示",
-        "description": "システムトレイにParrotのアイコンを表示します。"
+        "description": "システムトレイにfazer.ai readerのアイコンを表示します。"
       },
       "overlay": {
         "title": "オーバーレイ位置",
@@ -351,7 +351,7 @@
       },
       "updateChecks": {
         "label": "アップデートを確認",
-        "description": "Parrotの新しいバージョンを自動的にチェック"
+        "description": "fazer.ai readerの新しいバージョンを自動的にチェック"
       },
       "soundTheme": {
         "label": "サウンドテーマ",
@@ -388,11 +388,11 @@
       "title": "概要",
       "version": {
         "title": "バージョン",
-        "description": "Parrotの現在のバージョン"
+        "description": "fazer.ai readerの現在のバージョン"
       },
       "appDataDirectory": {
         "title": "アプリデータディレクトリ",
-        "description": "Parrotがデータを保存する場所"
+        "description": "fazer.ai readerがデータを保存する場所"
       },
       "sourceCode": {
         "title": "ソースコード",
@@ -401,11 +401,16 @@
       },
       "supportDevelopment": {
         "title": "開発を支援",
-        "description": "Parrotの開発を支援してください",
+        "description": "fazer.ai readerの開発を支援してください",
         "button": "寄付する"
       },
       "acknowledgments": {
         "title": "謝辞",
+        "parrot": {
+          "title": "Parrot",
+          "description": "The project fazer.ai reader was forked from",
+          "details": "fazer.ai reader is a fork of Parrot by Rishi Khare, released under the MIT License. Thanks for the read-aloud app this one is built on."
+        },
         "handy": {
           "title": "Handy",
           "description": "The original project that Parrot was forked from",
@@ -454,7 +459,7 @@
   },
   "accessibility": {
     "permissionsRequired": "アクセシビリティ権限が必要です",
-    "permissionsDescription": "Parrotが文字起こしテキストを入力するには、アクセシビリティ権限が必要です。",
+    "permissionsDescription": "fazer.ai readerが文字起こしテキストを入力するには、アクセシビリティ権限が必要です。",
     "openSettings": "システム設定を開く",
     "dismiss": "閉じる"
   },
@@ -467,7 +472,7 @@
   },
   "appLanguage": {
     "title": "アプリケーション言語",
-    "description": "Parrotインターフェースの言語を変更"
+    "description": "fazer.ai readerインターフェースの言語を変更"
   },
   "overlay": {
     "speaking": "Speaking...",

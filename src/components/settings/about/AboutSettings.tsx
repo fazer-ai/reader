@@ -60,6 +60,16 @@ export const AboutSettings: React.FC = () => {
 
       <SettingsGroup title={t("settings.about.acknowledgments.title")}>
         <SettingContainer
+          title={t("settings.about.acknowledgments.parrot.title")}
+          description={t("settings.about.acknowledgments.parrot.description")}
+          grouped={true}
+          layout="stacked"
+        >
+          <div className="text-sm text-mid-gray">
+            {t("settings.about.acknowledgments.parrot.details")}
+          </div>
+        </SettingContainer>
+        <SettingContainer
           title={t("settings.about.acknowledgments.handy.title")}
           description={t("settings.about.acknowledgments.handy.description")}
           grouped={true}

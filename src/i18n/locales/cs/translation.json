@@ -39,7 +39,7 @@
     },
     "permissions": {
       "title": "Vyžadována oprávnění",
-      "description": "Parrot potřebuje několik oprávnění pro správné fungování.",
+      "description": "fazer.ai reader potřebuje několik oprávnění pro správné fungování.",
       "accessibility": {
         "title": "Přístup k usnadnění",
         "description": "Potřebný pro psaní přepsaného textu do vašich aplikací."
@@ -107,7 +107,7 @@
     "general": {
       "title": "Obecné",
       "shortcut": {
-        "title": "Zkratky Parrot",
+        "title": "Zkratky fazer.ai reader",
         "description": "Nastavte klávesové zkratky pro spuštění nahrávání řeči na text",
         "loading": "Načítám zkratky...",
         "none": "Žádné zkratky nejsou nastavené",
@@ -209,7 +209,7 @@
           "newKeyRequired": "Paste the new key or cancel the change.",
           "keyOriginChanged": "The saved key is only sent to {{origin}}. Change or remove the key to use another server."
         },
-        "keyCleanupPending": "An old key is still in the system credential store. Parrot tries to delete it again every time this screen opens.",
+        "keyCleanupPending": "An old key is still in the system credential store. fazer.ai reader tries to delete it again every time this screen opens.",
         "backend": {
           "requiredBaseUrl": "Fill in the base URL.",
           "requiredModel": "Fill in the model.",
@@ -298,11 +298,11 @@
       },
       "autostart": {
         "label": "Spouštět při startu",
-        "description": "Automaticky spustit Parrot po přihlášení do počítače."
+        "description": "Automaticky spustit fazer.ai reader po přihlášení do počítače."
       },
       "showTrayIcon": {
         "label": "Zobrazit ikonu v systémové liště",
-        "description": "Zobrazit ikonu Parrot v systémové liště."
+        "description": "Zobrazit ikonu fazer.ai reader v systémové liště."
       },
       "overlay": {
         "title": "Pozice překryvu",
@@ -351,7 +351,7 @@
       },
       "updateChecks": {
         "label": "Kontrolovat aktualizace",
-        "description": "Automaticky kontrolovat nové verze Parrot"
+        "description": "Automaticky kontrolovat nové verze fazer.ai reader"
       },
       "soundTheme": {
         "label": "Zvukový motiv",
@@ -388,11 +388,11 @@
       "title": "O aplikaci",
       "version": {
         "title": "Verze",
-        "description": "Aktuální verze Parrot"
+        "description": "Aktuální verze fazer.ai reader"
       },
       "appDataDirectory": {
         "title": "Adresář dat aplikace",
-        "description": "Umístění, kde Parrot ukládá data"
+        "description": "Umístění, kde fazer.ai reader ukládá data"
       },
       "sourceCode": {
         "title": "Zdrojový kód",
@@ -401,11 +401,16 @@
       },
       "supportDevelopment": {
         "title": "Podpořte vývoj",
-        "description": "Pomozte nám pokračovat ve vývoji Parrot",
+        "description": "Pomozte nám pokračovat ve vývoji fazer.ai reader",
         "button": "Přispět"
       },
       "acknowledgments": {
         "title": "Poděkování",
+        "parrot": {
+          "title": "Parrot",
+          "description": "The project fazer.ai reader was forked from",
+          "details": "fazer.ai reader is a fork of Parrot by Rishi Khare, released under the MIT License. Thanks for the read-aloud app this one is built on."
+        },
         "handy": {
           "title": "Handy",
           "description": "The original project that Parrot was forked from",
@@ -454,7 +459,7 @@
   },
   "accessibility": {
     "permissionsRequired": "Vyžadována oprávnění usnadnění přístupu",
-    "permissionsDescription": "Parrot potřebuje oprávnění usnadnění přístupu, aby mohlo psát přepsaný text.",
+    "permissionsDescription": "fazer.ai reader potřebuje oprávnění usnadnění přístupu, aby mohlo psát přepsaný text.",
     "openSettings": "Otevřít Nastavení systému",
     "dismiss": "Zavřít"
   },
@@ -467,7 +472,7 @@
   },
   "appLanguage": {
     "title": "Jazyk aplikace",
-    "description": "Změňte jazyk rozhraní Parrot"
+    "description": "Změňte jazyk rozhraní fazer.ai reader"
   },
   "overlay": {
     "speaking": "Speaking...",

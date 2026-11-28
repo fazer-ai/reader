@@ -1,8 +1,8 @@
 <div align="center">
 
-  <img src="parrot.webp" alt="Parrot" width="120" />
+  <img src="parrot.webp" alt="fazer.ai reader" width="120" />
 
-# Parrot: AI Text-to-Speech
+# fazer.ai reader: AI Text-to-Speech
 
 **A free, offline, private AI text-to-speech for your desktop**
 
@@ -21,9 +21,9 @@ English (US & UK) · Spanish · French · Hindi · Italian · Japanese · Portug
 
 ---
 
-## What is Parrot? 🦜
+## What is fazer.ai reader? 🦜
 
-Parrot reads your selected text aloud using a small text-to-speech model that runs entirely on your device. Your text never leaves your machine: no cloud, no accounts, no internet required after the initial model download.
+fazer.ai reader reads your selected text aloud using a small text-to-speech model that runs entirely on your device. Your text never leaves your machine: no cloud, no accounts, no internet required after the initial model download.
 
 The backend is written in Rust, keeping the app fast, lightweight, and resource-efficient. The model itself is only ~115 MB and runs on any modern CPU with no GPU required.
 
@@ -31,7 +31,7 @@ The backend is written in Rust, keeping the app fast, lightweight, and resource-
 
 1. **Select text** in any application
 2. **Press the shortcut** (default: `Option+Space` on macOS, `Ctrl+Space` on Windows/Linux)
-3. A small overlay appears while Parrot synthesizes and plays the audio
+3. A small overlay appears while fazer.ai reader synthesizes and plays the audio
 4. Press `Option+P` to pause/resume (all shortcuts are customizable)
 
 ### 🔊 Here's how it sounds: [sample](https://drive.google.com/file/d/10nEemc1hR_0yckWwOrvKcle3hOjsCx5n/view?usp=sharing)
@@ -40,7 +40,7 @@ The backend is written in Rust, keeping the app fast, lightweight, and resource-
 
 Download the latest stable version for macOS, Windows, and Linux from the [Parrot website](https://tryparrot.vercel.app/).
 
-On first launch, Parrot prompts you to download the TTS model (~115 MB). Once downloaded, the app works completely offline.
+On first launch, fazer.ai reader prompts you to download the TTS model (~115 MB). Once downloaded, the app works completely offline.
 
 ## Features
 
@@ -54,7 +54,7 @@ On first launch, Parrot prompts you to download the TTS model (~115 MB). Once do
 
 ## Models
 
-Parrot ships with **Kokoro-82M**, a compact neural TTS model that delivers natural-sounding speech at ~115 MB, small enough to download once and forget, efficient enough to run on any modern CPU without a GPU.
+fazer.ai reader ships with **Kokoro-82M**, a compact neural TTS model that delivers natural-sounding speech at ~115 MB, small enough to download once and forget, efficient enough to run on any modern CPU without a GPU.
 
 Kokoro supports **54 voices** across 9 languages. The voice is selected automatically based on your language setting, or choose one manually in **Settings → General**.
 
@@ -83,7 +83,7 @@ All shortcuts are fully customizable in **Settings → General**.
 | Open settings           | `Cmd+,`        | `Ctrl+,`        |
 | Open debug panel        | `Cmd+Shift+D`  | `Ctrl+Shift+D`  |
 
-The pause/resume shortcut is only active while Parrot is playing. It can be customized or disabled in **Settings → General**.
+The pause/resume shortcut is only active while fazer.ai reader is playing. It can be customized or disabled in **Settings → General**.
 
 ## Settings Overview
 
@@ -113,7 +113,7 @@ For reliable text pasting on Linux, install the appropriate tool for your displa
 
 ### Global Shortcuts on Wayland
 
-Parrot's built-in global shortcut capture has limited support on Wayland. The recommended approach is to configure your desktop environment or window manager to send Parrot a signal instead (see [Unix Signal Control](#unix-signal-control) below).
+fazer.ai reader's built-in global shortcut capture has limited support on Wayland. The recommended approach is to configure your desktop environment or window manager to send fazer.ai reader a signal instead (see [Unix Signal Control](#unix-signal-control) below).
 
 **GNOME:**
 
@@ -139,7 +139,7 @@ bind = $mainMod, O, exec, pkill -USR2 -n parrot
 
 ### Unix Signal Control
 
-You can also send signals directly to the Parrot process, useful for hotkey daemons that manage their own keybindings:
+You can also send signals directly to the fazer.ai reader process, useful for hotkey daemons that manage their own keybindings:
 
 | Signal    | Action     |
 | --------- | ---------- |
@@ -189,7 +189,7 @@ bun run tauri build
 
 ## Architecture
 
-Parrot is built with [Tauri 2](https://tauri.app/), a Rust backend with a React/TypeScript frontend. The entire synthesis and audio pipeline runs in Rust, which keeps CPU and memory usage low even during continuous playback.
+fazer.ai reader is built with [Tauri 2](https://tauri.app/), a Rust backend with a React/TypeScript frontend. The entire synthesis and audio pipeline runs in Rust, which keeps CPU and memory usage low even during continuous playback.
 
 ```
 src-tauri/src/
@@ -213,6 +213,8 @@ src/
 
 ## Acknowledgments
 
+fazer.ai reader is a fork of [Parrot](https://github.com/rishiskhare/parrot) by [Rishi Khare](https://github.com/rishiskhare), released under the MIT License.
+
 Parrot is a fork of [Handy](https://github.com/cjpais/Handy) by [CJ Pais](https://github.com/cjpais), released under the MIT License. The original project provided the Tauri architecture, audio pipeline, and UI foundation that made Parrot possible.
 
 TTS synthesis is powered by [Kokoro-82M](https://huggingface.co/hexgrad/Kokoro-82M) via [tts-rs](https://github.com/rishiskhare/tts-rs).
@@ -221,4 +223,4 @@ TTS synthesis is powered by [Kokoro-82M](https://huggingface.co/hexgrad/Kokoro-8
 
 MIT. See [LICENSE](LICENSE) for full text.
 
-Parrot is a derivative work of [Handy](https://github.com/cjpais/Handy) (© 2025 CJ Pais). Both are distributed under the MIT License.
+fazer.ai reader is a derivative work of [Parrot](https://github.com/rishiskhare/parrot) (© 2026 Rishi Khare), and Parrot of [Handy](https://github.com/cjpais/Handy) (© 2025 CJ Pais). All are distributed under the MIT License.

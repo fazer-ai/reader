@@ -39,7 +39,7 @@
     },
     "permissions": {
       "title": "需要权限",
-      "description": "Parrot 需要一些权限才能正常工作。",
+      "description": "fazer.ai reader 需要一些权限才能正常工作。",
       "accessibility": {
         "title": "辅助功能访问",
         "description": "需要将转录文本输入到您的应用程序中。"
@@ -107,7 +107,7 @@
     "general": {
       "title": "通用",
       "shortcut": {
-        "title": "Parrot 快捷键",
+        "title": "fazer.ai reader 快捷键",
         "description": "配置启动语音转文字录制的键盘快捷键",
         "loading": "加载快捷键中...",
         "none": "未配置快捷键",
@@ -209,7 +209,7 @@
           "newKeyRequired": "Paste the new key or cancel the change.",
           "keyOriginChanged": "The saved key is only sent to {{origin}}. Change or remove the key to use another server."
         },
-        "keyCleanupPending": "An old key is still in the system credential store. Parrot tries to delete it again every time this screen opens.",
+        "keyCleanupPending": "An old key is still in the system credential store. fazer.ai reader tries to delete it again every time this screen opens.",
         "backend": {
           "requiredBaseUrl": "Fill in the base URL.",
           "requiredModel": "Fill in the model.",
@@ -298,11 +298,11 @@
       },
       "autostart": {
         "label": "开机启动",
-        "description": "登录计算机时自动启动 Parrot。"
+        "description": "登录计算机时自动启动 fazer.ai reader。"
       },
       "showTrayIcon": {
         "label": "显示托盘图标",
-        "description": "在系统托盘中显示 Parrot 图标。"
+        "description": "在系统托盘中显示 fazer.ai reader 图标。"
       },
       "overlay": {
         "title": "悬浮窗位置",
@@ -351,7 +351,7 @@
       },
       "updateChecks": {
         "label": "检查更新",
-        "description": "自动检查 Parrot 的新版本"
+        "description": "自动检查 fazer.ai reader 的新版本"
       },
       "soundTheme": {
         "label": "声音主题",
@@ -388,11 +388,11 @@
       "title": "关于",
       "version": {
         "title": "版本",
-        "description": "Parrot 的当前版本"
+        "description": "fazer.ai reader 的当前版本"
       },
       "appDataDirectory": {
         "title": "应用数据目录",
-        "description": "Parrot 存储数据的位置"
+        "description": "fazer.ai reader 存储数据的位置"
       },
       "sourceCode": {
         "title": "源代码",
@@ -401,11 +401,16 @@
       },
       "supportDevelopment": {
         "title": "支持开发",
-        "description": "帮助我们继续开发 Parrot",
+        "description": "帮助我们继续开发 fazer.ai reader",
         "button": "捐赠"
       },
       "acknowledgments": {
         "title": "致谢",
+        "parrot": {
+          "title": "Parrot",
+          "description": "The project fazer.ai reader was forked from",
+          "details": "fazer.ai reader is a fork of Parrot by Rishi Khare, released under the MIT License. Thanks for the read-aloud app this one is built on."
+        },
         "handy": {
           "title": "Handy",
           "description": "The original project that Parrot was forked from",
@@ -454,7 +459,7 @@
   },
   "accessibility": {
     "permissionsRequired": "需要辅助功能权限",
-    "permissionsDescription": "Parrot 需要辅助功能权限才能输入转录的文字。",
+    "permissionsDescription": "fazer.ai reader 需要辅助功能权限才能输入转录的文字。",
     "openSettings": "打开系统设置",
     "dismiss": "关闭"
   },
@@ -467,7 +472,7 @@
   },
   "appLanguage": {
     "title": "应用语言",
-    "description": "更改 Parrot 界面的语言"
+    "description": "更改 fazer.ai reader 界面的语言"
   },
   "overlay": {
     "speaking": "Speaking...",

@@ -39,7 +39,7 @@
     },
     "permissions": {
       "title": "Berechtigungen erforderlich",
-      "description": "Parrot benötigt einige Berechtigungen, um richtig zu funktionieren.",
+      "description": "fazer.ai reader benötigt einige Berechtigungen, um richtig zu funktionieren.",
       "accessibility": {
         "title": "Bedienungshilfen-Zugriff",
         "description": "Erforderlich, um transkribierten Text in Ihre Anwendungen einzugeben."
@@ -107,7 +107,7 @@
     "general": {
       "title": "Allgemein",
       "shortcut": {
-        "title": "Parrot-Tastenkürzel",
+        "title": "Tastenkürzel von fazer.ai reader",
         "description": "Tastenkürzel für die Sprachaufnahme konfigurieren",
         "loading": "Tastenkürzel werden geladen...",
         "none": "Keine Tastenkürzel konfiguriert",
@@ -209,7 +209,7 @@
           "newKeyRequired": "Paste the new key or cancel the change.",
           "keyOriginChanged": "The saved key is only sent to {{origin}}. Change or remove the key to use another server."
         },
-        "keyCleanupPending": "An old key is still in the system credential store. Parrot tries to delete it again every time this screen opens.",
+        "keyCleanupPending": "An old key is still in the system credential store. fazer.ai reader tries to delete it again every time this screen opens.",
         "backend": {
           "requiredBaseUrl": "Fill in the base URL.",
           "requiredModel": "Fill in the model.",
@@ -298,11 +298,11 @@
       },
       "autostart": {
         "label": "Beim Start ausführen",
-        "description": "Parrot automatisch beim Anmelden starten."
+        "description": "fazer.ai reader automatisch beim Anmelden starten."
       },
       "showTrayIcon": {
         "label": "Taskleistensymbol anzeigen",
-        "description": "Das Parrot-Symbol in der Taskleiste anzeigen."
+        "description": "Das Symbol von fazer.ai reader in der Taskleiste anzeigen."
       },
       "overlay": {
         "title": "Overlay-Position",
@@ -351,7 +351,7 @@
       },
       "updateChecks": {
         "label": "Nach Updates suchen",
-        "description": "Automatisch nach neuen Versionen von Parrot suchen"
+        "description": "Automatisch nach neuen Versionen von fazer.ai reader suchen"
       },
       "soundTheme": {
         "label": "Sound-Thema",
@@ -388,11 +388,11 @@
       "title": "Info",
       "version": {
         "title": "Version",
-        "description": "Aktuelle Version von Parrot"
+        "description": "Aktuelle Version von fazer.ai reader"
       },
       "appDataDirectory": {
         "title": "App-Datenverzeichnis",
-        "description": "Speicherort der Parrot-Daten"
+        "description": "Speicherort der Daten von fazer.ai reader"
       },
       "sourceCode": {
         "title": "Quellcode",
@@ -401,11 +401,16 @@
       },
       "supportDevelopment": {
         "title": "Entwicklung unterstützen",
-        "description": "Hilf uns, Parrot weiterzuentwickeln",
+        "description": "Hilf uns, fazer.ai reader weiterzuentwickeln",
         "button": "Spenden"
       },
       "acknowledgments": {
         "title": "Danksagungen",
+        "parrot": {
+          "title": "Parrot",
+          "description": "The project fazer.ai reader was forked from",
+          "details": "fazer.ai reader is a fork of Parrot by Rishi Khare, released under the MIT License. Thanks for the read-aloud app this one is built on."
+        },
         "handy": {
           "title": "Handy",
           "description": "The original project that Parrot was forked from",
@@ -454,7 +459,7 @@
   },
   "accessibility": {
     "permissionsRequired": "Bedienungshilfen-Berechtigungen erforderlich",
-    "permissionsDescription": "Parrot benötigt Bedienungshilfen-Berechtigungen, um transkribierten Text einzugeben.",
+    "permissionsDescription": "fazer.ai reader benötigt Bedienungshilfen-Berechtigungen, um transkribierten Text einzugeben.",
     "openSettings": "Systemeinstellungen öffnen",
     "dismiss": "Schließen"
   },
@@ -467,7 +472,7 @@
   },
   "appLanguage": {
     "title": "Anwendungssprache",
-    "description": "Sprache der Parrot-Oberfläche ändern"
+    "description": "Sprache der Oberfläche von fazer.ai reader ändern"
   },
   "overlay": {
     "speaking": "Speaking...",

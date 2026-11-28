@@ -39,7 +39,7 @@
     },
     "permissions": {
       "title": "Потрібні дозволи",
-      "description": "Parrot потребує деяких дозволів для коректної роботи.",
+      "description": "fazer.ai reader потребує деяких дозволів для коректної роботи.",
       "accessibility": {
         "title": "Доступ до доступності",
         "description": "Потрібен для введення транскрибованого тексту у ваші додатки."
@@ -209,7 +209,7 @@
           "newKeyRequired": "Paste the new key or cancel the change.",
           "keyOriginChanged": "The saved key is only sent to {{origin}}. Change or remove the key to use another server."
         },
-        "keyCleanupPending": "An old key is still in the system credential store. Parrot tries to delete it again every time this screen opens.",
+        "keyCleanupPending": "An old key is still in the system credential store. fazer.ai reader tries to delete it again every time this screen opens.",
         "backend": {
           "requiredBaseUrl": "Fill in the base URL.",
           "requiredModel": "Fill in the model.",
@@ -298,11 +298,11 @@
       },
       "autostart": {
         "label": "Запуск при старті системи",
-        "description": "Автоматично запускати Parrot при вході в систему"
+        "description": "Автоматично запускати fazer.ai reader при вході в систему"
       },
       "showTrayIcon": {
         "label": "Показати значок у треї",
-        "description": "Відображати значок Parrot у системному треї."
+        "description": "Відображати значок fazer.ai reader у системному треї."
       },
       "overlay": {
         "title": "Позиція оверлею",
@@ -351,7 +351,7 @@
       },
       "updateChecks": {
         "label": "Перевірка оновлень",
-        "description": "Автоматично перевіряти наявність нових версій Parrot"
+        "description": "Автоматично перевіряти наявність нових версій fazer.ai reader"
       },
       "soundTheme": {
         "label": "Звукова тема",
@@ -388,11 +388,11 @@
       "title": "Інфо",
       "version": {
         "title": "Версія",
-        "description": "Поточна версія Parrot"
+        "description": "Поточна версія fazer.ai reader"
       },
       "appDataDirectory": {
         "title": "Папка даних програми",
-        "description": "Розташування даних Parrot"
+        "description": "Розташування даних fazer.ai reader"
       },
       "sourceCode": {
         "title": "Вихідний код",
@@ -401,11 +401,16 @@
       },
       "supportDevelopment": {
         "title": "Підтримати розробку",
-        "description": "Допоможіть нам продовжувати розвивати Parrot",
+        "description": "Допоможіть нам продовжувати розвивати fazer.ai reader",
         "button": "Підтримати"
       },
       "acknowledgments": {
         "title": "Подяки",
+        "parrot": {
+          "title": "Parrot",
+          "description": "The project fazer.ai reader was forked from",
+          "details": "fazer.ai reader is a fork of Parrot by Rishi Khare, released under the MIT License. Thanks for the read-aloud app this one is built on."
+        },
         "handy": {
           "title": "Handy",
           "description": "The original project that Parrot was forked from",
@@ -454,7 +459,7 @@
   },
   "accessibility": {
     "permissionsRequired": "Потрібні права доступу",
-    "permissionsDescription": "Parrot потребує дозволи доступності для введення транскрибованого тексту.",
+    "permissionsDescription": "fazer.ai reader потребує дозволи доступності для введення транскрибованого тексту.",
     "openSettings": "Відкрити Системні налаштування",
     "dismiss": "Закрити"
   },
@@ -467,7 +472,7 @@
   },
   "appLanguage": {
     "title": "Мова інтерфейсу",
-    "description": "Змінити мову інтерфейсу Parrot"
+    "description": "Змінити мову інтерфейсу fazer.ai reader"
   },
   "overlay": {
     "speaking": "Speaking...",

@@ -39,7 +39,7 @@
     },
     "permissions": {
       "title": "İzinler Gerekli",
-      "description": "Parrot'nin düzgün çalışabilmesi için birkaç izne ihtiyacı var.",
+      "description": "fazer.ai reader'nin düzgün çalışabilmesi için birkaç izne ihtiyacı var.",
       "accessibility": {
         "title": "Erişilebilirlik Erişimi",
         "description": "Transkribe edilen metni uygulamalarınıza yazabilmek için gereklidir."
@@ -107,7 +107,7 @@
     "general": {
       "title": "Genel",
       "shortcut": {
-        "title": "Parrot Kısayolları",
+        "title": "fazer.ai reader Kısayolları",
         "description": "Sesle yazma kaydını başlatmak için klavye kısayollarını yapılandırın",
         "loading": "Kısayollar yükleniyor...",
         "none": "Kısayol yapılandırılmadı",
@@ -209,7 +209,7 @@
           "newKeyRequired": "Paste the new key or cancel the change.",
           "keyOriginChanged": "The saved key is only sent to {{origin}}. Change or remove the key to use another server."
         },
-        "keyCleanupPending": "An old key is still in the system credential store. Parrot tries to delete it again every time this screen opens.",
+        "keyCleanupPending": "An old key is still in the system credential store. fazer.ai reader tries to delete it again every time this screen opens.",
         "backend": {
           "requiredBaseUrl": "Fill in the base URL.",
           "requiredModel": "Fill in the model.",
@@ -298,11 +298,11 @@
       },
       "autostart": {
         "label": "Başlangıçta Çalıştır",
-        "description": "Bilgisayara giriş yaptığınızda Parrot otomatik olarak başlatılır."
+        "description": "Bilgisayara giriş yaptığınızda fazer.ai reader otomatik olarak başlatılır."
       },
       "showTrayIcon": {
         "label": "Tepsi simgesini göster",
-        "description": "Parrot simgesini sistem tepsisinde göster."
+        "description": "fazer.ai reader simgesini sistem tepsisinde göster."
       },
       "overlay": {
         "title": "Overlay Konumu",
@@ -351,7 +351,7 @@
       },
       "updateChecks": {
         "label": "Güncellemeleri Kontrol Et",
-        "description": "Parrot için yeni sürümleri otomatik olarak kontrol eder"
+        "description": "fazer.ai reader için yeni sürümleri otomatik olarak kontrol eder"
       },
       "soundTheme": {
         "label": "Ses Teması",
@@ -388,11 +388,11 @@
       "title": "Hakkında",
       "version": {
         "title": "Sürüm",
-        "description": "Parrot'nin mevcut sürümü"
+        "description": "fazer.ai reader'nin mevcut sürümü"
       },
       "appDataDirectory": {
         "title": "Uygulama Veri Dizini",
-        "description": "Parrot'nin verilerini sakladığı konum"
+        "description": "fazer.ai reader'nin verilerini sakladığı konum"
       },
       "sourceCode": {
         "title": "Kaynak Kodu",
@@ -401,11 +401,16 @@
       },
       "supportDevelopment": {
         "title": "Geliştirmeyi Destekle",
-        "description": "Parrot'yi geliştirmeye devam etmemize yardımcı olun",
+        "description": "fazer.ai reader'yi geliştirmeye devam etmemize yardımcı olun",
         "button": "Bağış Yap"
       },
       "acknowledgments": {
         "title": "Teşekkürler",
+        "parrot": {
+          "title": "Parrot",
+          "description": "The project fazer.ai reader was forked from",
+          "details": "fazer.ai reader is a fork of Parrot by Rishi Khare, released under the MIT License. Thanks for the read-aloud app this one is built on."
+        },
         "handy": {
           "title": "Handy",
           "description": "The original project that Parrot was forked from",
@@ -454,7 +459,7 @@
   },
   "accessibility": {
     "permissionsRequired": "Erişilebilirlik İzinleri Gerekli",
-    "permissionsDescription": "Parrot, transkribe edilen metni yazabilmek için erişilebilirlik izinlerine ihtiyaç duyar.",
+    "permissionsDescription": "fazer.ai reader, transkribe edilen metni yazabilmek için erişilebilirlik izinlerine ihtiyaç duyar.",
     "openSettings": "Sistem Ayarlarını Aç",
     "dismiss": "Yoksay"
   },
@@ -467,7 +472,7 @@
   },
   "appLanguage": {
     "title": "Uygulama Dili",
-    "description": "Parrot arayüzünün dilini değiştirin"
+    "description": "fazer.ai reader arayüzünün dilini değiştirin"
   },
   "overlay": {
     "speaking": "Speaking...",

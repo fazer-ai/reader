@@ -11,7 +11,7 @@ const ParrotIcon = ({
     src={parrotIcon}
     width={width || 126}
     height={height || 135}
-    alt="Parrot"
+    alt="fazer.ai reader"
   />
 );
 

@@ -16,7 +16,7 @@ const ParrotTextLogo = ({
       width={width}
       height={height}
       className={className}
-      alt="Parrot logo"
+      alt="fazer.ai reader logo"
     />
   );
 };

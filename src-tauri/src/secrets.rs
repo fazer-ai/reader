@@ -5,7 +5,7 @@
 //!
 //! Every secret lives under the service [`SERVICE`], one account per secret.
 
-pub const SERVICE: &str = "com.fazer-ai.parrot";
+pub const SERVICE: &str = "ai.fazer.reader";
 
 /// Storage behind [`get_secret`], [`set_secret`] and [`delete_secret`].
 /// Logic that handles secrets takes a backend so tests never touch the real

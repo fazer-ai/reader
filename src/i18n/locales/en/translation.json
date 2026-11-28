@@ -39,7 +39,7 @@
     },
     "permissions": {
       "title": "Permissions Required",
-      "description": "Parrot needs a couple of permissions to work properly.",
+      "description": "fazer.ai reader needs a couple of permissions to work properly.",
       "accessibility": {
         "title": "Accessibility Access",
         "description": "Required to read the selected text in your applications."
@@ -107,7 +107,7 @@
     "general": {
       "title": "General",
       "shortcut": {
-        "title": "Parrot Shortcuts",
+        "title": "fazer.ai reader Shortcuts",
         "description": "Configure keyboard shortcuts for text-to-speech",
         "loading": "Loading shortcuts...",
         "none": "No shortcuts configured",
@@ -209,7 +209,7 @@
           "newKeyRequired": "Paste the new key or cancel the change.",
           "keyOriginChanged": "The saved key is only sent to {{origin}}. Change or remove the key to use another server."
         },
-        "keyCleanupPending": "An old key is still in the system credential store. Parrot tries to delete it again every time this screen opens.",
+        "keyCleanupPending": "An old key is still in the system credential store. fazer.ai reader tries to delete it again every time this screen opens.",
         "backend": {
           "requiredBaseUrl": "Fill in the base URL.",
           "requiredModel": "Fill in the model.",
@@ -298,11 +298,11 @@
       },
       "autostart": {
         "label": "Launch on Startup",
-        "description": "Automatically start Parrot when you log in to your computer."
+        "description": "Automatically start fazer.ai reader when you log in to your computer."
       },
       "showTrayIcon": {
         "label": "Show Tray Icon",
-        "description": "Display the Parrot icon in the system tray."
+        "description": "Display the fazer.ai reader icon in the system tray."
       },
       "overlay": {
         "title": "Overlay Position",
@@ -351,7 +351,7 @@
       },
       "updateChecks": {
         "label": "Check for Updates",
-        "description": "Automatically check for new versions of Parrot"
+        "description": "Automatically check for new versions of fazer.ai reader"
       },
       "soundTheme": {
         "label": "Sound Theme",
@@ -388,11 +388,11 @@
       "title": "About",
       "version": {
         "title": "Version",
-        "description": "Current version of Parrot"
+        "description": "Current version of fazer.ai reader"
       },
       "appDataDirectory": {
         "title": "App Data Directory",
-        "description": "Location where Parrot stores its data"
+        "description": "Location where fazer.ai reader stores its data"
       },
       "sourceCode": {
         "title": "Source Code",
@@ -401,11 +401,16 @@
       },
       "supportDevelopment": {
         "title": "Support Development",
-        "description": "Help us continue building Parrot",
+        "description": "Help us continue building fazer.ai reader",
         "button": "Donate"
       },
       "acknowledgments": {
         "title": "Acknowledgments",
+        "parrot": {
+          "title": "Parrot",
+          "description": "The project fazer.ai reader was forked from",
+          "details": "fazer.ai reader is a fork of Parrot by Rishi Khare, released under the MIT License. Thanks for the read-aloud app this one is built on."
+        },
         "handy": {
           "title": "Handy",
           "description": "The original project that Parrot was forked from",
@@ -454,7 +459,7 @@
   },
   "accessibility": {
     "permissionsRequired": "Accessibility Permissions Required",
-    "permissionsDescription": "Parrot needs accessibility permissions to function properly.",
+    "permissionsDescription": "fazer.ai reader needs accessibility permissions to function properly.",
     "openSettings": "Open System Settings",
     "dismiss": "Dismiss"
   },
@@ -467,7 +472,7 @@
   },
   "appLanguage": {
     "title": "Application Language",
-    "description": "Change the language of the Parrot interface"
+    "description": "Change the language of the fazer.ai reader interface"
   },
   "overlay": {
     "speaking": "Speaking...",

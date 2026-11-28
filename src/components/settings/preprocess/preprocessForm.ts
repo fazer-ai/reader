@@ -167,13 +167,21 @@ const isLoopbackHost = (hostname: string): boolean => {
   );
 };
 
-const hasCredentials = (baseUrl: string): boolean => {
-  try {
-    const url = new URL(baseUrl.trim());
-    return url.username !== "" || url.password !== "";
-  } catch {
-    return false;
-  }
+/**
+ * Whether the text carries a `user[:password]@` part. Mirrors
+ * `url_has_userinfo` in src-tauri/src/settings.rs: it works on the text,
+ * so it also catches strings that do not parse as a URL, such as
+ * `user:pw@host/v1`. The authority runs from after `scheme://` (or the
+ * start) to the first `/`, `?` or `#`.
+ */
+export const hasCredentials = (baseUrl: string): boolean => {
+  const url = baseUrl.trim();
+  const sep = url.indexOf("://");
+  const start = sep >= 0 && !/[/?#@]/.test(url.slice(0, sep)) ? sep + 3 : 0;
+  const rest = url.slice(start);
+  const end = rest.search(/[/?#]/);
+  const authority = end >= 0 ? rest.slice(0, end) : rest;
+  return authority.includes("@");
 };
 
 /**

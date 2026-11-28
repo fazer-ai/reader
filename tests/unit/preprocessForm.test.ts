@@ -4,6 +4,7 @@ import {
   describeBackendError,
   editPrompt,
   formFromSettings,
+  hasCredentials,
   keyAction,
   keyOriginChanged,
   MAX_TIMEOUT_MS,
@@ -219,6 +220,9 @@ describe("form validation", () => {
     for (const baseUrl of [
       "https://user:pass@llm.example.com/v1",
       "https://user@llm.example.com/v1",
+      // Does not parse as a URL, still refused (as in the backend).
+      "user:pw@llm.example.com/v1",
+      " https://u:p@[::1]:11434 ",
     ]) {
       expect(validateForm(form({ baseUrl }), null, "replace", "")?.key).toBe(
         "settings.preprocess.errors.urlCredentials",
@@ -227,6 +231,17 @@ describe("form validation", () => {
         validateForm(form({ enabled: false, baseUrl }), null, "replace", "")
           ?.key,
       ).toBe("settings.preprocess.errors.urlCredentials");
+    }
+  });
+
+  test("an @ outside the authority is not a credential", () => {
+    for (const baseUrl of [
+      "https://llm.example.com/v1?q=a@b",
+      "https://llm.example.com/v1/@team",
+      "https://llm.example.com/v1#a@b",
+    ]) {
+      expect(hasCredentials(baseUrl)).toBe(false);
+      expect(validateForm(form({ baseUrl }), null, "replace", "")).toBeNull();
     }
   });
 

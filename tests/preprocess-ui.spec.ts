@@ -245,11 +245,17 @@ test.describe("LLM preprocessing settings", () => {
       "Enter a valid base URL before the API key. The key is tied to that server.",
     );
 
-    await baseUrl(page).fill("https://me:secret@llm.example.com/v1");
-    await save(page).click();
-    await expect(page.getByRole("alert")).toHaveText(
-      "The base URL must not contain a user name or password. Put the key in the API key field.",
-    );
+    for (const url of [
+      "https://me:secret@llm.example.com/v1",
+      // Not a parseable URL, refused all the same (feature off).
+      "me:secret@llm.example.com/v1",
+    ]) {
+      await baseUrl(page).fill(url);
+      await save(page).click();
+      await expect(page.getByRole("alert")).toHaveText(
+        "The base URL must not contain a user name or password. Put the key in the API key field.",
+      );
+    }
     expect(await saveCalls(page)).toHaveLength(0);
   });
 

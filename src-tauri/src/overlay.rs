@@ -641,11 +641,68 @@ pub fn hide_speaking_overlay(app_handle: &AppHandle) {
         // Hide the window after a short delay to allow animation to complete,
         // unless a newer read showed the overlay in the meantime.
         let window_clone = overlay_window.clone();
+        let app = app_handle.clone();
         std::thread::spawn(move || {
             std::thread::sleep(std::time::Duration::from_millis(300));
-            if OVERLAY_EPOCH.is_current(epoch) {
-                let _ = window_clone.hide();
-            }
+            queue_hide_if_current(
+                &OVERLAY_EPOCH,
+                epoch,
+                |job| {
+                    let _ = app.run_on_main_thread(job);
+                },
+                move || {
+                    let _ = window_clone.hide();
+                },
+            );
         });
+    }
+}
+
+/// Queues `hide` for the main thread, where shows also run. The epoch is
+/// checked inside the queued job, right before hiding: checking it here
+/// and hiding later would let a show queued in between run first and then
+/// be hidden.
+fn queue_hide_if_current(
+    epochs: &'static crate::managers::request_state::OverlayEpoch,
+    epoch: u64,
+    enqueue: impl FnOnce(Box<dyn FnOnce() + Send>),
+    hide: impl FnOnce() + Send + 'static,
+) {
+    enqueue(Box::new(move || {
+        if epochs.is_current(epoch) {
+            hide();
+        }
+    }));
+}
+
+#[cfg(test)]
+mod hide_tests {
+    use super::queue_hide_if_current;
+    use crate::managers::request_state::OverlayEpoch;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn a_show_queued_before_the_hide_runs_cancels_it() {
+        static EPOCHS: OverlayEpoch = OverlayEpoch::new();
+        let hide_epoch = EPOCHS.next();
+        let queued: Arc<Mutex<Option<Box<dyn FnOnce() + Send>>>> = Arc::new(Mutex::new(None));
+        let hidden = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&hidden);
+        queue_hide_if_current(
+            &EPOCHS,
+            hide_epoch,
+            |job| *queued.lock().unwrap() = Some(job),
+            move || flag.store(true, Ordering::SeqCst),
+        );
+        // A new read shows the overlay before the main thread runs the hide.
+        EPOCHS.next();
+        if let Some(job) = queued.lock().unwrap().take() {
+            job();
+        }
+        assert!(
+            !hidden.load(Ordering::SeqCst),
+            "the new read's overlay was hidden"
+        );
     }
 }

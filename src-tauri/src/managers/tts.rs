@@ -1532,6 +1532,7 @@ fn play_read(ctx: ReadContext, first: Segment, host: Arc<dyn ReadHost>) {
             let over_budget = Cell::new(false);
             let refused = Cell::new(false);
             let mut first_audio_ms: Option<u64> = None;
+            let mut chunk_announced = false;
             let mut chunk_received_samples = 0usize;
             let mut chunk_rate = 0u32;
             output.begin_chunk();
@@ -1548,11 +1549,6 @@ fn play_read(ctx: ReadContext, first: Segment, host: Arc<dyn ReadHost>) {
                     }
                     if first_audio_ms.is_none() {
                         first_audio_ms = Some(synth_start.elapsed().as_millis() as u64);
-                        last_chunk_start = Some(output.appended());
-                        let _ = chunk_audio_tx.send(ChunkAudio::Started(
-                            chunk_base + chunk_index,
-                            output.appended(),
-                        ));
                     }
                     chunk_rate = rate;
                     chunk_received_samples += samples.len();
@@ -1598,6 +1594,15 @@ fn play_read(ctx: ReadContext, first: Segment, host: Arc<dyn ReadHost>) {
                         Err(PushStop::Cancelled) => {
                             refused.set(output.refused().is_some());
                             return;
+                        }
+                    }
+                    // The chunk counts from its first sample to play.
+                    if !chunk_announced {
+                        if let Some(start) = output.chunk_start() {
+                            chunk_announced = true;
+                            last_chunk_start = Some(start);
+                            let _ = chunk_audio_tx
+                                .send(ChunkAudio::Started(chunk_base + chunk_index, start));
                         }
                     }
                     if !started_playback && output.queued_secs() >= STREAM_START_BUFFER_SECS {
@@ -1714,6 +1719,19 @@ fn play_read(ctx: ReadContext, first: Segment, host: Arc<dyn ReadHost>) {
                     host,
                 );
                 return;
+            }
+            if !chunk_announced {
+                if let Some(start) = output.chunk_start() {
+                    chunk_announced = true;
+                    last_chunk_start = Some(start);
+                    let _ =
+                        chunk_audio_tx.send(ChunkAudio::Started(chunk_base + chunk_index, start));
+                }
+            }
+            if !chunk_announced {
+                // Audio that resampled to no sample at all: nothing the
+                // player could reach, so nothing to wait for or show.
+                continue;
             }
             let chunk_audio_seconds = chunk_received_samples as f32 / chunk_rate.max(1) as f32;
             total_audio_seconds += chunk_audio_seconds;
@@ -2096,6 +2114,9 @@ struct AudioPrep {
     history: ChunkJoiner,
     /// Joined for the history and not handed over yet.
     history_ready: Vec<f32>,
+    /// Samples the current chunk put into the joiner, at the read's rate
+    /// (after resampling, held ones included).
+    chunk_frames: u64,
     rate: Option<u32>,
     /// Converts the current chunk when its rate differs from the read's.
     resampler: Option<(u32, SincResampler)>,
@@ -2112,6 +2133,7 @@ impl AudioPrep {
             joiner: ChunkJoiner::default(),
             history: ChunkJoiner::default(),
             history_ready: Vec::new(),
+            chunk_frames: 0,
             rate: None,
             resampler: None,
             received_secs: 0.0,
@@ -2142,6 +2164,7 @@ impl AudioPrep {
 
     fn begin_chunk(&mut self) {
         self.resampler = None;
+        self.chunk_frames = 0;
         self.joiner.begin_chunk();
         self.history.begin_chunk();
     }
@@ -2189,6 +2212,7 @@ impl AudioPrep {
             }
             self.received_secs += piece_secs;
             if rate == read_rate {
+                self.chunk_frames += piece.len() as u64;
                 let ready = self.joiner.push(piece);
                 self.history_ready.extend(self.history.push(piece));
                 self.publish_held();
@@ -2208,8 +2232,10 @@ impl AudioPrep {
             let joiner = &mut self.joiner;
             let history = &mut self.history;
             let history_ready = &mut self.history_ready;
+            let chunk_frames = &mut self.chunk_frames;
             let mut ready = Vec::new();
             resampler.push(piece, &mut |frame| {
+                *chunk_frames += frame.len() as u64;
                 ready.extend(joiner.push(frame));
                 history_ready.extend(history.push(frame));
             });
@@ -2228,8 +2254,10 @@ impl AudioPrep {
             let joiner = &mut self.joiner;
             let history = &mut self.history;
             let history_ready = &mut self.history_ready;
+            let chunk_frames = &mut self.chunk_frames;
             let mut ready = Vec::new();
             resampler.finish(&mut |frame| {
+                *chunk_frames += frame.len() as u64;
                 ready.extend(joiner.push(frame));
                 history_ready.extend(history.push(frame));
             });
@@ -2393,6 +2421,9 @@ fn enqueue_if_current<E>(
 struct ReadOutput {
     prep: AudioPrep,
     sender: AudioSender,
+    /// Where the current chunk starts in the stream sent to the player,
+    /// once it contributed a sample to play (see [`ReadOutput::chunk_start`]).
+    chunk_start: Option<u64>,
 }
 
 /// The player end of [`ReadOutput`].
@@ -2433,6 +2464,7 @@ impl ReadOutput {
         };
         Self {
             prep,
+            chunk_start: None,
             sender: AudioSender {
                 sink,
                 gauge,
@@ -2476,6 +2508,22 @@ impl ReadOutput {
 
     fn begin_chunk(&mut self) {
         self.prep.begin_chunk();
+        self.chunk_start = None;
+    }
+
+    /// Where the current chunk's audio starts in the stream sent to the
+    /// player, `None` while it has contributed nothing to play (no audio
+    /// yet, or audio that resampled to no sample at all). Only a chunk with
+    /// a start is something the player can reach and play past.
+    fn chunk_start(&self) -> Option<u64> {
+        self.chunk_start
+    }
+
+    /// Commits the chunk's start once it has put samples into the joiner.
+    fn note_chunk_start(&mut self, appended_before: u64) {
+        if self.chunk_start.is_none() && self.prep.chunk_frames > 0 {
+            self.chunk_start = Some(appended_before);
+        }
     }
 
     fn push(
@@ -2486,10 +2534,12 @@ impl ReadOutput {
     ) -> Result<(), PushStop> {
         let read_rate = *self.prep.rate.get_or_insert(rate);
         self.sender.gauge.rate.store(read_rate, Ordering::Relaxed);
+        let before = self.appended();
         let sender = &mut self.sender;
         let pushed = self.prep.push(samples, rate, room, &mut |ready| {
             sender.send(ready, read_rate)
         });
+        self.note_chunk_start(before);
         self.record_history();
         pushed
     }
@@ -2498,9 +2548,11 @@ impl ReadOutput {
         let Some(rate) = self.prep.rate() else {
             return;
         };
+        let before = self.appended();
         let sender = &mut self.sender;
         self.prep
             .finish_chunk(&mut |ready| sender.send(ready, rate));
+        self.note_chunk_start(before);
         self.record_history();
     }
 

@@ -41,13 +41,26 @@ struct Voicing {
     /// Texts voiced at a negative level (the rest are positive), so the
     /// history of each text can be told apart.
     negative: Vec<String>,
+    /// Exact voicing of some texts: how many samples at what rate. A rate
+    /// other than the PCM one is answered as a WAV.
+    exact: Vec<(String, usize, u32)>,
 }
 
 /// Fewer samples than the crossfade holds back.
 const TINY_SAMPLES: usize = 100;
 
 impl Voicing {
+    fn exact(&self, input: &str) -> Option<(usize, u32)> {
+        self.exact
+            .iter()
+            .find(|(text, _, _)| text == input)
+            .map(|(_, n, rate)| (*n, *rate))
+    }
+
     fn samples(&self, input: &str) -> usize {
+        if let Some((n, _)) = self.exact(input) {
+            return n;
+        }
         if self.all_tiny || self.tiny.iter().any(|t| t == input) {
             TINY_SAMPLES
         } else {
@@ -135,12 +148,44 @@ fn serve_speech(
 ) {
     let request = read_request(&mut stream);
     let body = request.split("\r\n\r\n").nth(1).unwrap_or_default();
-    let input = serde_json::from_str::<serde_json::Value>(body)
-        .ok()
-        .and_then(|v| v["input"].as_str().map(str::to_string))
-        .unwrap_or_default();
+    let json = serde_json::from_str::<serde_json::Value>(body).unwrap_or_default();
+    let input = json["input"].as_str().unwrap_or_default().to_string();
+    let wants_wav = json["response_format"] == "wav";
     let samples = voicing.samples(&input);
     let level = voicing.level(&input);
+    // A rate other than the PCM one comes as a WAV, and so does anything
+    // once the engine asks for WAV (after a WAV answer to a PCM request).
+    let wav_rate = match voicing.exact(&input) {
+        Some((_, rate)) if rate != 24_000 || wants_wav => Some(rate),
+        None if wants_wav => Some(24_000),
+        _ => None,
+    };
+    if let Some(rate) = wav_rate {
+        let mut wav = std::io::Cursor::new(Vec::new());
+        {
+            let spec = hound::WavSpec {
+                channels: 1,
+                sample_rate: rate,
+                bits_per_sample: 16,
+                sample_format: hound::SampleFormat::Int,
+            };
+            let mut writer = hound::WavWriter::new(&mut wav, spec).unwrap();
+            for _ in 0..samples {
+                writer.write_sample(level).unwrap();
+            }
+            writer.finalize().unwrap();
+        }
+        let body = wav.into_inner();
+        let head = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: audio/wav\r\nContent-Length: {}\r\n\
+             Connection: close\r\n\r\n",
+            body.len()
+        );
+        let _ = stream
+            .write_all(head.as_bytes())
+            .and_then(|_| stream.write_all(&body));
+        return;
+    }
     inputs.lock().unwrap().push(input);
     let head = "HTTP/1.1 200 OK\r\nContent-Type: audio/pcm\r\n\
                 Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n";
@@ -246,6 +291,8 @@ struct FakeHost {
     model: Mutex<String>,
     preprocessor: Option<Arc<dyn TextPreprocessor>>,
     history: Option<Arc<RecordingHistory>>,
+    /// Texts split into these chunks instead of the read's splitter.
+    chunking: Mutex<Vec<(String, Vec<String>)>>,
 }
 
 impl FakeHost {
@@ -256,6 +303,7 @@ impl FakeHost {
             model: Mutex::new("remote".into()),
             preprocessor,
             history: None,
+            chunking: Mutex::default(),
         }
     }
 
@@ -315,6 +363,23 @@ impl ReadHost for FakeHost {
         limits: ChunkLimits,
         cancel: &CancelToken,
     ) -> (Arc<Vec<String>>, ChunkSource) {
+        let given = self
+            .chunking
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(text, _)| text == normalized)
+            .map(|(_, chunks)| chunks.clone());
+        if let Some(chunks) = given {
+            let chunks = Arc::new(chunks);
+            let source = ChunkSource::new(
+                Arc::clone(&chunks),
+                None,
+                Arc::new(TextRules::new(request_id, Vec::new())),
+                cancel.clone(),
+            );
+            return (chunks, source);
+        }
         segment_source(
             request_id,
             normalized,
@@ -343,14 +408,14 @@ struct RecordingHistory {
 
 impl RecordingHistory {
     fn new() -> Arc<Self> {
+        // Unique per history: reads run in parallel.
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
         let dir = std::env::temp_dir().join(format!(
             "parrot-read-tests-history-{}-{}",
             std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
+            NEXT.fetch_add(1, Ordering::SeqCst)
         ));
+        let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         Arc::new(Self {
             dir,
@@ -862,4 +927,204 @@ fn each_text_of_a_continued_read_keeps_its_own_audio_in_the_history() {
         second.len(),
         crossfaded(second_len, normalized_chunks(SECOND).len())
     );
+}
+
+/// A chunk of the reads below: its text, how many samples the engine
+/// returns for it and at what rate.
+type ChunkSpec = (usize, u32);
+
+/// What the history of each text must hold: the text's chunks as the
+/// read brings them to its rate (the first chunk's) and joins them, from a
+/// fresh joiner per text. `level` is each text's sample value.
+fn expected_history(texts: &[(Vec<ChunkSpec>, f32)]) -> Vec<Vec<f32>> {
+    use crate::managers::resample::SincResampler;
+    let read_rate = texts
+        .iter()
+        .flat_map(|(chunks, _)| chunks.iter())
+        .find(|(n, _)| *n > 0)
+        .map(|(_, rate)| *rate);
+    texts
+        .iter()
+        .map(|(chunks, level)| {
+            let mut joiner = ChunkJoiner::default();
+            let mut out = Vec::new();
+            for (n, rate) in chunks {
+                joiner.begin_chunk();
+                if *n == 0 {
+                    continue;
+                }
+                let read_rate = read_rate.unwrap();
+                let input = vec![*level; *n];
+                let frames = if *rate == read_rate {
+                    input
+                } else {
+                    let mut resampler = SincResampler::new(*rate, read_rate);
+                    let mut frames = Vec::new();
+                    resampler.push(&input, &mut |f| frames.extend_from_slice(f));
+                    resampler.finish(&mut |f| frames.extend_from_slice(f));
+                    frames
+                };
+                out.extend(joiner.push(&frames));
+                out.extend(joiner.finish_chunk());
+            }
+            out.extend(joiner.flush());
+            out
+        })
+        .collect()
+}
+
+/// Runs one read of `texts` (the first read, the rest continuations
+/// selected while it plays) and checks that it ends and that each text's
+/// history entry holds exactly that text's audio. Returns a description of
+/// what went wrong.
+fn run_chunk_case(texts: &[Vec<ChunkSpec>], continue_on: bool) -> Result<(), String> {
+    let history = RecordingHistory::new();
+    let h = Harness::with_history(Arc::clone(&history));
+    h.host.continue_on.store(continue_on, Ordering::SeqCst);
+    let names = ["Alpha", "Beta", "Gamma"];
+    let words = ["one", "two", "three", "four"];
+    let mut specs: Vec<(Vec<ChunkSpec>, f32)> = Vec::new();
+    let mut full_texts = Vec::new();
+    for (t, chunks) in texts.iter().enumerate() {
+        let chunk_texts: Vec<String> = (0..chunks.len())
+            .map(|c| format!("{} {}.", names[t], words[c]))
+            .collect();
+        let text = chunk_texts.join(" ");
+        let level = if t % 2 == 0 { 3000 } else { -3000 };
+        {
+            let mut voicing = h.server.voicing.lock().unwrap();
+            for (chunk, (n, rate)) in chunk_texts.iter().zip(chunks) {
+                voicing.exact.push((chunk.clone(), *n, *rate));
+                if level < 0 {
+                    voicing.negative.push(chunk.clone());
+                }
+            }
+        }
+        h.host
+            .chunking
+            .lock()
+            .unwrap()
+            .push((normalize_text_for_tts(&text), chunk_texts));
+        specs.push((chunks.clone(), f32::from(level as i16) / 32768.0));
+        full_texts.push(text);
+    }
+    // Only the first continuation is selected: the one after it would need
+    // a new selection while the second text plays.
+    if continue_on && full_texts.len() > 1 {
+        h.selection.select(&full_texts[1]);
+    }
+    let read = h.start(&full_texts[0]);
+    let started = Instant::now();
+    while !read.is_finished() {
+        if started.elapsed() > TIMEOUT {
+            return Err(format!(
+                "the read never ended; events: {:?}",
+                h.host.events()
+            ));
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    read.join().map_err(|_| "the read panicked".to_string())?;
+
+    let read_texts = if continue_on { texts.len().min(2) } else { 1 };
+    let expected = expected_history(&specs[..read_texts]);
+    let events = h.host.events();
+    if expected[0].is_empty() {
+        // Nothing to play at all: the read ends with an error.
+        return if events.iter().any(|e| e.starts_with("error")) {
+            Ok(())
+        } else {
+            Err(format!("an empty read ended without an error: {events:?}"))
+        };
+    }
+    if events.iter().any(|e| e.starts_with("error")) {
+        return Err(format!("errors: {events:?}"));
+    }
+    let wanted: Vec<(String, Vec<f32>)> = full_texts
+        .iter()
+        .zip(expected)
+        .filter(|(_, audio)| !audio.is_empty())
+        .map(|(text, audio)| (text.clone(), audio))
+        .collect();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while history.saved.lock().unwrap().len() < wanted.len() && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(5));
+    }
+    let saved = history.saved.lock().unwrap().clone();
+    if saved.len() != wanted.len() {
+        return Err(format!(
+            "{} history entries, expected {}",
+            saved.len(),
+            wanted.len()
+        ));
+    }
+    for ((text, audio), (want_text, want)) in saved.iter().zip(&wanted) {
+        if text != want_text {
+            return Err(format!("entry for {text:?}, expected {want_text:?}"));
+        }
+        if audio.len() != want.len() {
+            return Err(format!(
+                "{text:?}: {} samples in history, expected {}",
+                audio.len(),
+                want.len()
+            ));
+        }
+        if let Some(i) = (0..want.len()).find(|&i| (audio[i] - want[i]).abs() > 1e-3) {
+            return Err(format!(
+                "{text:?}: sample {i} is {}, expected {}",
+                audio[i], want[i]
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn every_read_ends_and_keeps_each_texts_audio_whatever_its_chunks() {
+    // Chunk sizes: none, one sample, less than the crossfade, normal.
+    // Rates: the PCM one and others the read resamples (one sample at
+    // 96 kHz resamples to none at 24 kHz).
+    const SIZES: [usize; 4] = [0, 1, 100, 2400];
+    const RATES: [u32; 3] = [24_000, 96_000, 16_000];
+    let mut cases: Vec<(Vec<Vec<ChunkSpec>>, bool)> = vec![
+        // The cases found by review: a short text, then a continuation
+        // whose only chunk resamples to nothing.
+        (vec![vec![(100, 24_000)], vec![(1, 96_000)]], true),
+        (vec![vec![(2400, 24_000), (1, 96_000)]], false),
+        (vec![vec![(2400, 24_000), (1, 96_000)]], true),
+        (vec![vec![(0, 24_000)], vec![(2400, 24_000)]], true),
+    ];
+    // A fixed pseudo-random sweep over sequences of chunks.
+    let mut seed: u64 = 0x5eed;
+    let mut next = |n: usize| {
+        seed = seed
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        ((seed >> 33) as usize) % n
+    };
+    for _ in 0..36 {
+        let texts = 1 + next(2);
+        let case: Vec<Vec<ChunkSpec>> = (0..texts)
+            .map(|_| {
+                (0..1 + next(3))
+                    .map(|_| (SIZES[next(SIZES.len())], RATES[next(RATES.len())]))
+                    .collect()
+            })
+            .collect();
+        let continue_on = texts > 1 && next(2) == 0;
+        cases.push((case, continue_on));
+    }
+    let failures: Vec<String> = cases
+        .into_iter()
+        .map(|(case, continue_on)| {
+            thread::spawn(move || {
+                run_chunk_case(&case, continue_on)
+                    .map_err(|e| format!("{case:?} (continue: {continue_on}): {e}"))
+            })
+        })
+        .collect::<Vec<_>>()
+        .into_iter()
+        .filter_map(|t| t.join().unwrap().err())
+        .collect();
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }

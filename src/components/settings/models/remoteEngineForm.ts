@@ -174,12 +174,9 @@ export const validateForm = (
   if (!Number.isInteger(timeout) || timeout < 1 || timeout > MAX_TIMEOUT_SECS) {
     return { key: `${base}.invalidTimeout` };
   }
-  const rate = Number(form.pcmSampleRate);
-  if (
-    !Number.isInteger(rate) ||
-    rate < MIN_PCM_SAMPLE_RATE ||
-    rate > MAX_PCM_SAMPLE_RATE
-  ) {
+  // The rate only applies to PCM: in WAV mode the field is hidden, and
+  // whatever it holds is replaced by a valid one (see `toInput`).
+  if (form.responseFormat === "pcm" && !isValidSampleRate(form.pcmSampleRate)) {
     return {
       key: `${base}.invalidSampleRate`,
       params: {
@@ -190,6 +187,22 @@ export const validateForm = (
   }
   return null;
 };
+
+const isValidSampleRate = (value: string): boolean => {
+  const rate = Number(value);
+  return (
+    value.trim() !== "" &&
+    Number.isInteger(rate) &&
+    rate >= MIN_PCM_SAMPLE_RATE &&
+    rate <= MAX_PCM_SAMPLE_RATE
+  );
+};
+
+/** The rate sent: the one typed, or in WAV mode the default if it is not valid. */
+export const sampleRateToSend = (form: RemoteEngineFormState): number =>
+  form.responseFormat === "wav" && !isValidSampleRate(form.pcmSampleRate)
+    ? DEFAULT_PCM_SAMPLE_RATE
+    : Number(form.pcmSampleRate);
 
 export const toInput = (
   form: RemoteEngineFormState,
@@ -205,5 +218,5 @@ export const toInput = (
   extra_json: form.extraJson.trim(),
   timeout_secs: Number(form.timeoutSecs),
   response_format: form.responseFormat,
-  pcm_sample_rate: Number(form.pcmSampleRate),
+  pcm_sample_rate: sampleRateToSend(form),
 });

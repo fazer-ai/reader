@@ -779,10 +779,19 @@ pub fn decode_wav(bytes: &[u8]) -> Result<SynthesisResult, String> {
     }
     let channels = spec.channels as usize;
     let interleaved: Vec<f32> = match spec.sample_format {
+        // Checked before downmixing and filtering: one NaN or infinity
+        // would spread over every output sample the filter reaches.
         hound::SampleFormat::Float => reader
             .samples::<f32>()
-            .collect::<Result<_, _>>()
-            .map_err(|e| e.to_string())?,
+            .map(|s| {
+                let s = s.map_err(|e| e.to_string())?;
+                if s.is_finite() {
+                    Ok(s.clamp(-1.0, 1.0))
+                } else {
+                    Err("WAV body has samples that are not finite numbers".to_string())
+                }
+            })
+            .collect::<Result<_, _>>()?,
         hound::SampleFormat::Int => {
             let scale = (1_i64 << (spec.bits_per_sample.saturating_sub(1))) as f32;
             reader
@@ -1422,6 +1431,34 @@ mod tests {
         result.unwrap();
         assert!(got[0].0 >= room_at, "no audio before there was room");
         assert_eq!(got.iter().map(|p| p.1.len()).sum::<usize>(), 720);
+    }
+
+    fn float_wav(samples: &[f32]) -> Vec<u8> {
+        wav_bytes(
+            hound::WavSpec {
+                channels: 1,
+                sample_rate: 24_000,
+                bits_per_sample: 32,
+                sample_format: hound::SampleFormat::Float,
+            },
+            |w| {
+                for s in samples {
+                    w.write_sample(*s).unwrap();
+                }
+            },
+        )
+    }
+
+    #[test]
+    fn float_wav_samples_must_be_finite_and_are_clamped() {
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let Err(err) = decode_wav(&float_wav(&[0.1, bad, 0.2])) else {
+                panic!("{bad} must be refused");
+            };
+            assert!(err.contains("finite"), "{err}");
+        }
+        let decoded = decode_wav(&float_wav(&[2.0, -3.0, 0.25])).unwrap();
+        assert_eq!(decoded.samples, vec![1.0, -1.0, 0.25]);
     }
 
     #[test]

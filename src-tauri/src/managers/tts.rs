@@ -19,7 +19,7 @@ use crate::audio_feedback;
 use crate::managers::chunk_timing::{format_chunk_playback, format_chunk_timing, ChunkTiming};
 use crate::managers::continuation::{self, SelectionSource};
 use crate::managers::engine_slot::{CheckedOut, Checkout, EngineSlot, LoadWait};
-use crate::managers::history::HistoryManager;
+use crate::managers::history::{HistoryManager, HistorySpool};
 use crate::managers::model::{EngineType, ModelManager};
 use crate::managers::request_state::RequestState;
 use crate::managers::resample::SincResampler;
@@ -1009,7 +1009,7 @@ trait ReadHost: Send + Sync {
         limits: ChunkLimits,
         cancel: &CancelToken,
     ) -> (Arc<Vec<String>>, ChunkSource);
-    fn history(&self) -> Option<Arc<HistoryManager>>;
+    fn history(&self) -> Option<Arc<dyn HistoryStore>>;
     fn unload_after(&self, request_id: u64);
 }
 
@@ -1074,9 +1074,9 @@ impl ReadHost for AppHandle {
         )
     }
 
-    fn history(&self) -> Option<Arc<HistoryManager>> {
+    fn history(&self) -> Option<Arc<dyn HistoryStore>> {
         self.try_state::<Arc<HistoryManager>>()
-            .map(|h| Arc::clone(h.inner()))
+            .map(|h| Arc::clone(h.inner()) as Arc<dyn HistoryStore>)
     }
 
     fn unload_after(&self, request_id: u64) {
@@ -1823,13 +1823,7 @@ fn play_read(ctx: ReadContext, first: Segment, host: Arc<dyn ReadHost>) {
         // The finished text goes to history as its own entry, off this thread:
         // writing it must not delay the next text's first chunk.
         let finished_text = std::mem::replace(&mut text, next.text);
-        if let (Some(spool), Some(history)) = (output.take_spool(), host.history()) {
-            thread::spawn(move || {
-                if let Err(e) = history.save_spooled(spool, finished_text) {
-                    error!("Failed to save TTS history entry: {}", e);
-                }
-            });
-        }
+        output.save_history(finished_text);
         baseline = continuation::Baseline::known(next.normalized.clone());
         normalized = next.normalized;
         let (next_chunks, next_source) = host.prepare_segment(
@@ -1909,12 +1903,9 @@ fn play_read(ctx: ReadContext, first: Segment, host: Arc<dyn ReadHost>) {
             total_audio_seconds
         );
 
-        // Save to history: the audio was written to disk as it played.
-        if let (Some(spool), Some(history)) = (output.take_spool(), host.history()) {
-            if let Err(e) = history.save_spooled(spool, text) {
-                error!("Failed to save TTS history entry: {}", e);
-            }
-        }
+        // Save to history: the audio was written to disk as it played,
+        // and the history worker saves the entry.
+        output.save_history(text);
 
         host.unload_after(request_id);
     } else {
@@ -2361,9 +2352,8 @@ struct ReadOutput {
 struct AudioSender {
     sink: Arc<Player>,
     gauge: QueueGauge,
-    history: Option<Arc<HistoryManager>>,
-    spool: Option<crate::managers::history::HistorySpool>,
-    spool_failed: bool,
+    /// Writes the history off this thread; `None` without a history.
+    history: Option<HistoryWriter>,
     /// Who may queue audio; `None` only in tests.
     gate: Option<EnqueueGate>,
     /// Why audio was refused; nothing is queued after that.
@@ -2377,7 +2367,7 @@ type EnqueueGate = Box<dyn FnMut(&Player, &Arc<AtomicU64>, u32, Vec<f32>) -> Enq
 impl ReadOutput {
     fn new(
         sink: Arc<Player>,
-        history: Option<Arc<HistoryManager>>,
+        history: Option<Arc<dyn HistoryStore>>,
         gate: Option<EnqueueGate>,
     ) -> Self {
         Self::with_budget(sink, history, gate, MAX_READ_AUDIO_SECS)
@@ -2385,7 +2375,7 @@ impl ReadOutput {
 
     fn with_budget(
         sink: Arc<Player>,
-        history: Option<Arc<HistoryManager>>,
+        history: Option<Arc<dyn HistoryStore>>,
         gate: Option<EnqueueGate>,
         budget_secs: f64,
     ) -> Self {
@@ -2399,9 +2389,7 @@ impl ReadOutput {
             sender: AudioSender {
                 sink,
                 gauge,
-                history,
-                spool: None,
-                spool_failed: false,
+                history: history.map(HistoryWriter::spawn),
                 gate,
                 refused: None,
             },
@@ -2473,9 +2461,12 @@ impl ReadOutput {
         }
     }
 
-    /// The history file, if it holds any audio.
-    fn take_spool(&mut self) -> Option<crate::managers::history::HistorySpool> {
-        self.sender.spool.take().filter(|spool| spool.samples() > 0)
+    /// The text read so far is over: its audio becomes a history entry
+    /// with `text`, saved by the history worker.
+    fn save_history(&mut self, text: String) {
+        if let Some(history) = self.sender.history.as_mut() {
+            history.save(text);
+        }
     }
 }
 
@@ -2508,30 +2499,137 @@ impl AudioSender {
         true
     }
 
-    /// Writes to the history file; a failure stops the history of this read
-    /// (logged), never the read.
+    /// Hands `samples` to the history worker (see [`HistoryWriter`]).
     fn record(&mut self, samples: &[f32], rate: u32) {
-        if self.spool_failed {
+        if let Some(history) = self.history.as_mut() {
+            history.record(samples, rate);
+        }
+    }
+}
+
+/// Where a read's history goes: the history manager in the app.
+trait HistoryStore: Send + Sync {
+    /// A new file for a text's audio.
+    fn begin(&self, sample_rate: u32) -> anyhow::Result<HistorySpool>;
+    /// Adds the finished file to the history with its text.
+    fn save(&self, spool: HistorySpool, text: String) -> anyhow::Result<()>;
+}
+
+impl HistoryStore for HistoryManager {
+    fn begin(&self, sample_rate: u32) -> anyhow::Result<HistorySpool> {
+        self.begin_spool(sample_rate)
+    }
+
+    fn save(&self, spool: HistorySpool, text: String) -> anyhow::Result<()> {
+        self.save_spooled(spool, text)
+    }
+}
+
+/// Jobs the history worker can have waiting: about 16 s of audio in
+/// [`PUSH_BLOCK_SECS`] blocks.
+const HISTORY_QUEUE_JOBS: usize = 64;
+
+enum HistoryJob {
+    Audio(Vec<f32>, u32),
+    /// The text so far is over: save its audio under this text.
+    Save(String),
+}
+
+/// A read's history, written by a worker of its own through a bounded
+/// queue, so a slow or stalled disk never holds up the read (its callbacks
+/// run with the HTTP body open and the dispatch permit held). If the queue
+/// fills, the history of the rest of the read is dropped instead of
+/// waiting, and the read goes on.
+struct HistoryWriter {
+    tx: mpsc::SyncSender<HistoryJob>,
+    abandoned: Arc<AtomicBool>,
+}
+
+impl HistoryWriter {
+    fn spawn(store: Arc<dyn HistoryStore>) -> Self {
+        Self::spawn_with_capacity(store, HISTORY_QUEUE_JOBS)
+    }
+
+    fn spawn_with_capacity(store: Arc<dyn HistoryStore>, capacity: usize) -> Self {
+        let (tx, rx) = mpsc::sync_channel(capacity);
+        let abandoned = Arc::new(AtomicBool::new(false));
+        let worker_abandoned = Arc::clone(&abandoned);
+        thread::spawn(move || history_worker(rx, store.as_ref(), &worker_abandoned));
+        Self { tx, abandoned }
+    }
+
+    fn record(&mut self, samples: &[f32], rate: u32) {
+        self.send(HistoryJob::Audio(samples.to_vec(), rate));
+    }
+
+    fn save(&mut self, text: String) {
+        self.send(HistoryJob::Save(text));
+    }
+
+    /// Never waits: a full queue gives the read's history up.
+    fn send(&mut self, job: HistoryJob) {
+        if self.abandoned.load(Ordering::SeqCst) {
             return;
         }
-        if self.spool.is_none() {
-            let Some(history) = self.history.as_ref() else {
-                return;
-            };
-            match history.begin_spool(rate) {
-                Ok(spool) => self.spool = Some(spool),
-                Err(e) => {
-                    error!("Could not start the history file of this read: {}", e);
-                    self.spool_failed = true;
-                    return;
-                }
+        match self.tx.try_send(job) {
+            Ok(()) => {}
+            Err(mpsc::TrySendError::Full(_)) => {
+                self.abandoned.store(true, Ordering::SeqCst);
+                warn!("The history of this read fell behind; it is not saved");
+            }
+            Err(mpsc::TrySendError::Disconnected(_)) => {
+                self.abandoned.store(true, Ordering::SeqCst);
             }
         }
-        if let Some(spool) = self.spool.as_mut() {
-            if let Err(e) = spool.write(samples) {
-                error!("Could not write the history file of this read: {}", e);
-                self.spool = None;
-                self.spool_failed = true;
+    }
+}
+
+/// Writes each text of a read to its own file and saves it when the text
+/// is over. A failure drops that text's history (logged), never the read.
+/// Once the read gave its history up, whatever is left is discarded (an
+/// unfinished file is deleted when dropped).
+fn history_worker(
+    rx: mpsc::Receiver<HistoryJob>,
+    store: &dyn HistoryStore,
+    abandoned: &AtomicBool,
+) {
+    let mut spool: Option<HistorySpool> = None;
+    let mut failed = false;
+    for job in rx {
+        if abandoned.load(Ordering::SeqCst) {
+            spool = None;
+            continue;
+        }
+        match job {
+            HistoryJob::Audio(samples, rate) => {
+                if failed {
+                    continue;
+                }
+                if spool.is_none() {
+                    match store.begin(rate) {
+                        Ok(started) => spool = Some(started),
+                        Err(e) => {
+                            error!("Could not start the history file of this read: {}", e);
+                            failed = true;
+                            continue;
+                        }
+                    }
+                }
+                if let Some(file) = spool.as_mut() {
+                    if let Err(e) = file.write(&samples) {
+                        error!("Could not write the history file of this read: {}", e);
+                        spool = None;
+                        failed = true;
+                    }
+                }
+            }
+            HistoryJob::Save(text) => {
+                if let Some(file) = spool.take().filter(|f| f.samples() > 0) {
+                    if let Err(e) = store.save(file, text) {
+                        error!("Failed to save TTS history entry: {}", e);
+                    }
+                }
+                failed = false;
             }
         }
     }
@@ -3722,6 +3820,7 @@ mod tests {
         FIRST_CHUNK_TARGET_CHARS, STREAMING_CHUNK_LIMITS,
     };
     use super::{end_start_cue, enqueue_if_current, toggle_pause_locked, ActiveSink, Enqueue};
+    use super::{HistorySpool, HistoryStore, HistoryWriter};
     use crate::managers::engine_slot::{Checkout, EngineSlot};
     use crate::managers::request_state::RequestState;
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -4255,7 +4354,6 @@ mod tests {
         let played = output.played().load(std::sync::atomic::Ordering::SeqCst);
         assert_eq!(played, 12_000);
         assert!(gauge.over(1.5) && !gauge.over(1.6));
-        assert!(output.take_spool().is_none(), "no history manager, no file");
     }
 
     fn entries(messages: &[ChunkAudio]) -> Vec<OverlayEntry> {
@@ -4744,6 +4842,113 @@ Finally, the third paragraph closes the test. If you can hear this sentence, pla
         assert!(player.is_paused());
         assert!(!toggle().unwrap());
         assert!(!player.is_paused());
+    }
+
+    /// A history in a temp dir that records what it saved. `stalled` holds
+    /// `begin` (a disk that does not answer); `fail_writes` makes files that
+    /// cannot be written.
+    #[derive(Default)]
+    struct FakeHistory {
+        dir: std::path::PathBuf,
+        saved: std::sync::Mutex<Vec<(String, u64)>>,
+        stalled: std::sync::atomic::AtomicBool,
+        begun: std::sync::atomic::AtomicUsize,
+        /// This `begin` (1 for the first) fails.
+        fail_begin: std::sync::atomic::AtomicUsize,
+    }
+
+    impl FakeHistory {
+        fn new(name: &str) -> Arc<Self> {
+            let dir = std::env::temp_dir().join(format!(
+                "parrot-history-worker-{name}-{}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            Arc::new(Self {
+                dir,
+                ..Default::default()
+            })
+        }
+
+        fn files(&self) -> usize {
+            std::fs::read_dir(&self.dir).unwrap().count()
+        }
+
+        fn wait_for_saves(&self, n: usize) -> Vec<(String, u64)> {
+            let started = std::time::Instant::now();
+            while self.saved.lock().unwrap().len() < n && started.elapsed() < Duration::from_secs(5)
+            {
+                thread::sleep(Duration::from_millis(2));
+            }
+            self.saved.lock().unwrap().clone()
+        }
+    }
+
+    impl HistoryStore for FakeHistory {
+        fn begin(&self, sample_rate: u32) -> anyhow::Result<HistorySpool> {
+            let nth = self.begun.fetch_add(1, Ordering::SeqCst) + 1;
+            while self.stalled.load(Ordering::SeqCst) {
+                thread::sleep(Duration::from_millis(1));
+            }
+            if self.fail_begin.load(Ordering::SeqCst) == nth {
+                anyhow::bail!("disk full");
+            }
+            HistorySpool::create(&self.dir, sample_rate, None)
+        }
+
+        fn save(&self, spool: HistorySpool, text: String) -> anyhow::Result<()> {
+            self.saved.lock().unwrap().push((text, spool.samples()));
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn each_text_of_a_read_is_saved_by_the_history_worker() {
+        let store = FakeHistory::new("texts");
+        // The second text's file cannot be started.
+        store.fail_begin.store(2, Ordering::SeqCst);
+        let mut writer = HistoryWriter::spawn(store.clone());
+        writer.record(&[0.1; 1000], 24_000);
+        writer.record(&[0.1; 500], 24_000);
+        writer.save("first".into());
+        // A text whose file cannot be started is not saved, the next is.
+        writer.record(&[0.1; 300], 24_000);
+        writer.save("lost".into());
+        writer.record(&[0.1; 200], 24_000);
+        writer.save("second".into());
+        drop(writer);
+        assert_eq!(
+            store.wait_for_saves(2),
+            vec![("first".to_string(), 1500), ("second".to_string(), 200)]
+        );
+        let _ = std::fs::remove_dir_all(&store.dir);
+    }
+
+    #[test]
+    fn a_stalled_history_never_holds_up_the_read_and_is_given_up() {
+        let store = FakeHistory::new("stalled");
+        store.stalled.store(true, Ordering::SeqCst);
+        let mut writer = HistoryWriter::spawn_with_capacity(store.clone(), 4);
+        let started = std::time::Instant::now();
+        // Far more blocks than the queue holds, while the disk hangs.
+        for _ in 0..100 {
+            writer.record(&[0.1; 6000], 24_000);
+        }
+        writer.save("never saved".into());
+        assert!(
+            started.elapsed() < Duration::from_millis(200),
+            "the read waited for the history"
+        );
+        assert!(writer.abandoned.load(Ordering::SeqCst));
+        // The disk comes back: what was queued is discarded, nothing saved,
+        // and the unfinished file is gone.
+        store.stalled.store(false, Ordering::SeqCst);
+        drop(writer);
+        thread::sleep(Duration::from_millis(100));
+        assert!(store.saved.lock().unwrap().is_empty());
+        assert_eq!(store.files(), 0);
+        let _ = std::fs::remove_dir_all(&store.dir);
     }
 
     #[test]

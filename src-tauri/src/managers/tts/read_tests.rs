@@ -280,7 +280,7 @@ impl ReadHost for FakeHost {
         )
     }
 
-    fn history(&self) -> Option<Arc<HistoryManager>> {
+    fn history(&self) -> Option<Arc<dyn HistoryStore>> {
         None
     }
 

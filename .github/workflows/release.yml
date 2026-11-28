@@ -42,8 +42,8 @@ jobs:
         id: meta
         run: |
           VERSION=$(node -p "require('./src-tauri/tauri.conf.json').version")
-          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
-            echo "::error::tauri.conf.json version is not semver"
+          if ! node scripts/release/verify-updater.mjs semver "$VERSION"; then
+            echo "::error::tauri.conf.json version is not SemVer"
             exit 1
           fi
           SHA="$(git rev-parse HEAD)"
@@ -104,6 +104,12 @@ jobs:
     outputs:
       release-id: ${{ steps.create-release.outputs.result }}
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+          persist-credentials: false
+
       - name: Create Draft Release
         id: create-release
         uses: actions/github-script@v7
@@ -112,9 +118,12 @@ jobs:
           SHA: ${{ needs.prepare.outputs.sha }}
         with:
           script: |
-            const { VERSION, SHA } = process.env;
-            if (!/^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$/.test(VERSION)) {
-              throw new Error(`not a semver version: ${VERSION}`);
+            const { VERSION, SHA, GITHUB_WORKSPACE } = process.env;
+            const { isSemver } = await import(
+              `${GITHUB_WORKSPACE}/scripts/release/verify-updater.mjs`
+            );
+            if (!isSemver(VERSION)) {
+              throw new Error(`not a SemVer version: ${VERSION}`);
             }
             if (!/^[0-9a-f]{40}$/.test(SHA)) {
               throw new Error(`not a commit SHA: ${SHA}`);

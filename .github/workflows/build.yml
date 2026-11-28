@@ -82,8 +82,8 @@ jobs:
         shell: bash
         run: |
           VERSION=$(node -p "require('./src-tauri/tauri.conf.json').version")
-          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
-            echo "::error::tauri.conf.json version is not semver"
+          if ! node scripts/release/verify-updater.mjs semver "$VERSION"; then
+            echo "::error::tauri.conf.json version is not SemVer"
             exit 1
           fi
           echo "Application version from tauri.conf.json: $VERSION"

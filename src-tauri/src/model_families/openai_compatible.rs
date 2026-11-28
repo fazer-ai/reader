@@ -5,19 +5,27 @@
 //!
 //! `instructions` is sent both as `instructions` (OpenAI) and `instruct`
 //! (mlx-audio). `extra` is merged into the request body as-is, for
-//! server-specific fields.
+//! server-specific fields (a `null` value drops a field).
+//!
+//! Audio comes as streamed PCM by default (16-bit little-endian mono, the
+//! OpenAI `pcm` format): it is handed to the player as it arrives, so
+//! playback starts with the first bytes. A server that refuses PCM or
+//! answers in another format gets WAV for the rest of the session.
 
-use std::io::{Cursor, Read};
+use std::collections::BTreeSet;
+use std::io::Cursor;
 use std::path::PathBuf;
+use std::sync::Mutex;
 use std::time::Duration;
 
+use futures_util::StreamExt;
 use tts_rs::SynthesisResult;
 
 use super::{HfRepo, LoadContext, ModelFamily, SpeechEngine};
 use crate::managers::model::{EngineType, ModelInfo};
 
 use super::remote_config::{
-    is_loopback, load_engine_config, validate, validate_config, KeyringStore, UiError,
+    is_loopback, load_engine_config, validate, validate_config, AudioFormat, KeyringStore, UiError,
 };
 pub use super::remote_config::{RemoteConfig, CONFIG_FILE};
 
@@ -48,24 +56,10 @@ pub fn validate_endpoint(base_url: &str, api_key: Option<&str>) -> Result<reqwes
     Ok(url)
 }
 
-/// Blocking client with the protections every user-configured endpoint gets:
+/// HTTP client with the protections every user-configured endpoint gets:
 /// no redirects (they could replay the text and key to another origin) and no
-/// environment proxy for loopback (it would see them in clear text).
-pub fn safe_blocking_client(
-    url: &reqwest::Url,
-    timeout: Duration,
-) -> Result<reqwest::blocking::Client, String> {
-    let mut builder = reqwest::blocking::Client::builder()
-        .timeout(timeout)
-        .redirect(reqwest::redirect::Policy::none());
-    if is_loopback(url) {
-        builder = builder.no_proxy();
-    }
-    builder.build().map_err(|e| e.to_string())
-}
-
-/// Async counterpart of [`safe_blocking_client`], for requests that must be
-/// abortable (dropping the future cancels the request).
+/// environment proxy for loopback (it would see them in clear text). Async,
+/// so requests are abortable (dropping the future cancels the request).
 pub fn safe_async_client(url: &reqwest::Url, timeout: Duration) -> Result<reqwest::Client, String> {
     let mut builder = reqwest::Client::builder()
         .timeout(timeout)
@@ -119,35 +113,62 @@ pub struct RemoteEngine {
     /// Deleting this file disables the engine, even while it is loaded.
     /// `None` for a one-off test of a config that is not saved.
     config_path: Option<PathBuf>,
-    client: reqwest::blocking::Client,
+    /// Async so a stop can drop a request mid-body: the connection closes
+    /// right away instead of reading to the end.
+    client: reqwest::Client,
+    max_response_bytes: u64,
 }
 
 impl RemoteEngine {
     fn new(config: RemoteConfig, config_path: Option<PathBuf>) -> Result<Self, String> {
         let url = validate_config(&config)?;
-        let client = safe_blocking_client(&url, Duration::from_secs(config.timeout_secs))?;
+        let client = safe_async_client(&url, Duration::from_secs(config.timeout_secs))?;
         Ok(Self {
             config,
             config_path,
             client,
+            max_response_bytes: MAX_RESPONSE_BYTES,
         })
     }
 
+    #[cfg(test)]
     fn endpoint(&self) -> String {
         endpoint_url(&self.config.base_url, &["audio", "speech"])
     }
 
+    #[cfg(test)]
     fn request_body(&self, text: &str, speed: f32) -> serde_json::Value {
-        request_body(&self.config, text, speed)
+        request_body(&self.config, text, speed, self.config.response_format)
     }
 }
 
-fn request_body(config: &RemoteConfig, text: &str, speed: f32) -> serde_json::Value {
+/// `streaming_interval` sent with streamed PCM: mlx-audio emits audio every
+/// this many seconds (its default, 2 s, delays the first audio). Other
+/// servers ignore it, as they ignore `instruct`.
+const STREAMING_INTERVAL_SECS: f64 = 0.5;
+
+fn request_body(
+    config: &RemoteConfig,
+    text: &str,
+    speed: f32,
+    format: AudioFormat,
+) -> serde_json::Value {
     let mut body = serde_json::Map::new();
     body.insert("model".into(), config.model.clone().into());
     body.insert("input".into(), text.into());
     body.insert("voice".into(), config.voice.clone().into());
-    body.insert("response_format".into(), "wav".into());
+    match format {
+        AudioFormat::Pcm => {
+            body.insert("response_format".into(), "pcm".into());
+            // OpenAI streams `pcm` on its own; mlx-audio and vLLM-Omni need
+            // `stream` to send audio before the synthesis ends.
+            body.insert("stream".into(), true.into());
+            body.insert("streaming_interval".into(), STREAMING_INTERVAL_SECS.into());
+        }
+        AudioFormat::Wav => {
+            body.insert("response_format".into(), "wav".into());
+        }
+    }
     if (speed - 1.0).abs() > f32::EPSILON {
         body.insert("speed".into(), speed.into());
     }
@@ -159,67 +180,420 @@ fn request_body(config: &RemoteConfig, text: &str, speed: f32) -> serde_json::Va
     }
     if let Some(extra) = &config.extra {
         for (key, value) in extra {
-            body.insert(key.clone(), value.clone());
+            // `null` drops a field this engine sends, for a server that
+            // refuses it (e.g. `"stream": null`).
+            if value.is_null() {
+                body.remove(key);
+            } else {
+                body.insert(key.clone(), value.clone());
+            }
         }
     }
     serde_json::Value::Object(body)
 }
 
+/// Servers (base URL and model) that answered a PCM request with another
+/// format or refused it: for the rest of the session they get WAV.
+static PCM_UNSUPPORTED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+
+fn format_memory_key(config: &RemoteConfig) -> String {
+    format!("{}\n{}", config.base_url.trim(), config.model.trim())
+}
+
+fn pcm_known_unsupported(config: &RemoteConfig) -> bool {
+    PCM_UNSUPPORTED
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .contains(&format_memory_key(config))
+}
+
+fn remember_pcm_unsupported(config: &RemoteConfig) {
+    let added = PCM_UNSUPPORTED
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .insert(format_memory_key(config));
+    if added {
+        log::info!("The remote speech server does not stream PCM; using WAV for this session");
+    }
+}
+
+/// Whether reads with `config` stream PCM (the server has not refused it).
+fn streams_pcm(config: &RemoteConfig) -> bool {
+    config.response_format == AudioFormat::Pcm && !pcm_known_unsupported(config)
+}
+
+/// HTTP statuses that mean "this request format is not supported": a PCM
+/// request refused with one of them is retried as WAV.
+fn format_rejected(status: u16) -> bool {
+    matches!(status, 400 | 415 | 422 | 501)
+}
+
+/// Audio handed over as it arrives: mono samples and their sample rate.
+pub type AudioSink<'a> = dyn FnMut(Vec<f32>, u32) + 'a;
+
+/// Later PCM pieces are handed over in batches of at least this much audio,
+/// so the player is not fed thousands of tiny buffers. The first piece goes
+/// out as soon as it arrives.
+const PCM_BATCH_MS: u64 = 40;
+
+#[derive(Debug)]
+enum FetchError {
+    Unreachable(String),
+    Timeout,
+    Cancelled,
+    Status(u16),
+    TooLarge,
+    BadAudio(String),
+    /// A PCM request answered with another audio format, before any audio
+    /// was handed over: retried as WAV.
+    FormatIgnored,
+}
+
+impl FetchError {
+    fn into_engine_error(self, timeout_secs: u64) -> String {
+        match self {
+            FetchError::Unreachable(detail) => format!("speech endpoint unreachable: {detail}"),
+            FetchError::Timeout => format!("speech endpoint timed out after {timeout_secs}s"),
+            FetchError::Cancelled => "cancelled".to_string(),
+            FetchError::Status(status) => format!("speech endpoint returned {status}"),
+            FetchError::TooLarge => "speech endpoint response too large".to_string(),
+            FetchError::BadAudio(detail) => detail,
+            FetchError::FormatIgnored => "speech endpoint returned an unsupported format".into(),
+        }
+    }
+
+    fn into_ui_error(self, timeout_secs: u64) -> UiError {
+        match self {
+            FetchError::Unreachable(detail) => UiError::new("unreachable").with("detail", detail),
+            FetchError::Timeout | FetchError::Cancelled => {
+                UiError::new("testTimeout").with("secs", timeout_secs)
+            }
+            FetchError::Status(status) => UiError::new("httpStatus").with("status", status),
+            FetchError::TooLarge => UiError::new("responseTooLarge"),
+            FetchError::BadAudio(detail) => UiError::new("badAudio").with("detail", detail),
+            FetchError::FormatIgnored => {
+                UiError::new("badAudio").with("detail", "unsupported audio format")
+            }
+        }
+    }
+}
+
+fn network_error(e: reqwest::Error) -> FetchError {
+    if e.is_timeout() {
+        FetchError::Timeout
+    } else {
+        FetchError::Unreachable(e.without_url().to_string())
+    }
+}
+
+/// What a request produced.
+enum Fetched {
+    /// PCM, already handed to the sink as it arrived.
+    Streamed,
+    /// A whole WAV body, to decode.
+    Wav(Vec<u8>),
+}
+
+/// How a response body is read, from its Content-Type.
+enum BodyKind {
+    Pcm,
+    Wav,
+    OtherAudio,
+    NotAudio,
+}
+
+fn body_kind(content_type: Option<&str>) -> BodyKind {
+    let essence = content_type
+        .and_then(|value| value.split(';').next())
+        .map(|value| value.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    match essence.as_str() {
+        // No type, or a generic one: sniffed for a WAV header.
+        ""
+        | "audio/pcm"
+        | "audio/l16"
+        | "audio/raw"
+        | "audio/x-raw"
+        | "application/octet-stream" => BodyKind::Pcm,
+        "audio/wav" | "audio/x-wav" | "audio/wave" | "audio/vnd.wave" => BodyKind::Wav,
+        other if other.starts_with("audio/") => BodyKind::OtherAudio,
+        _ => BodyKind::NotAudio,
+    }
+}
+
+/// Synthesizes `text`, streaming PCM into `on_audio` when the config asks
+/// for it and the server supports it, else fetching a whole WAV. A PCM
+/// request the server refuses or answers in another format is retried as
+/// WAV, and the server is remembered (see [`PCM_UNSUPPORTED`]).
+async fn fetch_audio<F: FnMut(Vec<f32>, u32) + ?Sized>(
+    client: &reqwest::Client,
+    config: &RemoteConfig,
+    text: &str,
+    speed: f32,
+    max_bytes: u64,
+    on_audio: &mut F,
+) -> Result<Fetched, FetchError> {
+    if !streams_pcm(config) {
+        return fetch_once(
+            client,
+            config,
+            text,
+            speed,
+            AudioFormat::Wav,
+            max_bytes,
+            on_audio,
+        )
+        .await;
+    }
+    let pcm = fetch_once(
+        client,
+        config,
+        text,
+        speed,
+        AudioFormat::Pcm,
+        max_bytes,
+        on_audio,
+    )
+    .await;
+    match pcm {
+        Err(FetchError::FormatIgnored) => {
+            remember_pcm_unsupported(config);
+        }
+        Err(FetchError::Status(status)) if format_rejected(status) => {
+            let wav = fetch_once(
+                client,
+                config,
+                text,
+                speed,
+                AudioFormat::Wav,
+                max_bytes,
+                on_audio,
+            )
+            .await;
+            if wav.is_ok() {
+                remember_pcm_unsupported(config);
+            }
+            return wav;
+        }
+        Ok(Fetched::Wav(bytes)) => {
+            // The server ignored the format and sent WAV.
+            remember_pcm_unsupported(config);
+            return Ok(Fetched::Wav(bytes));
+        }
+        other => return other,
+    }
+    fetch_once(
+        client,
+        config,
+        text,
+        speed,
+        AudioFormat::Wav,
+        max_bytes,
+        on_audio,
+    )
+    .await
+}
+
+async fn fetch_once<F: FnMut(Vec<f32>, u32) + ?Sized>(
+    client: &reqwest::Client,
+    config: &RemoteConfig,
+    text: &str,
+    speed: f32,
+    format: AudioFormat,
+    max_bytes: u64,
+    on_audio: &mut F,
+) -> Result<Fetched, FetchError> {
+    let mut request = client
+        .post(endpoint_url(&config.base_url, &["audio", "speech"]))
+        .json(&request_body(config, text, speed, format));
+    // The voice comes from config.json: the app's voice picker only knows Kokoro voices.
+    if let Some(key) = config.api_key.as_deref().filter(|k| !k.is_empty()) {
+        request = request.bearer_auth(key);
+    }
+    let response = request.send().await.map_err(network_error)?;
+    let status = response.status();
+    if !status.is_success() {
+        // The body is not read: servers may echo the input text or headers.
+        return Err(FetchError::Status(status.as_u16()));
+    }
+    if response.content_length().is_some_and(|len| len > max_bytes) {
+        return Err(FetchError::TooLarge);
+    }
+    let kind = body_kind(
+        response
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok()),
+    );
+    match (format, kind) {
+        (_, BodyKind::NotAudio) => Err(FetchError::BadAudio(
+            "speech endpoint did not return audio".into(),
+        )),
+        (AudioFormat::Pcm, BodyKind::OtherAudio) => Err(FetchError::FormatIgnored),
+        (AudioFormat::Pcm, BodyKind::Pcm) => {
+            stream_pcm(response, config.pcm_sample_rate, max_bytes, on_audio).await
+        }
+        _ => read_whole(response, max_bytes).await.map(Fetched::Wav),
+    }
+}
+
+/// Reads a whole body, within `max_bytes`.
+async fn read_whole(response: reqwest::Response, max_bytes: u64) -> Result<Vec<u8>, FetchError> {
+    let body = std::pin::pin!(response.bytes_stream());
+    read_whole_stream(body, Vec::new(), max_bytes).await
+}
+
+/// 16-bit little-endian PCM to f32 samples. `bytes` has an even length.
+fn pcm16_to_f32(bytes: &[u8]) -> Vec<f32> {
+    bytes
+        .chunks_exact(2)
+        .map(|pair| f32::from(i16::from_le_bytes([pair[0], pair[1]])) / 32768.0)
+        .collect()
+}
+
+/// Hands PCM to `on_audio` as it arrives. A body that turns out to be a WAV
+/// file (some servers send one for any format) is read whole instead.
+async fn stream_pcm<F: FnMut(Vec<f32>, u32) + ?Sized>(
+    response: reqwest::Response,
+    sample_rate: u32,
+    max_bytes: u64,
+    on_audio: &mut F,
+) -> Result<Fetched, FetchError> {
+    if sample_rate == 0 {
+        return Err(FetchError::BadAudio(
+            "PCM sample rate must be above 0".into(),
+        ));
+    }
+    let batch_bytes = ((u64::from(sample_rate) * 2 * PCM_BATCH_MS / 1000).max(2) & !1) as usize;
+    let mut body = std::pin::pin!(response.bytes_stream());
+    let mut pending: Vec<u8> = Vec::new();
+    let mut total: u64 = 0;
+    let mut sniffed = false;
+    let mut handed_over = false;
+    loop {
+        let chunk = match body.next().await {
+            Some(chunk) => chunk.map_err(network_error)?,
+            None => break,
+        };
+        total += chunk.len() as u64;
+        if total > max_bytes {
+            return Err(FetchError::TooLarge);
+        }
+        pending.extend_from_slice(&chunk);
+        if !sniffed {
+            if pending.len() < 4 {
+                continue;
+            }
+            sniffed = true;
+            if pending.starts_with(b"RIFF") {
+                let rest = read_whole_stream(body, pending, max_bytes).await?;
+                return Ok(Fetched::Wav(rest));
+            }
+        }
+        let ready = if handed_over { batch_bytes } else { 2 };
+        if pending.len() >= ready {
+            let even = pending.len() & !1;
+            let samples = pcm16_to_f32(&pending[..even]);
+            pending.drain(..even);
+            on_audio(samples, sample_rate);
+            handed_over = true;
+        }
+    }
+    if !sniffed && pending.starts_with(b"RIF") {
+        return Err(FetchError::BadAudio("truncated audio".into()));
+    }
+    if pending.len() % 2 != 0 {
+        return Err(FetchError::BadAudio(
+            "PCM body has an odd number of bytes".into(),
+        ));
+    }
+    if !pending.is_empty() {
+        on_audio(pcm16_to_f32(&pending), sample_rate);
+    }
+    Ok(Fetched::Streamed)
+}
+
+/// Appends the rest of `body` to `bytes`, within `max_bytes`.
+async fn read_whole_stream<B: AsRef<[u8]>>(
+    mut body: impl futures_util::Stream<Item = reqwest::Result<B>> + Unpin,
+    mut bytes: Vec<u8>,
+    max_bytes: u64,
+) -> Result<Vec<u8>, FetchError> {
+    while let Some(chunk) = body.next().await {
+        let chunk = chunk.map_err(network_error)?;
+        let chunk = chunk.as_ref();
+        if (bytes.len() + chunk.len()) as u64 > max_bytes {
+            return Err(FetchError::TooLarge);
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
+}
+
+/// How often a streaming synthesis checks whether it should stop.
+const CANCEL_POLL: Duration = Duration::from_millis(20);
+
+/// Resolves once `keep_going` returns false.
+async fn stopped<K: Fn() -> bool + ?Sized>(keep_going: &K) {
+    while keep_going() {
+        tokio::time::sleep(CANCEL_POLL).await;
+    }
+}
+
+/// Runs `fetch` until it finishes, `deadline` passes or `keep_going` turns
+/// false. Dropping the request future closes its connection, so neither a
+/// stop nor the deadline leaves a body being read in the background.
+async fn bounded<T, K: Fn() -> bool + ?Sized>(
+    fetch: impl std::future::Future<Output = Result<T, FetchError>>,
+    deadline: Duration,
+    keep_going: &K,
+) -> Result<T, FetchError> {
+    let stop = std::pin::pin!(stopped(keep_going));
+    let work = std::pin::pin!(tokio::time::timeout(deadline, fetch));
+    // `select` polls the stop first: a read stopped before the first poll
+    // never sends the request.
+    match futures_util::future::select(stop, work).await {
+        futures_util::future::Either::Left(_) => Err(FetchError::Cancelled),
+        futures_util::future::Either::Right((Ok(result), _)) => result,
+        futures_util::future::Either::Right((Err(_elapsed), _)) => Err(FetchError::Timeout),
+    }
+}
+
 /// Synthesize `text` once with `config` (not necessarily saved), for the
-/// settings screen. One deadline covers the whole request, body included;
-/// when it passes, the request is dropped and its connection closed.
+/// settings screen, through the same path as a read (PCM with its WAV
+/// fallback). One deadline covers the whole request, body included; when it
+/// passes, the request is dropped and its connection closed.
 pub async fn test_synthesis(config: &RemoteConfig, text: &str) -> Result<SynthesisResult, UiError> {
     let url = validate(config)?;
     let deadline = Duration::from_secs(config.timeout_secs);
-    let timed_out = || UiError::new("testTimeout").with("secs", config.timeout_secs);
-    // In the async client the timeout bounds the whole request, body included.
     let client = safe_async_client(&url, deadline)
         .map_err(|e| UiError::new("internal").with("detail", e))?;
-    let request = async {
-        let mut request = client
-            .post(endpoint_url(&config.base_url, &["audio", "speech"]))
-            .json(&request_body(config, text, 1.0));
-        if let Some(key) = config.api_key.as_deref().filter(|k| !k.is_empty()) {
-            request = request.bearer_auth(key);
-        }
-        let network = |e: reqwest::Error| {
-            if e.is_timeout() {
-                timed_out()
-            } else {
-                UiError::new("unreachable").with("detail", e.without_url())
-            }
+    let mut samples = Vec::new();
+    let mut sample_rate = 0;
+    let fetched = {
+        let mut collect = |piece: Vec<f32>, rate: u32| {
+            sample_rate = rate;
+            samples.extend_from_slice(&piece);
         };
-        let mut response = request.send().await.map_err(network)?;
-        let status = response.status();
-        if !status.is_success() {
-            // The body is not read: servers may echo the input text or headers.
-            return Err(UiError::new("httpStatus").with("status", status.as_u16()));
-        }
-        if response
-            .content_length()
-            .is_some_and(|len| len > MAX_RESPONSE_BYTES)
-        {
-            return Err(UiError::new("responseTooLarge"));
-        }
-        let mut bytes = Vec::new();
-        while let Some(chunk) = response.chunk().await.map_err(network)? {
-            bytes.extend_from_slice(&chunk);
-            if bytes.len() as u64 > MAX_RESPONSE_BYTES {
-                return Err(UiError::new("responseTooLarge"));
-            }
-        }
-        Ok(bytes)
+        bounded(
+            fetch_audio(&client, config, text, 1.0, MAX_RESPONSE_BYTES, &mut collect),
+            deadline,
+            &|| true,
+        )
+        .await
+        .map_err(|e| e.into_ui_error(config.timeout_secs))?
     };
-    // The deadline covers the request and the body. Dropping the request
-    // future when it passes closes the connection.
-    let bytes = tokio::time::timeout(deadline, request)
-        .await
-        .unwrap_or_else(|_| Err(timed_out()))?;
-    // Decoding up to 64 MiB is CPU work: keep it off the async workers.
-    tauri::async_runtime::spawn_blocking(move || decode_wav(&bytes))
-        .await
-        .map_err(|e| UiError::new("internal").with("detail", e))?
-        .map_err(|e| UiError::new("badAudio").with("detail", e))
+    match fetched {
+        Fetched::Streamed => Ok(SynthesisResult {
+            samples,
+            sample_rate,
+        }),
+        // Decoding up to 64 MiB is CPU work: keep it off the async workers.
+        Fetched::Wav(bytes) => tauri::async_runtime::spawn_blocking(move || decode_wav(&bytes))
+            .await
+            .map_err(|e| UiError::new("internal").with("detail", e))?
+            .map_err(|e| UiError::new("badAudio").with("detail", e)),
+    }
 }
 
 impl SpeechEngine for RemoteEngine {
@@ -231,13 +605,45 @@ impl SpeechEngine for RemoteEngine {
     /// load for the whole timeout. The first read surfaces any error instead.
     fn warmup(&mut self) {}
 
+    fn streams(&self) -> bool {
+        streams_pcm(&self.config)
+    }
+
     fn synthesize(
+        &mut self,
+        text: &str,
+        voice: &str,
+        style_index: usize,
+        speed: f32,
+    ) -> Result<SynthesisResult, String> {
+        let mut samples = Vec::new();
+        let mut sample_rate = 0;
+        self.synthesize_streaming(
+            text,
+            voice,
+            style_index,
+            speed,
+            &mut |piece, rate| {
+                sample_rate = rate;
+                samples.extend_from_slice(&piece);
+            },
+            &|| true,
+        )?;
+        Ok(SynthesisResult {
+            samples,
+            sample_rate,
+        })
+    }
+
+    fn synthesize_streaming(
         &mut self,
         text: &str,
         _voice: &str,
         _style_index: usize,
         speed: f32,
-    ) -> Result<SynthesisResult, String> {
+        on_audio: &mut AudioSink<'_>,
+        keep_going: &dyn Fn() -> bool,
+    ) -> Result<(), String> {
         if let Some(path) = self.config_path.as_deref() {
             if !path.is_file() {
                 return Err(format!(
@@ -246,39 +652,27 @@ impl SpeechEngine for RemoteEngine {
                 ));
             }
         }
-        // The voice comes from config.json: the app's voice picker only knows Kokoro voices.
-        let mut request = self
-            .client
-            .post(self.endpoint())
-            .json(&self.request_body(text, speed));
-        if let Some(key) = self.config.api_key.as_deref() {
-            if !key.is_empty() {
-                request = request.bearer_auth(key);
+        let deadline = Duration::from_secs(self.config.timeout_secs);
+        let fetched = tauri::async_runtime::block_on(bounded(
+            fetch_audio(
+                &self.client,
+                &self.config,
+                text,
+                speed,
+                self.max_response_bytes,
+                on_audio,
+            ),
+            deadline,
+            keep_going,
+        ))
+        .map_err(|e| e.into_engine_error(self.config.timeout_secs))?;
+        if let Fetched::Wav(bytes) = fetched {
+            let result = decode_wav(&bytes)?;
+            if !result.samples.is_empty() {
+                on_audio(result.samples, result.sample_rate);
             }
         }
-        let response = request
-            .send()
-            .map_err(|e| format!("speech endpoint unreachable: {}", e.without_url()))?;
-        let status = response.status();
-        if !status.is_success() {
-            // The body is not read: servers may echo the input text or headers.
-            return Err(format!("speech endpoint returned {}", status));
-        }
-        if response
-            .content_length()
-            .is_some_and(|len| len > MAX_RESPONSE_BYTES)
-        {
-            return Err(format!("speech endpoint response too large ({})", status));
-        }
-        let mut bytes = Vec::new();
-        response
-            .take(MAX_RESPONSE_BYTES + 1)
-            .read_to_end(&mut bytes)
-            .map_err(|e| format!("failed reading speech response: {}", e))?;
-        if bytes.len() as u64 > MAX_RESPONSE_BYTES {
-            return Err(format!("speech endpoint response too large ({})", status));
-        }
-        decode_wav(&bytes)
+        Ok(())
     }
 }
 
@@ -336,6 +730,7 @@ pub fn decode_wav(bytes: &[u8]) -> Result<SynthesisResult, String> {
 mod tests {
     use super::*;
     use crate::model_families::remote_config::tests::config;
+    use std::io::Read;
 
     fn wav_bytes(
         spec: hound::WavSpec,
@@ -532,7 +927,8 @@ mod tests {
             )
             .unwrap(),
             config_path: Some(PathBuf::from("config.json")),
-            client: reqwest::blocking::Client::new(),
+            client: reqwest::Client::new(),
+            max_response_bytes: MAX_RESPONSE_BYTES,
         };
         assert_eq!(engine.endpoint(), "http://x/v1/audio/speech");
         let mut with_query = engine.config.clone();
@@ -540,7 +936,8 @@ mod tests {
         let engine_q = RemoteEngine {
             config: with_query,
             config_path: Some(PathBuf::from("config.json")),
-            client: reqwest::blocking::Client::new(),
+            client: reqwest::Client::new(),
+            max_response_bytes: MAX_RESPONSE_BYTES,
         };
         assert_eq!(
             engine_q.endpoint(),
@@ -551,8 +948,28 @@ mod tests {
         assert_eq!(body["instructions"], "fale pt-br");
         assert_eq!(body["instruct"], "fale pt-br");
         assert_eq!(body["lang_code"], "pt");
-        assert_eq!(body["response_format"], "wav");
+        // Streamed PCM by default, with the fields mlx-audio needs to stream.
+        assert_eq!(body["response_format"], "pcm");
+        assert_eq!(body["stream"], true);
+        assert!(body["streaming_interval"].as_f64().unwrap() <= 1.0);
         assert!(body.get("speed").is_none());
+        let wav = request_body(&engine.config, "oi", 1.0, AudioFormat::Wav);
+        assert_eq!(wav["response_format"], "wav");
+        assert!(wav.get("stream").is_none());
+    }
+
+    #[test]
+    fn null_in_extra_drops_a_field() {
+        let config: RemoteConfig = serde_json::from_str(
+            r#"{"base_url":"http://x/v1","model":"m","voice":"v",
+                "extra":{"stream":null,"streaming_interval":null,"seed":7}}"#,
+        )
+        .unwrap();
+        let body = request_body(&config, "oi", 1.0, AudioFormat::Pcm);
+        assert!(body.get("stream").is_none(), "{body}");
+        assert!(body.get("streaming_interval").is_none(), "{body}");
+        assert_eq!(body["seed"], 7);
+        assert_eq!(body["response_format"], "pcm");
     }
 
     fn run<T>(future: impl std::future::Future<Output = T>) -> T {
@@ -659,5 +1076,387 @@ mod tests {
             .recv_timeout(Duration::from_secs(3))
             .expect("server should see the client go away");
         assert!(closed_at.duration_since(started) < Duration::from_secs(4));
+    }
+
+    // ----- streaming -----
+
+    /// One scripted HTTP response: status, Content-Type and body pieces,
+    /// each written after its delay with chunked transfer encoding.
+    struct Scripted {
+        status: &'static str,
+        content_type: Option<&'static str>,
+        pieces: Vec<(Duration, Vec<u8>)>,
+    }
+
+    impl Scripted {
+        fn ok(content_type: &'static str, pieces: Vec<(Duration, Vec<u8>)>) -> Self {
+            Self {
+                status: "200 OK",
+                content_type: Some(content_type),
+                pieces,
+            }
+        }
+
+        fn status(status: &'static str) -> Self {
+            Self {
+                status,
+                content_type: Some("application/json"),
+                pieces: Vec::new(),
+            }
+        }
+    }
+
+    /// What the server saw for one request.
+    struct Served {
+        request: String,
+        /// When each piece was written; `None` from the first failed write
+        /// on (the client went away).
+        written: Vec<Option<std::time::Instant>>,
+        client_gone_at: Option<std::time::Instant>,
+    }
+
+    fn read_request(stream: &mut std::net::TcpStream) -> String {
+        let mut request = Vec::new();
+        let mut buf = [0_u8; 4096];
+        loop {
+            let n = stream.read(&mut buf).unwrap_or(0);
+            request.extend_from_slice(&buf[..n]);
+            let text = String::from_utf8_lossy(&request).into_owned();
+            if let Some(end) = text.find("\r\n\r\n") {
+                let len = text
+                    .lines()
+                    .find_map(|l| {
+                        l.to_ascii_lowercase()
+                            .strip_prefix("content-length:")
+                            .map(|v| v.trim().parse::<usize>().unwrap())
+                    })
+                    .unwrap_or(0);
+                if request.len() >= end + 4 + len {
+                    break;
+                }
+            }
+            if n == 0 {
+                break;
+            }
+        }
+        String::from_utf8_lossy(&request).into_owned()
+    }
+
+    /// Serves `script` on a loopback port, one response per connection, in
+    /// order. Reports each request through the channel.
+    fn scripted_server(script: Vec<Scripted>) -> (String, std::sync::mpsc::Receiver<Served>) {
+        use std::io::Write;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/v1", listener.local_addr().unwrap());
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for response in script {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    return;
+                };
+                let request = read_request(&mut stream);
+                let mut head = format!("HTTP/1.1 {}\r\n", response.status);
+                if let Some(content_type) = response.content_type {
+                    head.push_str(&format!("Content-Type: {content_type}\r\n"));
+                }
+                head.push_str("Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n");
+                let mut served = Served {
+                    request,
+                    written: Vec::new(),
+                    client_gone_at: None,
+                };
+                let mut alive = stream.write_all(head.as_bytes()).is_ok();
+                for (delay, piece) in response.pieces {
+                    std::thread::sleep(delay);
+                    let mut frame = format!("{:x}\r\n", piece.len()).into_bytes();
+                    frame.extend_from_slice(&piece);
+                    frame.extend_from_slice(b"\r\n");
+                    alive = alive
+                        && stream
+                            .write_all(&frame)
+                            .and_then(|_| stream.flush())
+                            .is_ok();
+                    if alive {
+                        served.written.push(Some(std::time::Instant::now()));
+                    } else {
+                        served.client_gone_at = Some(std::time::Instant::now());
+                        served.written.push(None);
+                        break;
+                    }
+                }
+                if alive {
+                    let _ = stream.write_all(b"0\r\n\r\n");
+                }
+                let _ = tx.send(served);
+            }
+        });
+        (url, rx)
+    }
+
+    fn pcm(samples: &[i16]) -> Vec<u8> {
+        samples.iter().flat_map(|s| s.to_le_bytes()).collect()
+    }
+
+    fn engine_for(url: &str) -> RemoteEngine {
+        let mut c = config(url, None);
+        c.timeout_secs = 10;
+        RemoteEngine::new(c, None).unwrap()
+    }
+
+    /// Runs a streaming synthesis, recording when each piece of audio
+    /// arrived and the samples.
+    fn stream_with(
+        engine: &mut RemoteEngine,
+        keep_going: &dyn Fn() -> bool,
+    ) -> (Result<(), String>, Vec<(std::time::Instant, Vec<f32>, u32)>) {
+        let mut pieces = Vec::new();
+        let result = engine.synthesize_streaming(
+            "Olá.",
+            "v",
+            0,
+            1.0,
+            &mut |samples, rate| pieces.push((std::time::Instant::now(), samples, rate)),
+            keep_going,
+        );
+        (result, pieces)
+    }
+
+    #[test]
+    fn pcm_is_handed_over_before_the_body_ends() {
+        let ms = Duration::from_millis;
+        let (url, served) = scripted_server(vec![Scripted::ok(
+            "audio/pcm",
+            vec![
+                (ms(0), pcm(&[i16::MAX, 0])),
+                (ms(300), pcm(&[i16::MIN, 0])),
+                (ms(300), pcm(&[16384, 0])),
+            ],
+        )]);
+        let mut engine = engine_for(&url);
+        assert!(engine.streams());
+        let (result, pieces) = stream_with(&mut engine, &|| true);
+        result.expect("stream");
+        let served = served.recv_timeout(Duration::from_secs(5)).unwrap();
+        let last_written = served.written.last().copied().flatten().unwrap();
+        // The first audio arrived long before the server wrote the last piece.
+        assert!(
+            pieces[0].0 + ms(400) < last_written,
+            "audio waited for the body"
+        );
+        let samples: Vec<f32> = pieces.iter().flat_map(|p| p.1.clone()).collect();
+        assert_eq!(samples.len(), 6);
+        assert!((samples[0] - 1.0).abs() < 1e-3);
+        assert_eq!(samples[2], -1.0);
+        assert!((samples[4] - 0.5).abs() < 1e-3);
+        assert!(pieces.iter().all(|p| p.2 == 24_000));
+        let body = served.request.split("\r\n\r\n").nth(1).unwrap();
+        let body: serde_json::Value = serde_json::from_str(body).unwrap();
+        assert_eq!(body["response_format"], "pcm");
+        assert_eq!(body["stream"], true);
+    }
+
+    #[test]
+    fn pcm_split_across_pieces_at_odd_offsets_is_reassembled() {
+        let bytes = pcm(&[1000, -1000, 2000]);
+        let (url, _served) = scripted_server(vec![Scripted::ok(
+            "application/octet-stream",
+            vec![
+                (Duration::ZERO, bytes[..3].to_vec()),
+                (Duration::from_millis(20), bytes[3..5].to_vec()),
+                (Duration::from_millis(20), bytes[5..].to_vec()),
+            ],
+        )]);
+        let (result, pieces) = stream_with(&mut engine_for(&url), &|| true);
+        result.unwrap();
+        let samples: Vec<f32> = pieces.iter().flat_map(|p| p.1.clone()).collect();
+        let expected: Vec<f32> = [1000_i16, -1000, 2000]
+            .iter()
+            .map(|s| f32::from(*s) / 32768.0)
+            .collect();
+        assert_eq!(samples, expected);
+    }
+
+    #[test]
+    fn odd_pcm_body_is_rejected() {
+        let (url, _served) = scripted_server(vec![Scripted::ok(
+            "audio/pcm",
+            vec![(Duration::ZERO, vec![1, 2, 3, 4, 5])],
+        )]);
+        let (result, _) = stream_with(&mut engine_for(&url), &|| true);
+        assert!(result.unwrap_err().contains("odd"));
+    }
+
+    #[test]
+    fn stop_aborts_the_body_read_right_away() {
+        let pieces = (0..100)
+            .map(|_| (Duration::from_millis(100), pcm(&[0; 240])))
+            .collect();
+        let (url, served) = scripted_server(vec![Scripted::ok("audio/pcm", pieces)]);
+        let mut engine = engine_for(&url);
+        let stop_at = std::time::Instant::now() + Duration::from_millis(350);
+        let started = std::time::Instant::now();
+        let (result, got) = stream_with(&mut engine, &|| std::time::Instant::now() < stop_at);
+        assert_eq!(result.unwrap_err(), "cancelled");
+        assert!(!got.is_empty(), "audio before the stop");
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "{:?}",
+            started.elapsed()
+        );
+        // The connection was closed: the server's next writes fail.
+        let served = served.recv_timeout(Duration::from_secs(5)).unwrap();
+        let gone = served
+            .client_gone_at
+            .expect("server should see the client go away");
+        assert!(gone.duration_since(stop_at) < Duration::from_secs(2));
+    }
+
+    #[test]
+    fn a_stop_before_the_request_sends_nothing() {
+        let (url, served) = scripted_server(vec![Scripted::ok(
+            "audio/pcm",
+            vec![(Duration::ZERO, pcm(&[1]))],
+        )]);
+        let (result, got) = stream_with(&mut engine_for(&url), &|| false);
+        assert_eq!(result.unwrap_err(), "cancelled");
+        assert!(got.is_empty());
+        assert!(served.recv_timeout(Duration::from_millis(300)).is_err());
+    }
+
+    #[test]
+    fn streamed_body_over_the_size_cap_is_refused() {
+        let pieces = (0..10).map(|_| (Duration::ZERO, pcm(&[0; 512]))).collect();
+        let (url, _served) = scripted_server(vec![Scripted::ok("audio/pcm", pieces)]);
+        let mut engine = engine_for(&url);
+        engine.max_response_bytes = 4096;
+        let (result, _) = stream_with(&mut engine, &|| true);
+        assert!(result.unwrap_err().contains("too large"));
+    }
+
+    #[test]
+    fn total_timeout_covers_a_trickling_stream() {
+        let pieces = (0..100)
+            .map(|_| (Duration::from_millis(100), pcm(&[0; 24])))
+            .collect();
+        let (url, _served) = scripted_server(vec![Scripted::ok("audio/pcm", pieces)]);
+        let mut c = config(&url, None);
+        c.timeout_secs = 1;
+        let mut engine = RemoteEngine::new(c, None).unwrap();
+        let started = std::time::Instant::now();
+        let (result, got) = stream_with(&mut engine, &|| true);
+        assert!(result.unwrap_err().contains("timed out"));
+        assert!(!got.is_empty(), "audio streamed until the deadline");
+        assert!(started.elapsed() < Duration::from_secs(3));
+    }
+
+    fn requested_format(served: &Served) -> String {
+        let body = served.request.split("\r\n\r\n").nth(1).unwrap();
+        let body: serde_json::Value = serde_json::from_str(body).unwrap();
+        body["response_format"].as_str().unwrap().to_string()
+    }
+
+    #[test]
+    fn refused_pcm_falls_back_to_wav_and_is_remembered() {
+        let (url, served) = scripted_server(vec![
+            Scripted::status("422 Unprocessable Entity"),
+            Scripted::ok("audio/wav", vec![(Duration::ZERO, silence_wav())]),
+            Scripted::ok("audio/wav", vec![(Duration::ZERO, silence_wav())]),
+        ]);
+        let mut engine = engine_for(&url);
+        assert!(engine.streams());
+        let (result, pieces) = stream_with(&mut engine, &|| true);
+        result.unwrap();
+        assert_eq!(pieces.iter().map(|p| p.1.len()).sum::<usize>(), 2400);
+        assert_eq!(requested_format(&served.recv().unwrap()), "pcm");
+        assert_eq!(requested_format(&served.recv().unwrap()), "wav");
+        // Remembered for this server: the next chunk asks for WAV directly.
+        assert!(!engine.streams());
+        let (result, _) = stream_with(&mut engine, &|| true);
+        result.unwrap();
+        assert_eq!(requested_format(&served.recv().unwrap()), "wav");
+    }
+
+    #[test]
+    fn wav_answer_to_a_pcm_request_is_decoded_and_remembered() {
+        let (url, _served) = scripted_server(vec![Scripted::ok(
+            "audio/wav",
+            vec![(Duration::ZERO, silence_wav())],
+        )]);
+        let mut engine = engine_for(&url);
+        let (result, pieces) = stream_with(&mut engine, &|| true);
+        result.unwrap();
+        assert_eq!(pieces.iter().map(|p| p.1.len()).sum::<usize>(), 2400);
+        assert!(!engine.streams());
+    }
+
+    #[test]
+    fn wav_body_without_a_wav_content_type_is_sniffed() {
+        let (url, _served) = scripted_server(vec![Scripted::ok(
+            "application/octet-stream",
+            vec![(Duration::ZERO, silence_wav())],
+        )]);
+        let mut engine = engine_for(&url);
+        let (result, pieces) = stream_with(&mut engine, &|| true);
+        result.unwrap();
+        assert_eq!(pieces.len(), 1, "decoded as one WAV, not played as PCM");
+        assert_eq!(pieces[0].1.len(), 2400);
+    }
+
+    #[test]
+    fn other_audio_format_is_retried_as_wav() {
+        let (url, served) = scripted_server(vec![
+            Scripted::ok("audio/mpeg", vec![(Duration::ZERO, vec![0xff, 0xfb, 0, 0])]),
+            Scripted::ok("audio/wav", vec![(Duration::ZERO, silence_wav())]),
+        ]);
+        let mut engine = engine_for(&url);
+        let (result, pieces) = stream_with(&mut engine, &|| true);
+        result.unwrap();
+        assert_eq!(pieces[0].1.len(), 2400);
+        assert_eq!(requested_format(&served.recv().unwrap()), "pcm");
+        assert_eq!(requested_format(&served.recv().unwrap()), "wav");
+        assert!(!engine.streams());
+    }
+
+    #[test]
+    fn auth_errors_are_not_retried_as_wav() {
+        let (url, served) = scripted_server(vec![
+            Scripted::status("401 Unauthorized"),
+            Scripted::ok("audio/wav", vec![(Duration::ZERO, silence_wav())]),
+        ]);
+        let mut engine = engine_for(&url);
+        let (result, _) = stream_with(&mut engine, &|| true);
+        assert!(result.unwrap_err().contains("401"));
+        served.recv().unwrap();
+        assert!(served.recv_timeout(Duration::from_millis(300)).is_err());
+        assert!(engine.streams());
+    }
+
+    #[test]
+    fn configured_wav_never_asks_for_pcm() {
+        let (url, served) = scripted_server(vec![Scripted::ok(
+            "audio/wav",
+            vec![(Duration::ZERO, silence_wav())],
+        )]);
+        let mut c = config(&url, None);
+        c.response_format = AudioFormat::Wav;
+        let mut engine = RemoteEngine::new(c, None).unwrap();
+        assert!(!engine.streams());
+        let (result, _) = stream_with(&mut engine, &|| true);
+        result.unwrap();
+        assert_eq!(requested_format(&served.recv().unwrap()), "wav");
+    }
+
+    #[test]
+    fn test_synthesis_streams_pcm() {
+        let (url, _served) = scripted_server(vec![Scripted::ok(
+            "audio/pcm",
+            vec![
+                (Duration::ZERO, pcm(&[0; 1200])),
+                (Duration::from_millis(50), pcm(&[0; 1200])),
+            ],
+        )]);
+        let result = run(test_synthesis(&config(&url, None), "Olá.")).unwrap();
+        assert_eq!(result.sample_rate, 24_000);
+        assert_eq!(result.samples.len(), 2400);
     }
 }

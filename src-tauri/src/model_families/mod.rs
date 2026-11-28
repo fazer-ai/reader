@@ -34,6 +34,33 @@ pub trait SpeechEngine: Send {
         speed: f32,
     ) -> Result<SynthesisResult, String>;
 
+    /// Synthesizes `text`, handing audio to `on_audio` (mono samples and
+    /// their sample rate) as it becomes available. Engines that stream call
+    /// it several times, from the first audio on, and return promptly once
+    /// `keep_going` turns false; the default hands over the whole result of
+    /// [`SpeechEngine::synthesize`] at once.
+    fn synthesize_streaming(
+        &mut self,
+        text: &str,
+        voice: &str,
+        style_index: usize,
+        speed: f32,
+        on_audio: &mut openai_compatible::AudioSink<'_>,
+        _keep_going: &dyn Fn() -> bool,
+    ) -> Result<(), String> {
+        let result = self.synthesize(text, voice, style_index, speed)?;
+        if !result.samples.is_empty() {
+            on_audio(result.samples, result.sample_rate);
+        }
+        Ok(())
+    }
+
+    /// Whether [`SpeechEngine::synthesize_streaming`] hands over audio
+    /// before the synthesis ends (chunking then favors longer chunks).
+    fn streams(&self) -> bool {
+        false
+    }
+
     /// Prime the engine after loading. Local engines run a short synthesis so
     /// the first real read is fast.
     fn warmup(&mut self) {

@@ -79,15 +79,15 @@ fn is_own_pid(pid: i32) -> bool {
     u32::try_from(pid).is_ok_and(|pid| pid == std::process::id())
 }
 
-/// AX errors that mean the app answered and there is nothing selected
-/// (`kAXErrorNoValue`, `kAXErrorAttributeUnsupported`). Any other error
-/// (a timeout, accessibility off, a failure) leaves the selection unknown.
+/// Only `kAXErrorNoValue` means the app answered that nothing is selected.
+/// Any other error leaves the selection unknown: a timeout, accessibility
+/// off, a failure, and `kAXErrorAttributeUnsupported` (an element that
+/// cannot expose a selection says nothing about what is selected).
 #[cfg(target_os = "macos")]
 fn ax_error_read(err: i32) -> SelectionRead {
     const NO_VALUE: i32 = -25212;
-    const ATTRIBUTE_UNSUPPORTED: i32 = -25205;
     match err {
-        NO_VALUE | ATTRIBUTE_UNSUPPORTED => SelectionRead::Empty,
+        NO_VALUE => SelectionRead::Empty,
         _ => SelectionRead::Unknown,
     }
 }
@@ -613,11 +613,11 @@ mod macos_tests {
     fn only_an_answer_of_no_value_is_an_empty_selection() {
         use super::ax_error_read;
         use crate::managers::continuation::SelectionRead;
-        // No value, attribute unsupported: the app answered.
+        // No value: the app answered that nothing is selected.
         assert_eq!(ax_error_read(-25212), SelectionRead::Empty);
-        assert_eq!(ax_error_read(-25205), SelectionRead::Empty);
-        // Cannot complete (a timeout), API disabled, failure: unknown.
-        for err in [-25204, -25211, -25200, -25202] {
+        // Attribute unsupported, cannot complete (a timeout), API
+        // disabled, failure: unknown.
+        for err in [-25205, -25204, -25211, -25200, -25202] {
             assert_eq!(ax_error_read(err), SelectionRead::Unknown, "{err}");
         }
     }

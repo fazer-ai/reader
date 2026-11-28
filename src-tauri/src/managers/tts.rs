@@ -1963,11 +1963,25 @@ fn mask_protected_spans(
         }
     }
     offset[text.len()] = masked.len();
-    let spans = spans
+    let spans = merge_overlapping_spans(spans)
         .into_iter()
         .map(|(start, end)| (offset[start], offset[end]))
         .collect();
     Some((masked, spans))
+}
+
+/// Overlapping spans joined into one (`1.2` and `2.3` of `1.2.3`), so a cut
+/// moved past a span never lands inside the next one.
+fn merge_overlapping_spans(mut spans: Vec<(usize, usize)>) -> Vec<(usize, usize)> {
+    spans.sort_unstable();
+    let mut merged: Vec<(usize, usize)> = Vec::with_capacity(spans.len());
+    for (start, end) in spans {
+        match merged.last_mut() {
+            Some((_, last_end)) if start < *last_end => *last_end = (*last_end).max(end),
+            _ => merged.push((start, end)),
+        }
+    }
+    merged
 }
 
 /// Byte spans of the text being split that no cut may fall strictly
@@ -2450,6 +2464,25 @@ mod tests {
                     "{token:?} split: {chunks:?}"
                 );
                 assert_eq!(chunks.concat(), *text);
+            }
+        }
+    }
+
+    /// Dotted tokens with several dots (`1.2.3`) give overlapping spans
+    /// (`1.2` and `2.3`). With the first dot at the hard limit, the cut must
+    /// clear the whole token, not stop at the end of the first span.
+    #[test]
+    fn hard_limit_cut_clears_overlapping_protected_spans() {
+        for token in ["1.2.3", "a.b.c.d", "1.2.3.4.5"] {
+            let text = format!("{}{token}{}", "x".repeat(319), "b".repeat(60));
+            assert_eq!(text.find('.'), Some(320));
+            for shorten in [true, false] {
+                let chunks = split_text_for_playback_protecting(&text, shorten, &[]);
+                assert!(
+                    chunks.iter().any(|c| c.contains(token)),
+                    "{token:?} split: {chunks:?}"
+                );
+                assert_eq!(chunks.concat(), text);
             }
         }
     }

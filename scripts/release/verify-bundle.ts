@@ -3,23 +3,36 @@
 // the eSpeak NG data matches its recorded provenance, and the packaged
 // eSpeak NG runs.
 //
-// usage: bun scripts/release/verify-bundle.ts <artifact> [--sources <dir>]
-//   <artifact>  a .app directory, a .deb, a Windows .exe/.msi (opened with
-//               7z), or a directory that holds the app's resources
-//   --sources   the gpl-sources directory of the same build. Without it,
-//               each source URL must answer instead.
+// usage: bun scripts/release/verify-bundle.ts <artifact>... [--sources <asset>]
+//          [--appimage-sources <asset>]
+//   <artifact>  a .app directory, a .dmg, a .deb, an .rpm, an .AppImage, a
+//               Windows NSIS .exe or .msi, or a directory that holds the
+//               app's resources
+//   --sources   the gpl-sources release asset of the same build (a .tar, or
+//               the directory it was packed from). SOURCE.txt in every
+//               installer must point at it. Without it, each source URL
+//               must answer instead.
+//   --appimage-sources  the appimage-sources release asset of the same
+//               build, required when an .AppImage is verified
 
 import { createHash } from "node:crypto";
 import {
   existsSync,
+  lstatSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
   statSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
-import { checkCoverage, type Provenance } from "../ci/gpl/lib";
+import { basename, join, resolve } from "node:path";
+import { checkAppImage } from "../ci/gpl/appimage";
+import {
+  checkCoverage,
+  espeakDataSource,
+  type DataSource,
+  type Provenance,
+} from "../ci/gpl/lib";
 
 const root = resolve(import.meta.dir, "../..");
 
@@ -29,9 +42,10 @@ function check(ok: boolean, message: string) {
   if (!ok) throw new VerifyError(message);
 }
 
-/** Directory holding espeak-ng-data inside an unpacked artifact. */
+/** Directory holding espeak-ng-data inside an unpacked artifact. Symlinks
+ *  are not followed (a DMG links /Applications). */
 export function findResources(dir: string, depth = 0): string | null {
-  if (depth > 8 || !existsSync(dir) || !statSync(dir).isDirectory())
+  if (depth > 8 || !existsSync(dir) || !lstatSync(dir).isDirectory())
     return null;
   const entries = readdirSync(dir);
   if (entries.includes("espeak-ng-data") && entries.includes("espeak-ng"))
@@ -43,18 +57,64 @@ export function findResources(dir: string, depth = 0): string | null {
   return null;
 }
 
-function unpack(artifact: string): string {
-  if (statSync(artifact).isDirectory()) return artifact;
-  const out = mkdtempSync(join(tmpdir(), "verify-bundle-"));
-  const cmd = artifact.endsWith(".deb")
-    ? ["dpkg-deb", "-x", artifact, out]
-    : ["7z", "x", "-y", `-o${out}`, artifact];
-  const result = Bun.spawnSync(cmd, { stderr: "pipe" });
+function spawn(cmd: string[], cwd?: string) {
+  const result = Bun.spawnSync(cmd, { cwd, stderr: "pipe" });
   check(
     result.exitCode === 0,
-    `could not unpack ${artifact}: ${result.stderr.toString()}`,
+    `${cmd.join(" ")} failed: ${result.stderr.toString()}`,
   );
-  return out;
+}
+
+/** Unpacks an installer the way a recipient would get its files. */
+export function unpack(artifact: string): {
+  dir: string;
+  cleanup: () => void;
+} {
+  const none = () => {};
+  if (statSync(artifact).isDirectory()) return { dir: artifact, cleanup: none };
+  const out = mkdtempSync(join(tmpdir(), "verify-bundle-"));
+  const path = resolve(artifact);
+  if (path.endsWith(".deb")) spawn(["dpkg-deb", "-x", path, out]);
+  else if (path.endsWith(".rpm")) spawn(["bsdtar", "-xf", path, "-C", out]);
+  else if (path.endsWith(".tar")) spawn(["tar", "-xf", path, "-C", out]);
+  else if (path.endsWith(".AppImage")) {
+    spawn(["chmod", "+x", path]);
+    spawn([path, "--appimage-extract"], out);
+  } else if (path.endsWith(".dmg")) {
+    spawn([
+      "hdiutil",
+      "attach",
+      "-nobrowse",
+      "-readonly",
+      "-mountpoint",
+      out,
+      path,
+    ]);
+    return {
+      dir: out,
+      cleanup: () => spawn(["hdiutil", "detach", out, "-force"]),
+    };
+  } else if (path.endsWith(".msi")) {
+    // An administrative install extracts the files under their real names
+    // (7z would give the MSI's internal file keys).
+    spawn(["msiexec", "/a", path, "/qn", `TARGETDIR=${out}`]);
+  } else spawn(["7z", "x", "-y", `-o${out}`, path]);
+  return { dir: out, cleanup: none };
+}
+
+/** A release asset given as its .tar or as the directory it was packed
+ *  from, unpacked, with the asset's file name. */
+export function openAsset(path: string): { dir: string; asset: string } {
+  const asset = basename(path);
+  return { dir: unpack(path).dir, asset };
+}
+
+/** SHA256SUMS lines ("<sha256>  <file>"), LF or CRLF. */
+export function parseSums(text: string): Array<[string, string]> {
+  return text
+    .split(/\r?\n/)
+    .filter((line) => line.trim().length > 0)
+    .map((line) => [line.slice(0, 64), line.slice(66)]);
 }
 
 function digestOf(path: string, algo: string): string {
@@ -62,7 +122,12 @@ function digestOf(path: string, algo: string): string {
 }
 
 export interface VerifyOptions {
+  /** The unpacked gpl-sources asset. */
   sources?: string;
+  /** Its asset name, when `sources` is not named after it. */
+  sourcesAsset?: string;
+  /** The pinned eSpeak NG data source (overridable in tests). */
+  dataSource?: DataSource;
   /** Checks a source URL answers (overridable in tests). */
   resolvable?: (url: string) => Promise<boolean>;
   /** Runs the packaged eSpeak NG (overridable in tests). */
@@ -106,13 +171,9 @@ export async function verifyResources(
 
   // The eSpeak NG data is exactly what licenses/espeak-ng-data records.
   const data = join(resources, "espeak-ng-data");
-  const sums = readFileSync(
-    join(root, "licenses/espeak-ng-data/SHA256SUMS"),
-    "utf8",
-  )
-    .trim()
-    .split("\n")
-    .map((line) => [line.slice(0, 64), line.slice(66)]);
+  const sums = parseSums(
+    readFileSync(join(root, "licenses/espeak-ng-data/SHA256SUMS"), "utf8"),
+  );
   for (const [sum, file] of sums) {
     const path = join(data, file);
     check(existsSync(path), `espeak-ng-data/${file} is missing`);
@@ -137,21 +198,32 @@ export async function verifyResources(
     );
   }
 
-  // Every source archive is attached to the build, or at least answers.
+  // Every source archive, the data's included, is in this build's release
+  // asset, which SOURCE.txt points at. Without the asset, each URL answers.
   const resolvable = options.resolvable ?? urlAnswers;
-  for (const component of provenance.components) {
-    for (const source of component.sources) {
-      if (options.sources) {
-        const path = join(options.sources, source.file);
-        check(existsSync(path), `gpl-sources has no ${source.file}`);
-        const [algo, expected] = source.digest.split(":");
-        check(
-          digestOf(path, algo) === expected,
-          `gpl-sources/${source.file} has the wrong ${algo}`,
-        );
-      } else {
-        check(await resolvable(source.url), `${source.url} does not answer`);
-      }
+  const wanted = [
+    ...provenance.components.flatMap((c) => c.sources),
+    options.dataSource ?? espeakDataSource(),
+  ];
+  if (options.sources) {
+    const asset = options.sourcesAsset ?? basename(options.sources);
+    const sourceText = readFileSync(join(espeak, "SOURCE.txt"), "utf8");
+    check(
+      sourceText.includes(`/${asset}`),
+      `espeak-ng/SOURCE.txt does not point at the release asset ${asset}`,
+    );
+    for (const source of wanted) {
+      const path = join(options.sources, source.file);
+      check(existsSync(path), `${asset} has no ${source.file}`);
+      const [algo, expected] = source.digest.split(":");
+      check(
+        digestOf(path, algo) === expected,
+        `${asset}/${source.file} has the wrong ${algo}`,
+      );
+    }
+  } else {
+    for (const source of wanted) {
+      check(await resolvable(source.url), `${source.url} does not answer`);
     }
   }
 
@@ -181,18 +253,73 @@ export async function verifyResources(
   );
 }
 
+export interface Args {
+  artifacts: string[];
+  sources?: string;
+  appimageSources?: string;
+}
+
+const USAGE =
+  "usage: verify-bundle.ts <artifact>... [--sources <asset>] [--appimage-sources <asset>]";
+
+export function parseArgs(argv: string[]): Args {
+  const args: Args = { artifacts: [] };
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === "--sources" || arg === "--appimage-sources") {
+      const value = argv[i + 1];
+      if (value === undefined || value.startsWith("--")) {
+        throw new VerifyError(`${arg} needs a value. ${USAGE}`);
+      }
+      if (arg === "--sources") args.sources = value;
+      else args.appimageSources = value;
+      i++;
+    } else if (arg.startsWith("--")) {
+      throw new VerifyError(`unknown option ${arg}. ${USAGE}`);
+    } else {
+      args.artifacts.push(arg);
+    }
+  }
+  if (args.artifacts.length === 0) throw new VerifyError(USAGE);
+  return args;
+}
+
 if (import.meta.main) {
-  const args = process.argv.slice(2);
-  const at = args.indexOf("--sources");
-  const sources = at >= 0 ? args[at + 1] : undefined;
-  const artifacts = args.filter((_, i) => i !== at && i !== at + 1);
-  if (artifacts.length === 0)
-    throw new Error("usage: verify-bundle.ts <artifact>... [--sources <dir>]");
-  for (const artifact of artifacts) {
-    const resources = findResources(unpack(artifact));
-    if (!resources)
-      throw new VerifyError(`no app resources found in ${artifact}`);
-    await verifyResources(resources, { sources });
+  const args = parseArgs(process.argv.slice(2));
+  if (
+    args.artifacts.some((a) => a.endsWith(".AppImage")) &&
+    !args.appimageSources
+  ) {
+    throw new VerifyError(
+      "an .AppImage needs --appimage-sources <asset> (its libraries' sources)",
+    );
+  }
+  const sources = args.sources ? openAsset(args.sources) : undefined;
+  const appimageSources = args.appimageSources
+    ? openAsset(args.appimageSources)
+    : undefined;
+  const offline = process.env.VERIFY_BUNDLE_OFFLINE === "1";
+  for (const artifact of args.artifacts) {
+    const { dir, cleanup } = unpack(artifact);
+    try {
+      const resources = findResources(dir);
+      if (!resources)
+        throw new VerifyError(`no app resources found in ${artifact}`);
+      await verifyResources(resources, {
+        sources: sources?.dir,
+        sourcesAsset: sources?.asset,
+        ...(offline ? { resolvable: async () => false } : {}),
+      });
+      if (artifact.endsWith(".AppImage")) {
+        checkAppImage(
+          join(dir, "squashfs-root"),
+          appimageSources!.dir,
+          appimageSources!.asset,
+        );
+      }
+    } finally {
+      cleanup();
+    }
     console.log(
       `${artifact}: notices, provenance, sources and espeak-ng verified`,
     );

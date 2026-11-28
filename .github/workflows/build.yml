@@ -20,10 +20,6 @@ on:
         required: false
         type: string
         default: "parrot"
-      asset-name-pattern:
-        required: false
-        type: string
-        default: ""
       upload-artifacts:
         required: false
         type: boolean
@@ -84,6 +80,20 @@ jobs:
             echo "profile=release" >> "$GITHUB_OUTPUT"
             echo "Build profile: release"
           fi
+
+      # Each build's GPL sources go to the release as one .tar named after the
+      # build. SOURCE.txt in every installer points at that asset.
+      - name: Name the source assets
+        shell: bash
+        run: |
+          VERSION="${{ steps.get-version.outputs.version }}"
+          TARGET="${{ inputs.target }}"
+          if [ -z "$TARGET" ]; then TARGET="${{ inputs.platform }}"; fi
+          {
+            echo "GPL_SOURCES_ASSET=fazer-ai-reader_${VERSION}_${TARGET}_gpl-sources.tar"
+            echo "APPIMAGE_SOURCES_ASSET=fazer-ai-reader_${VERSION}_${TARGET}_appimage-sources.tar"
+            echo "RELEASE_DOWNLOAD=https://github.com/${{ github.repository }}/releases/download/v${VERSION}"
+          } >> "$GITHUB_ENV"
 
       - name: Setup Bun (standard)
         if: ${{ !(contains(inputs.platform, 'windows') && contains(inputs.target, 'aarch64')) }}
@@ -294,19 +304,6 @@ jobs:
           echo "TAURI_SIGNING_PRIVATE_KEY_PASSWORD=$TAURI_KEY_PASSWORD" >> "$GITHUB_ENV"
           echo "Updater signing key configured"
 
-      - name: Patch asset name pattern
-        id: patch-release-name
-        shell: bash
-        if: ${{ inputs.release-id != '' && inputs.asset-name-pattern != '' }}
-        run: |
-          platform="${{ inputs.platform }}"
-          replacement="$(echo ${platform} | sed -E 's/-latest//')"
-          patched_platform=$(echo '${{ inputs.asset-name-pattern }}' | sed -E "s/\[platform\]/${replacement}/")
-          if [[ -n "${{ inputs.asset-prefix }}" ]]; then
-            patched_platform="${{ inputs.asset-prefix }}_${patched_platform}"
-          fi
-          echo "platform=${patched_platform}" >> $GITHUB_OUTPUT
-
       - name: Bundle espeak-ng binary (macOS)
         if: contains(inputs.platform, 'macos')
         run: |
@@ -365,7 +362,7 @@ jobs:
           otool -L "$DEST/espeak-ng"
 
           # License texts, SOURCE.txt and PROVENANCE.json next to the binaries.
-          bun scripts/ci/bundle-espeak-licenses.ts "$DEST" "$RUNNER_TEMP/gpl/provenance.json"
+          bun scripts/ci/bundle-espeak-licenses.ts "$DEST" "$RUNNER_TEMP/gpl/provenance.json" --asset-url "$RELEASE_DOWNLOAD/$GPL_SOURCES_ASSET"
 
           # Codesign all bundled binaries with hardened runtime and secure
           # timestamp.  Apple notarization rejects unsigned executables and
@@ -433,7 +430,7 @@ jobs:
             echo "patchelf not available — relying on LD_LIBRARY_PATH at runtime"
           fi
 
-          bun scripts/ci/bundle-espeak-licenses.ts "$DEST" "$RUNNER_TEMP/gpl/provenance.json"
+          bun scripts/ci/bundle-espeak-licenses.ts "$DEST" "$RUNNER_TEMP/gpl/provenance.json" --asset-url "$RELEASE_DOWNLOAD/$GPL_SOURCES_ASSET"
           LD_LIBRARY_PATH="$DEST" "$DEST/espeak-ng" --path=src-tauri/resources -q -x -v pt-br "teste de leitura"
 
       - name: Bundle espeak-ng binary (Windows)
@@ -474,17 +471,19 @@ jobs:
           for f in "$DEST"/*; do FILES+=("$(basename "$f")"); done
           # GPL-3: every copied file comes from the pinned MSI. Fails otherwise.
           bun scripts/ci/espeak-provenance.ts msi "$RUNNER_TEMP/gpl/provenance.json" --msi espeak-ng.msi "${FILES[@]}"
-          bun scripts/ci/bundle-espeak-licenses.ts "$DEST" "$RUNNER_TEMP/gpl/provenance.json"
+          bun scripts/ci/bundle-espeak-licenses.ts "$DEST" "$RUNNER_TEMP/gpl/provenance.json" --asset-url "$RELEASE_DOWNLOAD/$GPL_SOURCES_ASSET"
           "$DEST/espeak-ng.exe" --path=src-tauri/resources -q -x -v pt-br "teste de leitura"
 
-      # The exact GPL sources of this build, ready to attach to the release.
+      # The exact GPL sources of this build, packed as its release asset.
       - name: Collect GPL sources
         uses: ./.github/actions/gpl-sources
         with:
           provenance: ${{ runner.temp }}/gpl/provenance.json
           out: ${{ runner.temp }}/gpl/sources
-          artifact-name: gpl-sources-${{ inputs.platform }}-${{ inputs.target }}
+          asset: ${{ runner.temp }}/gpl/${{ env.GPL_SOURCES_ASSET }}
 
+      # Build only. Nothing goes to the release here: the installers are
+      # finished, verified and uploaded by the steps after this one.
       - name: Build with Tauri
         uses: tauri-apps/tauri-action@v0
         env:
@@ -504,28 +503,113 @@ jobs:
           WHISPER_NO_AVX: ${{ contains(inputs.platform, 'ubuntu') && !contains(inputs.platform, 'arm') && 'ON' || '' }}
           WHISPER_NO_AVX2: ${{ contains(inputs.platform, 'ubuntu') && !contains(inputs.platform, 'arm') && 'ON' || '' }}
         with:
-          tagName: ${{ inputs.release-id && format('v{0}', steps.get-version.outputs.version) || '' }}
-          releaseName: ${{ inputs.release-id && format('v{0}', steps.get-version.outputs.version) || '' }}
-          releaseId: ${{ inputs.release-id }}
-          assetNamePattern: ${{ steps.patch-release-name.outputs.platform }}
           args: ${{ inputs.build-args }}
 
-      # Before anything is uploaded as an artifact: the installer carries the
-      # notices, the exact GPL sources resolve, and the packaged espeak-ng runs.
-      - name: Verify the bundle
+      # The AppImage is finished here, before anything is verified: drop
+      # libwayland-client, then write the notices of every library linuxdeploy
+      # copied in (GStreamer, WebKitGTK, GTK) before repacking it.
+      - name: Post-process the AppImage
+        if: contains(inputs.platform, 'ubuntu')
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y fuse libfuse2 libarchive-tools
+          MAIN_BINARY=$(grep -o '"mainBinaryName": "[^"]*"' src-tauri/tauri.conf.json | cut -d'"' -f4)
+          APPIMAGE_PATH="$(find src-tauri/target -path '*/bundle/appimage/*.AppImage' | head -1)"
+          if [ -z "$APPIMAGE_PATH" ]; then
+            echo "no AppImage was built" >&2
+            exit 1
+          fi
+          APPIMAGE_PATH="$(realpath "$APPIMAGE_PATH")"
+          WORK="$RUNNER_TEMP/appimage"
+          rm -rf "$WORK"
+          mkdir -p "$WORK"
+          cd "$WORK"
+          chmod +x "$APPIMAGE_PATH"
+          "$APPIMAGE_PATH" --appimage-extract > /dev/null
+
+          echo "Removing libwayland-client.so files..."
+          find squashfs-root -name "libwayland-client.so*" -type f -delete
+
+          # Package, exact source and copyright of every bundled library.
+          # Fails when a library no Ubuntu package owns would ship.
+          bun "$GITHUB_WORKSPACE/scripts/ci/appimage-licenses.ts" squashfs-root \
+            "$RUNNER_TEMP/gpl/appimage-provenance.json" \
+            --main-binary "$MAIN_BINARY" \
+            --asset-url "$RELEASE_DOWNLOAD/$APPIMAGE_SOURCES_ASSET"
+
+          if [[ "$(uname -m)" == "aarch64" ]]; then
+            TOOL_ARCH="aarch64"
+          else
+            TOOL_ARCH="x86_64"
+          fi
+          wget -q "https://github.com/AppImage/AppImageKit/releases/download/continuous/appimagetool-${TOOL_ARCH}.AppImage"
+          chmod +x "appimagetool-${TOOL_ARCH}.AppImage"
+          ARCH="${TOOL_ARCH}" "./appimagetool-${TOOL_ARCH}.AppImage" --no-appstream squashfs-root "$APPIMAGE_PATH"
+          rm -rf squashfs-root "appimagetool-${TOOL_ARCH}.AppImage"
+
+      - name: Collect AppImage sources
+        if: contains(inputs.platform, 'ubuntu')
+        uses: ./.github/actions/gpl-sources
+        with:
+          provenance: ${{ runner.temp }}/gpl/appimage-provenance.json
+          out: ${{ runner.temp }}/gpl/appimage-sources
+          asset: ${{ runner.temp }}/gpl/${{ env.APPIMAGE_SOURCES_ASSET }}
+          without-espeak-data: "true"
+
+      # Every final installer of this build, after all post-processing: the
+      # notices are in it, SOURCE.txt points at this build's source asset,
+      # which holds every source with the right digest, and the packaged
+      # espeak-ng runs. The verified list is what gets uploaded.
+      - name: Verify every installer
         shell: bash
         run: |
           set -euo pipefail
           case "${{ inputs.platform }}" in
-            macos*) ARTIFACT="$(find src-tauri/target -type d -path '*/bundle/macos/*.app' -prune | head -1)" ;;
-            ubuntu*) ARTIFACT="$(find src-tauri/target -path '*/bundle/deb/*.deb' | head -1)" ;;
-            windows*) ARTIFACT="$(find src-tauri/target -path '*/bundle/nsis/*.exe' | head -1)" ;;
+            macos*) KINDS=("/bundle/dmg/*.dmg" "/bundle/macos/*.app") ;;
+            ubuntu*) KINDS=("/bundle/deb/*.deb" "/bundle/rpm/*.rpm" "/bundle/appimage/*.AppImage") ;;
+            windows*) KINDS=("/bundle/msi/*.msi" "/bundle/nsis/*.exe") ;;
           esac
-          if [ -z "${ARTIFACT:-}" ]; then
-            echo "no installer found to verify" >&2
-            exit 1
-          fi
-          bun scripts/release/verify-bundle.ts "$ARTIFACT" --sources "$RUNNER_TEMP/gpl/sources"
+          LIST="$RUNNER_TEMP/installers.txt"
+          : > "$LIST"
+          for kind in "${KINDS[@]}"; do
+            BEFORE=$(wc -l < "$LIST")
+            find src-tauri/target -path "*${kind}" -prune -print >> "$LIST"
+            if [ "$(wc -l < "$LIST")" -eq "$BEFORE" ]; then
+              echo "no installer matches ${kind}" >&2
+              exit 1
+            fi
+          done
+          INSTALLERS=()
+          while IFS= read -r f; do INSTALLERS+=("$f"); done < "$LIST"
+          EXTRA=()
+          case "${{ inputs.platform }}" in
+            ubuntu*) EXTRA=(--appimage-sources "$RUNNER_TEMP/gpl/$APPIMAGE_SOURCES_ASSET") ;;
+          esac
+          bun scripts/release/verify-bundle.ts "${INSTALLERS[@]}" \
+            --sources "$RUNNER_TEMP/gpl/$GPL_SOURCES_ASSET" ${EXTRA[@]+"${EXTRA[@]}"}
+
+      - name: Upload to the release
+        if: inputs.release-id != ''
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          FILES=()
+          # The .app is verified, and ships inside the .dmg.
+          while IFS= read -r f; do
+            case "$f" in
+              *.app) ;;
+              *) FILES+=("$f") ;;
+            esac
+          done < "$RUNNER_TEMP/installers.txt"
+          FILES+=("$RUNNER_TEMP/gpl/$GPL_SOURCES_ASSET")
+          case "${{ inputs.platform }}" in
+            ubuntu*) FILES+=("$RUNNER_TEMP/gpl/$APPIMAGE_SOURCES_ASSET") ;;
+          esac
+          bun scripts/release/upload-assets.ts --repo "${{ github.repository }}" \
+            --release-id "${{ inputs.release-id }}" "${FILES[@]}"
 
       - name: Upload artifacts (macOS)
         if: inputs.upload-artifacts && contains(inputs.platform, 'macos')
@@ -535,64 +619,8 @@ jobs:
           path: |
             src-tauri/target/${{ inputs.target }}/${{ steps.build-profile.outputs.profile }}/bundle/dmg/*.dmg
             src-tauri/target/${{ inputs.target }}/${{ steps.build-profile.outputs.profile }}/bundle/macos/*.app
+            ${{ runner.temp }}/gpl/*.tar
           retention-days: 30
-
-      - name: Install FUSE for AppImage processing
-        if: contains(inputs.platform, 'ubuntu')
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y fuse libfuse2
-
-      - name: Remove libwayland-client.so from AppImage
-        if: contains(inputs.platform, 'ubuntu')
-        run: |
-          # Find the AppImage file
-          APPIMAGE_PATH=$(find src-tauri/target/${{ steps.build-profile.outputs.profile }}/bundle/appimage -name "*.AppImage" | head -1)
-
-          if [ -n "$APPIMAGE_PATH" ]; then
-            echo "Processing AppImage: $APPIMAGE_PATH"
-
-            # Make AppImage executable
-            chmod +x "$APPIMAGE_PATH"
-
-            # Extract AppImage
-            cd "$(dirname "$APPIMAGE_PATH")"
-            APPIMAGE_NAME=$(basename "$APPIMAGE_PATH")
-
-            # Extract using the AppImage itself
-            "./$APPIMAGE_NAME" --appimage-extract
-
-            # Remove libwayland-client.so files
-            echo "Removing libwayland-client.so files..."
-            find squashfs-root -name "libwayland-client.so*" -type f -delete
-
-            # List what was removed for verification
-            echo "Files remaining in lib directories:"
-            find squashfs-root -name "lib*" -type d | head -5 | while read dir; do
-              echo "Contents of $dir:"
-              ls "$dir" | grep -E "(wayland|fuse)" || echo "  No wayland/fuse libraries found"
-            done
-
-            # Detect architecture and get appropriate appimagetool
-            if [[ "$(uname -m)" == "aarch64" ]]; then
-              APPIMAGETOOL_ARCH="aarch64"
-            else
-              APPIMAGETOOL_ARCH="x86_64"
-            fi
-
-            wget -q "https://github.com/AppImage/AppImageKit/releases/download/continuous/appimagetool-${APPIMAGETOOL_ARCH}.AppImage"
-            chmod +x "appimagetool-${APPIMAGETOOL_ARCH}.AppImage"
-
-            # Repackage AppImage with no-appstream to avoid warnings
-            ARCH="${APPIMAGETOOL_ARCH}" "./appimagetool-${APPIMAGETOOL_ARCH}.AppImage" --no-appstream squashfs-root "$APPIMAGE_NAME"
-
-            # Clean up
-            rm -rf squashfs-root "appimagetool-${APPIMAGETOOL_ARCH}.AppImage"
-
-            echo "libwayland-client.so removed from AppImage successfully"
-          else
-            echo "No AppImage found to process"
-          fi
 
       - name: Upload artifacts (Linux)
         if: inputs.upload-artifacts && contains(inputs.platform, 'ubuntu')
@@ -603,6 +631,7 @@ jobs:
             src-tauri/target/${{ steps.build-profile.outputs.profile }}/bundle/deb/*.deb
             src-tauri/target/${{ steps.build-profile.outputs.profile }}/bundle/appimage/*.AppImage
             src-tauri/target/${{ steps.build-profile.outputs.profile }}/bundle/rpm/*.rpm
+            ${{ runner.temp }}/gpl/*.tar
           retention-days: 30
 
       - name: Upload artifacts (Windows)
@@ -615,3 +644,4 @@ jobs:
             src-tauri/target/${{ inputs.target != '' && inputs.target != 'x86_64-pc-windows-msvc' && format('{0}/{1}', inputs.target, steps.build-profile.outputs.profile) || steps.build-profile.outputs.profile }}/bundle/msi/*.msi
             src-tauri/target/${{ inputs.target != '' && inputs.target != 'x86_64-pc-windows-msvc' && format('{0}/{1}', inputs.target, steps.build-profile.outputs.profile) || steps.build-profile.outputs.profile }}/bundle/nsis/*.exe
           retention-days: 30
+            ${{ runner.temp }}/gpl/*.tar

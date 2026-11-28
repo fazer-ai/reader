@@ -8,7 +8,7 @@
 
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { basename } from "node:path";
+import { basename, resolve } from "node:path";
 
 export type Origin = "homebrew" | "debian" | "msi";
 
@@ -41,6 +41,22 @@ export interface Component {
 export interface Provenance {
   origin: Origin;
   components: Component[];
+}
+
+/** The pinned upstream source the tracked espeak-ng-data was compiled
+ *  from. It ships in every installer, so every build attaches it. */
+export interface DataSource extends SourceFile {
+  name: string;
+  version: string;
+}
+
+export function espeakDataSource(): DataSource {
+  return JSON.parse(
+    readFileSync(
+      resolve(import.meta.dir, "../../../licenses/espeak-ng-data/source.json"),
+      "utf8",
+    ),
+  );
 }
 
 export const LICENSES: Record<string, { name: string; license: string }> = {
@@ -174,6 +190,64 @@ export function parsePrintUris(output: string): SourceFile[] {
   return files;
 }
 
+/** Debian package that owns a file, trying both spellings of the path
+ *  (with merged /usr a package may register it under /lib). */
+export function debianOwner(realPath: string, run: Run): string {
+  const candidates = [
+    realPath,
+    realPath.replace(/^\/usr\/lib\//, "/lib/"),
+    realPath.replace(/^\/lib\//, "/usr/lib/"),
+  ];
+  for (const candidate of new Set(candidates)) {
+    try {
+      const owner = run(["dpkg", "-S", candidate]).split("\n")[0] ?? "";
+      const pkg = owner.split(":")[0]?.trim();
+      if (pkg) return pkg;
+    } catch {
+      // try the next spelling of the path
+    }
+  }
+  fail(`no Debian package owns ${realPath}`);
+}
+
+/** A binary package, with the exact source package (distro revision
+ *  included) that built it and the URIs of that source. */
+export function debianComponent(
+  pkg: string,
+  files: string[],
+  run: Run,
+  describe: (source: string, pkg: string) => { name: string; license: string },
+): Component {
+  const fields = run([
+    "dpkg-query",
+    "-W",
+    "-f=${source:Package}\t${source:Version}\t${Version}\t${source:Upstream-Version}",
+    pkg,
+  ]).trim();
+  const [source, sourceVersion, version, upstream] = fields.split("\t");
+  if (!source || !sourceVersion) fail(`${pkg}: dpkg does not know its source`);
+  const key = `${source}=${sourceVersion}`;
+  const uris = parsePrintUris(
+    run(["apt-get", "source", "--print-uris", "-qq", key]),
+  );
+  if (!uris.some((u) => u.file.endsWith(".dsc"))) {
+    fail(`${key}: apt-get source found no .dsc (is deb-src enabled?)`);
+  }
+  const { name, license } = describe(source, pkg);
+  return {
+    name,
+    license,
+    files: [...files].sort(),
+    origin: "debian",
+    package: pkg,
+    packageVersion: version,
+    upstreamVersion:
+      upstream || sourceVersion.replace(/^\d+:/, "").replace(/-[^-]+$/, ""),
+    recipe: `https://launchpad.net/ubuntu/+source/${source}/${sourceVersion}`,
+    sources: uris,
+  };
+}
+
 /** Provenance of files copied from Debian/Ubuntu packages, asking `dpkg`
  *  which package owns each file and which source package (and exact
  *  version, distro revision included) built it. */
@@ -181,67 +255,22 @@ export function debianProvenance(
   copied: Record<string, string>,
   run: Run,
 ): Provenance {
-  const bySource = new Map<string, Component>();
+  const byPackage = new Map<string, string[]>();
   for (const [file, realPath] of Object.entries(copied)) {
-    // With merged /usr a package may register the file under /lib.
-    const candidates = [
-      realPath,
-      realPath.replace(/^\/usr\/lib\//, "/lib/"),
-      realPath.replace(/^\/lib\//, "/usr/lib/"),
-    ];
-    let owner = "";
-    for (const candidate of new Set(candidates)) {
-      try {
-        owner = run(["dpkg", "-S", candidate]).split("\n")[0] ?? "";
-        break;
-      } catch {
-        // try the next spelling of the path
-      }
-    }
-    const pkg = owner.split(":")[0]?.trim();
-    if (!pkg) fail(`no Debian package owns ${realPath}`);
-    const fields = run([
-      "dpkg-query",
-      "-W",
-      "-f=${source:Package}\t${source:Version}\t${Version}\t${source:Upstream-Version}",
-      pkg,
-    ]).trim();
-    const [source, sourceVersion, version, upstream] = fields.split("\t");
-    if (!source || !sourceVersion)
-      fail(`${pkg}: dpkg does not know its source`);
-    const key = `${source}=${sourceVersion}`;
-    const existing = bySource.get(key);
-    if (existing) {
-      existing.files.push(file);
-      continue;
-    }
-    const uris = parsePrintUris(
-      run([
-        "apt-get",
-        "source",
-        "--print-uris",
-        "-qq",
-        `${source}=${sourceVersion}`,
-      ]),
-    );
-    if (!uris.some((u) => u.file.endsWith(".dsc"))) {
-      fail(`${key}: apt-get source found no .dsc (is deb-src enabled?)`);
-    }
-    const { name, license } = componentFor(source);
-    bySource.set(key, {
-      name,
-      license,
-      files: [file],
-      origin: "debian",
-      package: pkg,
-      packageVersion: version,
-      upstreamVersion:
-        upstream || sourceVersion.replace(/^\d+:/, "").replace(/-[^-]+$/, ""),
-      recipe: `https://launchpad.net/ubuntu/+source/${source}/${sourceVersion}`,
-      sources: uris,
-    });
+    const pkg = debianOwner(realPath, run);
+    byPackage.set(pkg, [...(byPackage.get(pkg) ?? []), file]);
   }
-  for (const c of bySource.values()) c.files.sort();
+  // Packages built from the same source package are one component.
+  const bySource = new Map<string, Component>();
+  for (const [pkg, files] of byPackage) {
+    const c = debianComponent(pkg, files, run, (source) =>
+      componentFor(source),
+    );
+    const key = c.recipe;
+    const existing = bySource.get(key);
+    if (existing) existing.files = [...existing.files, ...c.files].sort();
+    else bySource.set(key, c);
+  }
   return { origin: "debian", components: [...bySource.values()] };
 }
 
@@ -327,15 +356,22 @@ export function licenseFiles(provenance: Provenance): Array<[string, string]> {
   return out;
 }
 
-/** The human-readable SOURCE.txt written next to the binaries. */
-export function sourceText(provenance: Provenance): string {
+/** The human-readable SOURCE.txt written next to the binaries. `assetUrl`
+ *  is the release asset of this build that holds every source below. */
+export function sourceText(
+  provenance: Provenance,
+  assetUrl: string,
+  data: DataSource = espeakDataSource(),
+): string {
   const lines = [
     "Third-party software bundled in this directory",
     "",
     "fazer.ai reader runs eSpeak NG as a separate program. Its source code is not",
-    "modified. The exact source of every file here, including distribution patches",
-    "when the build used any, is attached to the fazer.ai reader release this",
-    "installer comes from (gpl-sources assets), and is listed below.",
+    "modified. The exact source of every file here and of the eSpeak NG data,",
+    "including distribution patches when the build used any, is attached to the",
+    "fazer.ai reader release this installer comes from, as one archive:",
+    `  ${assetUrl}`,
+    "Each archive inside it is also listed below with its upstream address.",
   ];
   if (provenance.origin === "homebrew") {
     lines.push(
@@ -365,5 +401,12 @@ export function sourceText(provenance: Provenance): string {
       ...c.sources.map((s) => `  ${s.file} ${s.digest}\n    ${s.url}`),
     );
   }
+  lines.push(
+    "",
+    `${data.name} ${data.version} (../espeak-ng-data)`,
+    "License: GPL-3.0-or-later, see COPYING",
+    "Compiled from:",
+    `  ${data.file} ${data.digest}\n    ${data.url}`,
+  );
   return `${lines.join("\n")}\n`;
 }

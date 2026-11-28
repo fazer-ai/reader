@@ -246,8 +246,11 @@ const provenance: Provenance = homebrewProvenance(
   (name) => formula(name, name === "espeak-ng" ? "1.52.0" : "1.3"),
 );
 
+const ASSET_URL =
+  "https://github.com/fazer-ai/reader/releases/download/v1.0.0/fazer-ai-reader_1.0.0_aarch64-apple-darwin_gpl-sources.tar";
+
 describe("bundle-espeak-licenses.ts", () => {
-  const bundle = (files: string[]) => {
+  const bundle = (files: string[], extra = ["--asset-url", ASSET_URL]) => {
     const dir = tempDir();
     const dest = join(dir, "espeak-ng");
     mkdirSync(dest);
@@ -255,7 +258,13 @@ describe("bundle-espeak-licenses.ts", () => {
     const prov = join(dir, "provenance.json");
     writeFileSync(prov, JSON.stringify(provenance));
     const result = Bun.spawnSync(
-      ["bun", join(root, "scripts/ci/bundle-espeak-licenses.ts"), dest, prov],
+      [
+        "bun",
+        join(root, "scripts/ci/bundle-espeak-licenses.ts"),
+        dest,
+        prov,
+        ...extra,
+      ],
       {
         stderr: "pipe",
       },
@@ -283,6 +292,14 @@ describe("bundle-espeak-licenses.ts", () => {
     );
     expect(source).toContain(`sha256:${"ab".repeat(32)}`);
     expect(source).toContain("install_name_tool");
+    // The release asset of this build holds the sources, data included.
+    expect(source).toContain(ASSET_URL);
+    const data = JSON.parse(
+      readFileSync(join(root, "licenses/espeak-ng-data/source.json"), "utf8"),
+    );
+    expect(source).toContain(`eSpeak NG data ${data.version}`);
+    expect(source).toContain(data.url);
+    expect(source).toContain(data.digest);
     expect(
       JSON.parse(readFileSync(join(dest, "PROVENANCE.json"), "utf8")),
     ).toEqual(provenance);
@@ -296,6 +313,15 @@ describe("bundle-espeak-licenses.ts", () => {
     ]);
     expect(result.exitCode).not.toBe(0);
     expect(existsSync(join(dest, "COPYING"))).toBe(false);
+  });
+
+  test("without the release asset URL it fails and writes nothing", () => {
+    const { dest, result } = bundle(
+      ["espeak-ng", "libespeak-ng.1.dylib", "libpcaudio.0.dylib"],
+      [],
+    );
+    expect(result.exitCode).not.toBe(0);
+    expect(existsSync(join(dest, "SOURCE.txt"))).toBe(false);
   });
 
   test("checkCoverage ignores the license and provenance files", () => {
@@ -345,19 +371,92 @@ describe("build.yml", () => {
     expect(workflow).toMatch(/ESPEAK_SOURCE_SHA256: [0-9a-f]{64}/);
   });
 
-  test("sources are collected and the bundle is verified before any upload", () => {
+  test("every installer is finished and verified before anything is uploaded", () => {
     const order = [
       "Bundle espeak-ng licenses (Windows)",
       "Collect GPL sources",
       "Build with Tauri",
-      "Verify the bundle",
+      "Post-process the AppImage",
+      "Verify every installer",
+      "Upload to the release",
       "Upload artifacts (macOS)",
     ].map((n) => steps.findIndex((s) => s.includes(`- name: ${n}`)));
     expect(order.every((i) => i >= 0)).toBe(true);
     expect([...order].sort((a, b) => a - b)).toEqual(order);
-    expect(step("Collect GPL sources")).toContain(
-      "uses: ./.github/actions/gpl-sources",
+    // tauri-action only builds: nothing reaches the release before the check.
+    const build = step("Build with Tauri");
+    expect(build).not.toMatch(/releaseId|tagName|releaseName/);
+    const verify = step("Verify every installer");
+    for (const kind of [
+      "dmg",
+      "macos",
+      "deb",
+      "rpm",
+      "appimage",
+      "msi",
+      "nsis",
+    ])
+      expect(verify).toContain(`/bundle/${kind}/`);
+    expect(verify).toContain("verify-bundle.ts");
+    expect(verify).toContain('--sources "$RUNNER_TEMP/gpl/$GPL_SOURCES_ASSET"');
+    expect(verify).toContain("--appimage-sources");
+    const upload = step("Upload to the release");
+    expect(upload).toContain("inputs.release-id != ''");
+    expect(upload).toContain("upload-assets.ts");
+    expect(upload).toContain("installers.txt");
+    expect(upload).toContain("GPL_SOURCES_ASSET");
+    expect(upload).toContain("APPIMAGE_SOURCES_ASSET");
+  });
+
+  test("the GPL sources become a release asset named after the build", () => {
+    const names = step("Name the source assets");
+    expect(names).toContain(
+      "fazer-ai-reader_${VERSION}_${TARGET}_gpl-sources.tar",
     );
-    expect(step("Verify the bundle")).toContain("verify-bundle.ts");
+    expect(names).toContain(
+      "fazer-ai-reader_${VERSION}_${TARGET}_appimage-sources.tar",
+    );
+    expect(names).toContain("releases/download/v${VERSION}");
+    for (const s of [
+      "Bundle espeak-ng binary (macOS)",
+      "Bundle espeak-ng binary (Ubuntu)",
+      "Bundle espeak-ng licenses (Windows)",
+    ])
+      expect(step(s)).toContain(
+        '--asset-url "$RELEASE_DOWNLOAD/$GPL_SOURCES_ASSET"',
+      );
+    const action = readFileSync(
+      join(root, ".github/actions/gpl-sources/action.yml"),
+      "utf8",
+    );
+    expect(action).not.toContain("upload-artifact");
+    expect(action).not.toContain("retention-days");
+    expect(action).toContain("tar -cf");
+  });
+
+  test("the AppImage keeps GStreamer and carries its notices and sources", () => {
+    const conf = JSON.parse(
+      readFileSync(join(root, "src-tauri/tauri.conf.json"), "utf8"),
+    );
+    // The webview plays the history audio (<audio>), which needs GStreamer.
+    expect(conf.bundle.linux.appimage.bundleMediaFramework).toBe(true);
+    const post = step("Post-process the AppImage");
+    const at = (needle: string) => {
+      const i = post.indexOf(needle);
+      expect(i).toBeGreaterThan(0);
+      return i;
+    };
+    expect(at("--appimage-extract")).toBeLessThan(at("appimage-licenses.ts"));
+    expect(at("appimage-licenses.ts")).toBeLessThan(at("appimagetool"));
+    expect(post).toContain(
+      '--asset-url "$RELEASE_DOWNLOAD/$APPIMAGE_SOURCES_ASSET"',
+    );
+    const sources = step("Collect AppImage sources");
+    expect(sources).toContain("uses: ./.github/actions/gpl-sources");
+    expect(sources).toContain('without-espeak-data: "true"');
+    expect(sources).toContain("APPIMAGE_SOURCES_ASSET");
+    expect(steps.indexOf(sources)).toBeLessThan(
+      steps.findIndex((s) => s.includes("- name: Verify every installer")),
+    );
   });
 });

@@ -1,33 +1,38 @@
 name: "GPL sources"
 description: >-
-  Downloads the exact source archives listed in an espeak-ng provenance file
-  (upstream tarballs and, for Debian/Ubuntu, the source package with the distro
-  patches), checks their digests and uploads them as an artifact. The release
-  workflow attaches that artifact's files to the release.
+  Downloads the exact source archives listed in a provenance file (upstream
+  tarballs and, for Debian/Ubuntu, the source package with the distro
+  patches) plus the pinned source of the eSpeak NG data, checks their
+  digests and packs them into one .tar named after the build. That .tar is
+  uploaded to the release next to the installers whose SOURCE.txt points at
+  it, after verify-bundle.ts checked them together.
 inputs:
   provenance:
-    description: "provenance.json written by scripts/ci/espeak-provenance.ts"
+    description: "provenance.json written by scripts/ci/espeak-provenance.ts or appimage-licenses.ts"
     required: true
   out:
-    description: "Directory the sources are written to"
+    description: "Directory the sources are downloaded to"
     required: true
-  artifact-name:
-    description: "Name of the uploaded artifact"
+  asset:
+    description: "Path of the .tar to write; its file name is the release asset name"
     required: true
+  without-espeak-data:
+    description: "Leave out the eSpeak NG data source (for the AppImage libraries)"
+    required: false
+    default: "false"
 outputs:
-  dir:
-    description: "Directory holding the sources, PROVENANCE.json and SHA256SUMS"
-    value: ${{ inputs.out }}
+  asset:
+    description: "Path of the .tar holding the sources, PROVENANCE.json and SHA256SUMS"
+    value: ${{ inputs.asset }}
 runs:
   using: composite
   steps:
-    - name: Download and verify the sources
+    - name: Download, verify and pack the sources
       shell: bash
-      run: bun scripts/ci/fetch-gpl-sources.ts "${{ inputs.provenance }}" "${{ inputs.out }}"
-    - name: Upload the sources
-      uses: actions/upload-artifact@v4
-      with:
-        name: ${{ inputs.artifact-name }}
-        path: ${{ inputs.out }}
-        if-no-files-found: error
-        retention-days: 30
+      run: |
+        set -euo pipefail
+        EXTRA=()
+        if [ "${{ inputs.without-espeak-data }}" = "true" ]; then EXTRA+=(--without-espeak-data); fi
+        bun scripts/ci/fetch-gpl-sources.ts "${{ inputs.provenance }}" "${{ inputs.out }}" ${EXTRA[@]+"${EXTRA[@]}"}
+        tar -cf "${{ inputs.asset }}" -C "${{ inputs.out }}" .
+        ls -l "${{ inputs.asset }}"

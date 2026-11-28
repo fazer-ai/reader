@@ -744,7 +744,7 @@ pub(crate) mod tests {
         }
     }
 
-    fn input(url: &str, key: Option<&str>) -> RemoteConfigInput {
+    pub(crate) fn input(url: &str, key: Option<&str>) -> RemoteConfigInput {
         RemoteConfigInput {
             base_url: url.to_string(),
             model: "m".into(),

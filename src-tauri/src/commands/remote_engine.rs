@@ -93,27 +93,35 @@ pub async fn remove_remote_engine_config(
 ) -> Result<(), UiError> {
     let model_manager = Arc::clone(model_manager.inner());
     let tts = Arc::clone(tts_manager.inner());
-    tauri::async_runtime::spawn_blocking(move || {
+    let app = app_handle.clone();
+    let result = tauri::async_runtime::spawn_blocking(move || {
         let _guard = REMOTE_CONFIG_LOCK.lock().unwrap_or_else(|p| p.into_inner());
-        // Same protocol as a save (see above). The selection moves to a
-        // local model, or to nothing when there is none, before reads are
-        // admitted again.
-        let selected = tts.reconfigure_engine(OPENAI_COMPATIBLE_DIR, || {
-            // Fails without changes when the key cannot be deleted, so the
-            // screen keeps the config and the person can retry.
-            remote_config::remove_all(&model_manager.openai_compatible_dir(), &KeyringStore)?;
+        // Same protocol as a save (see above). The runtime follows the file
+        // whatever the removal returned: a removal that wrote the disabled
+        // config and then failed to delete a key (or the file) already took
+        // the engine away, so the list, the loaded engine and the selection
+        // are updated before the cleanup error is reported. The selection
+        // moves to a local model, or to nothing when there is none, before
+        // reads are admitted again.
+        let removal = tts.reconfigure_engine(OPENAI_COMPATIBLE_DIR, || {
+            let removal =
+                remote_config::remove_all(&model_manager.openai_compatible_dir(), &KeyringStore);
             model_manager.refresh_openai_compatible();
-            Ok::<_, UiError>(model_manager.reconcile_selection())
-        })?;
-        if selected.is_some_and(|s| !s.is_empty()) {
+            model_manager.reconcile_selection();
+            removal
+        });
+        // Load whatever is selected now (a local model, or the remote engine
+        // when the removal changed nothing). No-op when already loaded.
+        if !selected_model_id(&app).is_empty() {
             tts.initiate_model_load();
         }
-        Ok::<_, UiError>(())
+        removal.map(|_| ())
     })
     .await
-    .map_err(internal)??;
+    .map_err(internal)?;
+    // Also after a half-done removal: the list changed.
     notify_models_changed(&app_handle, &tts_manager);
-    Ok(())
+    result
 }
 
 /// Synthesize `text` with the config on screen (not yet saved). A key left

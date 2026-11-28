@@ -209,17 +209,32 @@ export const RemoteEngineSettings: React.FC<RemoteEngineSettingsProps> = ({
     });
     if (!confirmed) return;
     setStatus({ kind: "busy", action: "remove" });
+    let error: unknown = null;
     try {
       const result = await commands.removeRemoteEngineConfig();
       if (result.status === "ok") {
         applyView(null);
         await Promise.all([loadModels(), loadCurrentModel()]);
         setStatus({ kind: "success", key: `${RE}.removed` });
-      } else {
-        failed(`${RE}.removeFailed`, result.error);
+        return;
       }
+      error = result.error;
     } catch (err) {
-      failed(`${RE}.removeFailed`, err);
+      error = err;
+    }
+    // A removal can fail halfway: the server is already disabled and only a
+    // key is left to delete. Show what was saved, not the old snapshot.
+    try {
+      const current = await commands.getRemoteEngineConfig();
+      if (current.status === "ok") applyView(current.data);
+    } catch {
+      // Keep the form as it is; the error below still explains.
+    }
+    await Promise.all([loadModels(), loadCurrentModel()]);
+    if (isUiError(error) && error.code === "keyDeleteFailed") {
+      setStatus({ kind: "error", ...describe(error) });
+    } else {
+      failed(`${RE}.removeFailed`, error);
     }
   };
 
@@ -316,10 +331,16 @@ export const RemoteEngineSettings: React.FC<RemoteEngineSettingsProps> = ({
             <h3 className="text-base font-semibold">
               {t("settings.models.remoteEngine.title")}
             </h3>
-            <Badge variant={saved ? "success" : "secondary"}>
-              {saved
-                ? t("settings.models.remoteEngine.configured")
-                : t("settings.models.remoteEngine.notConfigured")}
+            <Badge
+              variant={
+                saved && !saved.pending_removal ? "success" : "secondary"
+              }
+            >
+              {saved?.pending_removal
+                ? t("settings.models.remoteEngine.removalPendingBadge")
+                : saved
+                  ? t("settings.models.remoteEngine.configured")
+                  : t("settings.models.remoteEngine.notConfigured")}
             </Badge>
           </div>
           <p className="text-sm text-text/60">

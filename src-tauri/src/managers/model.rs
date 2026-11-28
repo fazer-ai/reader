@@ -1327,6 +1327,30 @@ mod openai_compatible_tests {
         models.into_iter().map(|m| (m.id.clone(), m)).collect()
     }
 
+    /// A removal that wrote the disabled config but could not delete the
+    /// key reports an error, yet the engine is already gone: the runtime
+    /// state the command derives from the file drops the remote entry and
+    /// moves the selection to a local model.
+    #[test]
+    fn half_done_removal_still_drops_the_remote_entry_and_selection() {
+        use crate::model_families::remote_config::{
+            remove_all, save_config,
+            tests::{input, MemoryStore},
+        };
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join(OPENAI_COMPATIBLE_DIR);
+        let store = MemoryStore::default();
+        save_config(&dir, &input("https://a.example.com/v1", Some("k")), &store).unwrap();
+        let mut models = by_id(vec![local("kokoro", true, true)]);
+        assert!(sync_openai_compatible(&mut models, root.path()));
+
+        *store.fail_delete.borrow_mut() = true;
+        assert!(remove_all(&dir, &store).is_err());
+        assert!(sync_openai_compatible(&mut models, root.path()));
+        assert!(!models.contains_key(OPENAI_COMPATIBLE_DIR));
+        assert_eq!(resolve_selection(&models, OPENAI_COMPATIBLE_DIR), "kokoro");
+    }
+
     #[test]
     fn selection_falls_back_to_a_local_model() {
         let remote = openai_compatible_entry();

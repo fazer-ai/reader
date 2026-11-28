@@ -155,7 +155,7 @@ pub async fn test_remote_engine_config(
 
 fn notify_models_changed(app_handle: &AppHandle, tts_manager: &TTSManager) {
     emit_model_state(
-        &app_handle,
+        app_handle,
         ModelStateEvent {
             event_type: "models_changed".to_string(),
             model_id: Some(OPENAI_COMPATIBLE_DIR.to_string()),

@@ -14,8 +14,30 @@ const AUDIO_DIR_NAME: &str = "audio";
 /// Where a read's audio is written while it plays, outside the directory
 /// the webview may read; moved to `audio/` when the read finishes.
 const PARTIAL_DIR_NAME: &str = "history-partial";
-/// A partial file older than this was left by a crash.
-const STALE_PARTIAL_AGE: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
+/// Files of reads in progress are never swept; anything else in the
+/// partial directory was left by a crash. Swept at startup (single
+/// instance: nothing is in progress) and at most this often after.
+const SPOOL_SWEEP_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+
+/// Paths of the spools of reads in progress.
+pub type ActiveSpools = std::sync::Arc<std::sync::Mutex<std::collections::HashSet<PathBuf>>>;
+
+/// Deletes the files in `dir` that are not spools in progress.
+pub fn remove_orphan_spools(dir: &Path, active: &ActiveSpools) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let active = active.lock().unwrap_or_else(|p| p.into_inner());
+    for entry in entries.filter_map(|e| e.ok()) {
+        let path = entry.path();
+        if path.is_file() && !active.contains(&path) {
+            match fs::remove_file(&path) {
+                Ok(()) => info!("Removed a history file left by an interrupted read"),
+                Err(e) => warn!("Could not remove a leftover history file: {}", e),
+            }
+        }
+    }
+}
 const LEGACY_RECORDINGS_DIR_NAME: &str = "recordings";
 
 /// Database migrations for transcription history.
@@ -51,6 +73,8 @@ pub struct HistoryManager {
     audio_dir: PathBuf,
     partial_dir: PathBuf,
     db_path: PathBuf,
+    active_spools: ActiveSpools,
+    last_spool_sweep: std::sync::Mutex<std::time::Instant>,
 }
 
 /// A read's audio, written to a WAV file as it is played, so a long read
@@ -60,11 +84,13 @@ pub struct HistorySpool {
     writer: Option<hound::WavWriter<BufWriter<fs::File>>>,
     path: PathBuf,
     samples: u64,
+    active: Option<ActiveSpools>,
 }
 
 impl HistorySpool {
-    /// A new 16-bit mono WAV file in `dir`, with a name unique to this read.
-    pub fn create(dir: &Path, sample_rate: u32) -> Result<Self> {
+    /// A new 16-bit mono WAV file in `dir`, with a name unique to this read,
+    /// listed in `active` (so sweeps skip it) until finished or dropped.
+    pub fn create(dir: &Path, sample_rate: u32, active: Option<ActiveSpools>) -> Result<Self> {
         use std::sync::atomic::{AtomicU64, Ordering};
         static NEXT: AtomicU64 = AtomicU64::new(0);
         fs::create_dir_all(dir)?;
@@ -80,12 +106,39 @@ impl HistorySpool {
             bits_per_sample: 16,
             sample_format: hound::SampleFormat::Int,
         };
-        let writer = hound::WavWriter::create(&path, spec)?;
+        if let Some(active) = &active {
+            active
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .insert(path.clone());
+        }
+        let writer = match hound::WavWriter::create(&path, spec) {
+            Ok(writer) => writer,
+            Err(e) => {
+                if let Some(active) = &active {
+                    active
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .remove(&path);
+                }
+                return Err(e.into());
+            }
+        };
         Ok(Self {
             writer: Some(writer),
             path,
             samples: 0,
+            active,
         })
+    }
+
+    fn untrack(&self, path: &Path) {
+        if let Some(active) = &self.active {
+            active
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .remove(path);
+        }
     }
 
     pub fn write(&mut self, samples: &[f32]) -> Result<()> {
@@ -104,11 +157,12 @@ impl HistorySpool {
     }
 
     /// Completes the WAV file and returns its path.
-    fn finish(mut self) -> Result<PathBuf> {
+    /// The file stays listed as active: the caller moves it right away.
+    fn finish(mut self) -> Result<(PathBuf, Option<ActiveSpools>)> {
         if let Some(writer) = self.writer.take() {
             writer.finalize()?;
         }
-        Ok(std::mem::take(&mut self.path))
+        Ok((std::mem::take(&mut self.path), self.active.take()))
     }
 }
 
@@ -116,6 +170,7 @@ impl Drop for HistorySpool {
     fn drop(&mut self) {
         if self.writer.take().is_some() || !self.path.as_os_str().is_empty() {
             let _ = fs::remove_file(&self.path);
+            self.untrack(&self.path);
         }
     }
 }
@@ -152,8 +207,11 @@ impl HistoryManager {
             audio_dir,
             partial_dir: app_data_dir.join(PARTIAL_DIR_NAME),
             db_path,
+            active_spools: ActiveSpools::default(),
+            last_spool_sweep: std::sync::Mutex::new(std::time::Instant::now()),
         };
-        manager.remove_stale_partials();
+        // Single instance: no read is in progress yet.
+        remove_orphan_spools(&manager.partial_dir, &manager.active_spools);
 
         // Initialize database and run migrations synchronously
         manager.init_database()?;
@@ -263,13 +321,39 @@ impl HistoryManager {
 
     /// Starts writing a read's audio to disk (see [`HistorySpool`]).
     pub fn begin_spool(&self, sample_rate: u32) -> Result<HistorySpool> {
-        HistorySpool::create(&self.partial_dir, sample_rate)
+        let due = {
+            let mut last = self
+                .last_spool_sweep
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            let due = last.elapsed() >= SPOOL_SWEEP_INTERVAL;
+            if due {
+                *last = std::time::Instant::now();
+            }
+            due
+        };
+        if due {
+            remove_orphan_spools(&self.partial_dir, &self.active_spools);
+        }
+        HistorySpool::create(
+            &self.partial_dir,
+            sample_rate,
+            Some(std::sync::Arc::clone(&self.active_spools)),
+        )
     }
 
     /// Completes a spooled read and adds it to the history: the WAV moves
     /// to the audio directory and gets its database row.
     pub fn save_spooled(&self, spool: HistorySpool, transcription_text: String) -> Result<()> {
-        let partial = spool.finish()?;
+        let (partial, active) = spool.finish()?;
+        let untrack = |path: &Path| {
+            if let Some(active) = &active {
+                active
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .remove(path);
+            }
+        };
         let timestamp = Utc::now().timestamp();
         let file_name = format!("parrot-{}.wav", timestamp);
         let title = self.format_timestamp_title(timestamp);
@@ -277,34 +361,18 @@ impl HistoryManager {
             fs::create_dir_all(&self.audio_dir)?;
         }
         let file_path = self.audio_dir.join(&file_name);
-        if let Err(e) = fs::rename(&partial, &file_path) {
+        let moved = fs::rename(&partial, &file_path);
+        if moved.is_err() {
             let _ = fs::remove_file(&partial);
-            return Err(e.into());
         }
+        untrack(&partial);
+        moved?;
         self.save_to_database(file_name, timestamp, title, transcription_text)?;
         self.cleanup_old_entries()?;
         if let Err(e) = self.app_handle.emit("history-updated", ()) {
             error!("Failed to emit history-updated event: {}", e);
         }
         Ok(())
-    }
-
-    /// Partial files left by a crash.
-    fn remove_stale_partials(&self) {
-        let Ok(dir) = fs::read_dir(&self.partial_dir) else {
-            return;
-        };
-        for entry in dir.filter_map(|e| e.ok()) {
-            let stale = entry
-                .metadata()
-                .and_then(|m| m.modified())
-                .ok()
-                .and_then(|m| m.elapsed().ok())
-                .is_some_and(|age| age > STALE_PARTIAL_AGE);
-            if stale {
-                let _ = fs::remove_file(entry.path());
-            }
-        }
     }
 
     fn save_to_database(
@@ -647,11 +715,11 @@ mod tests {
     #[test]
     fn spool_writes_pieces_into_one_wav() {
         let dir = spool_dir("write");
-        let mut spool = HistorySpool::create(&dir, 24_000).unwrap();
+        let mut spool = HistorySpool::create(&dir, 24_000, None).unwrap();
         spool.write(&[0.5, -0.5]).unwrap();
         spool.write(&[1.0]).unwrap();
         assert_eq!(spool.samples(), 3);
-        let path = spool.finish().unwrap();
+        let (path, _) = spool.finish().unwrap();
         let mut reader = hound::WavReader::open(&path).unwrap();
         assert_eq!(reader.spec().sample_rate, 24_000);
         let samples: Vec<i16> = reader.samples::<i16>().map(|s| s.unwrap()).collect();
@@ -662,12 +730,30 @@ mod tests {
     #[test]
     fn an_unfinished_spool_leaves_no_file() {
         let dir = spool_dir("drop");
-        let mut spool = HistorySpool::create(&dir, 24_000).unwrap();
+        let active = ActiveSpools::default();
+        let mut spool = HistorySpool::create(&dir, 24_000, Some(active.clone())).unwrap();
         spool.write(&[0.1; 100]).unwrap();
         let path = spool.path.clone();
         assert!(path.exists());
+        assert!(active.lock().unwrap().contains(&path));
         drop(spool);
         assert!(!path.exists());
+        assert!(active.lock().unwrap().is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn orphan_spools_are_swept_but_reads_in_progress_are_kept() {
+        let dir = spool_dir("orphans");
+        let active = ActiveSpools::default();
+        let spool = HistorySpool::create(&dir, 24_000, Some(active.clone())).unwrap();
+        // Left by a crash, minutes ago.
+        let orphan = dir.join("read-1-1-0.wav");
+        fs::write(&orphan, b"RIFF").unwrap();
+        remove_orphan_spools(&dir, &active);
+        assert!(!orphan.exists(), "orphan removed");
+        assert!(spool.path.exists(), "read in progress kept");
+        drop(spool);
         let _ = fs::remove_dir_all(&dir);
     }
 

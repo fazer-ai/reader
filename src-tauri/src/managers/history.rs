@@ -11,6 +11,20 @@ use tauri::{AppHandle, Emitter, Manager};
 
 use crate::audio_toolkit::save_wav_file;
 
+/// Name of the WAV file of a new entry: the second it was saved in (kept
+/// for display and sorting) plus the sub-second time and a per-process
+/// counter, so two entries saved in the same second never share a file.
+fn history_file_name(now: DateTime<Utc>) -> String {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    format!(
+        "parrot-{}-{:09}-{}.wav",
+        now.timestamp(),
+        now.timestamp_subsec_nanos(),
+        seq
+    )
+}
+
 const AUDIO_DIR_NAME: &str = "audio";
 const LEGACY_RECORDINGS_DIR_NAME: &str = "recordings";
 
@@ -194,8 +208,9 @@ impl HistoryManager {
         transcription_text: String,
         sample_rate: u32,
     ) -> Result<()> {
-        let timestamp = Utc::now().timestamp();
-        let file_name = format!("parrot-{}.wav", timestamp);
+        let now = Utc::now();
+        let timestamp = now.timestamp();
+        let file_name = history_file_name(now);
         let title = self.format_timestamp_title(timestamp);
 
         // Save WAV file
@@ -512,6 +527,21 @@ impl HistoryManager {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn entries_saved_in_the_same_instant_get_their_own_files() {
+        let now = chrono::Utc::now();
+        let first = super::history_file_name(now);
+        let second = super::history_file_name(now);
+        assert_ne!(first, second);
+        for name in [&first, &second] {
+            assert!(
+                name.starts_with(&format!("parrot-{}-", now.timestamp())),
+                "{name}"
+            );
+            assert!(name.ends_with(".wav"), "{name}");
+        }
+    }
+
     use super::*;
     use rusqlite::{params, Connection};
 

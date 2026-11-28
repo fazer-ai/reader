@@ -961,11 +961,16 @@ impl TTSManager {
                         },
                         || {
                             if let Some(tail) = crossfade_tail.take() {
-                                shared_sink.append(progress.mark(SamplesBuffer::new(
-                                    NonZero::new(1u16).unwrap(),
-                                    NonZero::new(collected_sample_rate).unwrap(),
+                                let _ = enqueue_if_current(
+                                    &requests,
+                                    request_id,
+                                    &slot,
+                                    read_generation,
+                                    &shared_sink,
+                                    &progress,
+                                    collected_sample_rate,
                                     tail,
-                                )));
+                                );
                             }
                         },
                         &is_active,
@@ -1023,11 +1028,16 @@ impl TTSManager {
                         // Not expected: the text was checked non-empty.
                         let _ = app_handle.emit("tts-continuation", false);
                         if let Some(tail) = crossfade_tail.take() {
-                            shared_sink.append(progress.mark(SamplesBuffer::new(
-                                NonZero::new(1u16).unwrap(),
-                                NonZero::new(collected_sample_rate).unwrap(),
+                            let _ = enqueue_if_current(
+                                &requests,
+                                request_id,
+                                &slot,
+                                read_generation,
+                                &shared_sink,
+                                &progress,
+                                collected_sample_rate,
                                 tail,
-                            )));
+                            );
                         }
                         break;
                     }
@@ -1247,11 +1257,35 @@ impl TTSManager {
                 // the overlay text updater's sleep timing doesn't drift ahead
                 // of real playback by CROSSFADE_SAMPLES on every chunk.
                 let appended_audio_seconds = samples.len() as f32 / synthesis.sample_rate as f32;
-                shared_sink.append(progress.mark(SamplesBuffer::new(
-                    NonZero::new(1u16).unwrap(),
-                    NonZero::new(synthesis.sample_rate).unwrap(),
+                match enqueue_if_current(
+                    &requests,
+                    request_id,
+                    &slot,
+                    read_generation,
+                    &shared_sink,
+                    &progress,
+                    synthesis.sample_rate,
                     samples,
-                )));
+                ) {
+                    Enqueue::Appended => {}
+                    Enqueue::NotOwned => {
+                        shared_sink.stop();
+                        clear_active_request_if_owned(&active_request, request_id);
+                        clear_sink_if_owned_by_request(&current_sink, request_id);
+                        return;
+                    }
+                    Enqueue::Stale => {
+                        fail_read_on_stale_engine(
+                            &shared_sink,
+                            &requests,
+                            request_id,
+                            &lifecycle_state,
+                            &current_sink,
+                            &app_handle,
+                        );
+                        return;
+                    }
+                }
                 // Feed the overlay text updater thread so it can schedule
                 // when to show each chunk's text during playback.
                 let _ = chunk_dur_tx.send((chunk_index, appended_audio_seconds));
@@ -1354,11 +1388,16 @@ impl TTSManager {
 
             // Flush any held-back crossfade tail from the final chunk
             if let Some(tail) = crossfade_tail.take() {
-                shared_sink.append(progress.mark(SamplesBuffer::new(
-                    NonZero::new(1u16).unwrap(),
-                    NonZero::new(collected_sample_rate).unwrap(),
+                let _ = enqueue_if_current(
+                    &requests,
+                    request_id,
+                    &slot,
+                    read_generation,
+                    &shared_sink,
+                    &progress,
+                    collected_sample_rate,
                     tail,
-                )));
+                );
             }
 
             if !started_playback {
@@ -1703,6 +1742,47 @@ fn prepare_continuation(
         cancel.clone(),
     );
     (chunks, source)
+}
+
+/// Whether a chunk's audio was queued (see [`enqueue_if_current`]).
+#[derive(Debug, PartialEq, Eq)]
+enum Enqueue {
+    Appended,
+    /// The read was stopped: nothing queued.
+    NotOwned,
+    /// The engine was switched or unloaded: nothing queued.
+    Stale,
+}
+
+/// Queues audio on the read's player only while `request_id` owns the
+/// request and its engine generation is current, under the request lock
+/// (which stop takes) and the slot lock (which invalidation takes): rodio's
+/// `append` clears a stop, so an append that lands after one would resume
+/// the stopped player. Every append of a read, the held-back tail
+/// included, goes through here.
+#[allow(clippy::too_many_arguments)]
+fn enqueue_if_current<E>(
+    requests: &RequestState,
+    request_id: u64,
+    slot: &EngineSlot<E>,
+    read_generation: u64,
+    sink: &Player,
+    progress: &continuation::PlaybackProgress,
+    sample_rate: u32,
+    samples: Vec<f32>,
+) -> Enqueue {
+    requests
+        .with_owned(request_id, || {
+            slot.with_current(read_generation, || {
+                sink.append(progress.mark(SamplesBuffer::new(
+                    NonZero::new(1u16).unwrap(),
+                    NonZero::new(sample_rate).unwrap(),
+                    samples,
+                )))
+            })
+            .map_or(Enqueue::Stale, |()| Enqueue::Appended)
+        })
+        .unwrap_or(Enqueue::NotOwned)
 }
 
 /// Saves a finished text and its audio as a history entry.
@@ -2599,6 +2679,7 @@ mod tests {
         take_engine_for_active_request, EngineTake, CHUNK_TARGET_CHARS, FIRST_CHUNK_TARGET_CHARS,
         SENTENCE_JOIN_SOFT_LIMIT_CHARS,
     };
+    use super::{continuation, enqueue_if_current, Enqueue, Player, RequestState};
     use crate::managers::engine_slot::{Checkout, EngineSlot};
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::Arc;
@@ -3003,6 +3084,42 @@ Finally, the third paragraph closes the test. If you can hear this sentence, pla
             .unwrap();
         slot.end_load(slot_generation);
         (slot, slot_generation)
+    }
+
+    /// A chunk is queued only while its read owns the request and its
+    /// engine is current: never on a stopped player (rodio's append would
+    /// resume it) nor with audio of an unloaded engine.
+    #[test]
+    fn audio_is_queued_only_for_the_owning_read_and_current_engine() {
+        let (slot, slot_generation) = loaded_slot();
+        let requests = RequestState::new();
+        let (player, _output) = Player::new();
+        let progress = continuation::PlaybackProgress::new();
+        let enqueue = |request_id| {
+            enqueue_if_current(
+                &requests,
+                request_id,
+                slot.as_ref(),
+                slot_generation,
+                &player,
+                &progress,
+                24_000,
+                vec![0.1; 480],
+            )
+        };
+
+        let id = requests.begin();
+        assert_eq!(enqueue(id), Enqueue::Appended);
+        assert_eq!(player.len(), 1);
+
+        requests.stop(|_| player.stop());
+        assert_eq!(enqueue(id), Enqueue::NotOwned);
+        assert_eq!(player.len(), 1, "nothing queued after the stop");
+
+        let next = requests.begin();
+        slot.invalidate();
+        assert_eq!(enqueue(next), Enqueue::Stale);
+        assert_eq!(player.len(), 1, "nothing queued from a stale engine");
     }
 
     #[test]

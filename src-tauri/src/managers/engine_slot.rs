@@ -391,6 +391,21 @@ impl<E> EngineSlot<E> {
         }
     }
 
+    /// Runs `work` under the slot lock, only while `generation` is current
+    /// and loaded: an invalidation cannot land between the check and
+    /// `work` (queueing a chunk's audio). `work` must not block.
+    pub fn with_current<R>(&self, generation: u64, work: impl FnOnce() -> R) -> Option<R> {
+        let state = self.lock();
+        let current = state.generation == generation
+            && state
+                .resident
+                .as_ref()
+                .is_some_and(|r| r.generation == generation);
+        let out = current.then(work);
+        drop(state);
+        out
+    }
+
     /// Whether `generation` is still current and loaded. Called right before
     /// a synthesis starts, under the lock `invalidate` takes.
     pub fn is_current(&self, generation: u64) -> bool {

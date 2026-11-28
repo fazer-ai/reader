@@ -1,0 +1,233 @@
+import { test, expect, type Page } from "@playwright/test";
+import { mockTauri, invokeCalls } from "./tauri-mock";
+
+const DEFAULT_PROMPT = "Rewrite the passage so it reads well aloud.";
+
+interface MockState {
+  settings: Record<string, unknown>;
+  hasKey: boolean;
+  /** When set, the next save is refused with this message. */
+  saveError?: string;
+}
+
+/**
+ * Stateful fake for the preprocessing commands, layered over mockTauri.
+ * `__gate(cmd)` holds every later call to `cmd` until `__open(cmd)`.
+ */
+async function mockPreprocess(page: Page, initial: MockState) {
+  await mockTauri(page);
+  await page.addInitScript(
+    ({ initial, defaultPrompt }) => {
+      const w = window as any;
+      const state = JSON.parse(JSON.stringify(initial));
+      const gates: Record<
+        string,
+        { promise: Promise<void>; resolve: () => void }
+      > = {};
+      w.__gate = (cmd: string) => {
+        let resolve = () => {};
+        const promise = new Promise<void>((r) => (resolve = r));
+        gates[cmd] = { promise, resolve };
+      };
+      w.__open = (cmd: string) => {
+        gates[cmd]?.resolve();
+        delete gates[cmd];
+      };
+      w.__failNextSave = (message: string) => (state.saveError = message);
+      const handlers: Record<string, (args: any) => unknown> = {
+        get_llm_preprocess_settings: () => ({
+          settings: { ...state.settings },
+          has_api_key: state.hasKey,
+        }),
+        get_default_llm_preprocess_prompt: () => defaultPrompt,
+        set_llm_preprocess_settings: ({ settings, apiKey }) => {
+          if (state.saveError) {
+            const message = state.saveError;
+            delete state.saveError;
+            throw message;
+          }
+          state.settings = { ...settings };
+          if (apiKey === "") state.hasKey = false;
+          else if (apiKey !== null) state.hasKey = true;
+          return null;
+        },
+      };
+      const base = w.__TAURI_INTERNALS__.invoke;
+      w.__TAURI_INTERNALS__.invoke = async (cmd: string, args: any) => {
+        if (!(cmd in handlers)) return base(cmd, args);
+        w.__invokeCalls.push({ cmd, args });
+        const gate = gates[cmd];
+        if (gate) await gate.promise;
+        return handlers[cmd](args);
+      };
+    },
+    { initial, defaultPrompt: DEFAULT_PROMPT },
+  );
+}
+
+const savedLocal: MockState = {
+  settings: {
+    enabled: true,
+    base_url: "http://127.0.0.1:11434/v1",
+    model: "qwen3:4b",
+    system_prompt: null,
+    timeout_ms: 8000,
+  },
+  hasKey: true,
+};
+
+const openSection = async (page: Page) => {
+  await page.goto("/");
+  await page.getByText("Preprocessing", { exact: true }).first().click();
+};
+
+const baseUrl = (page: Page) => page.getByLabel("Base URL");
+const model = (page: Page) => page.getByLabel("Model", { exact: true });
+const prompt = (page: Page) => page.getByLabel("System prompt");
+const timeout = (page: Page) => page.getByLabel("Timeout (ms)");
+const save = (page: Page) => page.getByRole("button", { name: "Save" });
+
+const saveCalls = async (page: Page) =>
+  (await invokeCalls(page)).filter(
+    (c) => c.cmd === "set_llm_preprocess_settings",
+  ) as { cmd: string; args: { settings: any; apiKey: string | null } }[];
+
+test.describe("LLM preprocessing settings", () => {
+  test("stays locked until the saved config arrives, then shows it", async ({
+    page,
+  }) => {
+    await mockPreprocess(page, savedLocal);
+    await page.addInitScript(() =>
+      (window as any).__gate("get_llm_preprocess_settings"),
+    );
+    await openSection(page);
+
+    await expect(baseUrl(page)).toBeDisabled();
+    await expect(save(page)).toBeDisabled();
+    await expect(
+      page.getByText("the text you select is sent to the server", {
+        exact: false,
+      }),
+    ).toBeVisible();
+
+    await page.evaluate(() =>
+      (window as any).__open("get_llm_preprocess_settings"),
+    );
+    await expect(baseUrl(page)).toBeEnabled();
+    await expect(baseUrl(page)).toHaveValue("http://127.0.0.1:11434/v1");
+    await expect(model(page)).toHaveValue("qwen3:4b");
+    await expect(timeout(page)).toHaveValue("8000");
+    await expect(page.getByTestId("preprocess-key-saved")).toHaveText(
+      "Key saved",
+    );
+  });
+
+  test("the saved key is kept, changed or removed on purpose", async ({
+    page,
+  }) => {
+    await mockPreprocess(page, savedLocal);
+    await openSection(page);
+    await expect(baseUrl(page)).toBeEnabled();
+
+    // Keep: null.
+    await save(page).click();
+    await expect(page.getByText("Settings saved.")).toBeVisible();
+
+    // Change with nothing typed is refused before the backend.
+    await page.getByRole("button", { name: "Change" }).click();
+    await save(page).click();
+    await expect(page.getByRole("alert")).toHaveText(
+      "Type the new key, or choose to keep the current one.",
+    );
+    expect(await saveCalls(page)).toHaveLength(1);
+
+    await page.getByPlaceholder("New API key").fill("sk-new");
+    await save(page).click();
+    await expect(page.getByText("Settings saved.")).toBeVisible();
+
+    // Remove: "".
+    await page.getByRole("button", { name: "Remove" }).click();
+    await save(page).click();
+    await expect(page.getByText("Settings saved.")).toBeVisible();
+    await expect(
+      page.getByPlaceholder("Leave empty if the server needs no key"),
+    ).toBeVisible();
+
+    const calls = await saveCalls(page);
+    expect(calls.map((c) => c.args.apiKey)).toEqual([null, "sk-new", ""]);
+    // The key never goes inside the settings object.
+    for (const c of calls)
+      expect(c.args.settings).not.toHaveProperty("api_key");
+  });
+
+  test("shows the default prompt and restores it as null", async ({ page }) => {
+    await mockPreprocess(page, savedLocal);
+    await openSection(page);
+    await expect(prompt(page)).toHaveValue(DEFAULT_PROMPT);
+    const badge = page.getByText("Default", { exact: true });
+    await expect(badge).toBeVisible();
+
+    await prompt(page).fill("Spell out every number.");
+    await expect(badge).toHaveCount(0);
+    await save(page).click();
+    await expect(page.getByText("Settings saved.")).toBeVisible();
+
+    await page.getByRole("button", { name: "Restore default" }).click();
+    await expect(prompt(page)).toHaveValue(DEFAULT_PROMPT);
+    await expect(badge).toBeVisible();
+    await save(page).click();
+    await expect(page.getByText("Settings saved.")).toBeVisible();
+
+    const calls = await saveCalls(page);
+    expect(calls.map((c) => c.args.settings.system_prompt)).toEqual([
+      "Spell out every number.",
+      null,
+    ]);
+  });
+
+  test("validates the timeout and the endpoint before saving", async ({
+    page,
+  }) => {
+    await mockPreprocess(page, { ...savedLocal, hasKey: false });
+    await openSection(page);
+    await expect(baseUrl(page)).toBeEnabled();
+
+    await timeout(page).fill("100");
+    await save(page).click();
+    await expect(page.getByRole("alert")).toHaveText(
+      "The timeout must be a whole number from 500 to 60000 ms.",
+    );
+
+    await timeout(page).fill("1500");
+    await baseUrl(page).fill("http://llm.example.com/v1");
+    await page
+      .getByPlaceholder("Leave empty if the server needs no key")
+      .fill("sk-secret");
+    await save(page).click();
+    await expect(page.getByRole("alert")).toContainText("Use https");
+    expect(await saveCalls(page)).toHaveLength(0);
+  });
+
+  test("shows backend errors instead of swallowing them", async ({ page }) => {
+    await mockPreprocess(page, { ...savedLocal, hasKey: false });
+    await openSection(page);
+    await expect(baseUrl(page)).toBeEnabled();
+    await page.evaluate(() =>
+      (window as any).__failNextSave(
+        "Cannot save the API key in the system keychain (access denied). Nothing was saved: the key is never stored in the settings file.",
+      ),
+    );
+    await page
+      .getByPlaceholder("Leave empty if the server needs no key")
+      .fill("sk-new");
+    await save(page).click();
+    await expect(page.getByRole("alert")).toContainText(
+      "Could not save: The system keychain refused the key",
+    );
+    await expect(page.getByRole("alert")).toContainText("access denied");
+    // The typed key stays, so the person can try again.
+    await expect(
+      page.getByPlaceholder("Leave empty if the server needs no key"),
+    ).toHaveValue("sk-new");
+  });
+});

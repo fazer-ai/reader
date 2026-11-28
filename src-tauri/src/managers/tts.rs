@@ -1962,9 +1962,11 @@ fn apply_chunk_audio(message: ChunkAudio, entries: &mut Vec<OverlayEntry>) {
 }
 
 /// The entry playing once the player has consumed `played` samples: the
-/// last one that started at or before it.
+/// last one whose first sample was consumed (`start` is that sample's
+/// zero-based position, so the count must be past it). A pause or an
+/// underrun exactly at a seam leaves the previous entry playing.
 fn playing_entry(entries: &[OverlayEntry], played: u64) -> Option<usize> {
-    entries.iter().rposition(|e| e.start <= played)
+    entries.iter().rposition(|e| e.start < played)
 }
 
 /// Whether the player ran out of audio: it consumed everything of the last
@@ -4371,9 +4373,12 @@ mod tests {
             ChunkAudio::Finished(0, 1000),
             ChunkAudio::Started(1, 1000),
         ]);
-        assert_eq!(playing_entry(&e, 0), Some(0));
-        assert_eq!(playing_entry(&e, 999), Some(0));
-        assert_eq!(playing_entry(&e, 1000), Some(1));
+        // Nothing consumed yet: no entry is playing (the first chunk's text
+        // is shown as playback starts).
+        assert_eq!(playing_entry(&e, 0), None);
+        assert_eq!(playing_entry(&e, 1), Some(0));
+        assert_eq!(playing_entry(&e, 1000), Some(0));
+        assert_eq!(playing_entry(&e, 1001), Some(1));
         // Chunk 1 is still arriving: an underrun inside it (the player's
         // count stalls) neither advances the overlay nor counts as a gap.
         assert_eq!(playing_entry(&e, 1200), Some(1));
@@ -4393,8 +4398,24 @@ mod tests {
             ChunkAudio::Started(2, 5000),
         ]);
         assert_eq!(playing_entry(&e, 1500), Some(1));
-        assert_eq!(playing_entry(&e, 4999), Some(1));
-        assert_eq!(playing_entry(&e, 5000), Some(2));
+        assert_eq!(playing_entry(&e, 5000), Some(1));
+        assert_eq!(playing_entry(&e, 5001), Some(2));
+    }
+
+    #[test]
+    fn a_pause_at_a_seam_keeps_the_previous_text() {
+        // The player consumed exactly up to the continuation's first
+        // sample and stopped there (paused, or starved): none of the new
+        // text has played, so the overlay stays on the old one.
+        let e = entries(&[
+            ChunkAudio::Started(0, 0),
+            ChunkAudio::Finished(0, 1000),
+            ChunkAudio::Started(1, 1000),
+        ]);
+        for _ in 0..3 {
+            assert_eq!(playing_entry(&e, 1000), Some(0));
+        }
+        assert_eq!(playing_entry(&e, 1001), Some(1));
     }
 
     #[test]

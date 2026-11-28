@@ -1,0 +1,11 @@
+# escopo: repo github.com/fazer-ai/reader
+# anterior: nenhuma
+# github.com/fazer-ai/reader (fork do Parrot): exemplos fictícios do pré-processamento de texto em pt-BR
+# Valores em R$, CNPJ 12.345.678/0001-90 da "Acme S.A.", telefone (34) 99999-1234 e endereços genéricos
+# são casos de teste e exemplos do prompt padrão (ler dinheiro, CNPJ, telefone e endereço por extenso).
+src-tauri/src/preprocess/llm.rs [valor]
+src-tauri/src/preprocess/pipeline.rs [valor]
+src-tauri/src/preprocess/pipeline.rs [endereco]
+src-tauri/src/preprocess/cache.rs [valor]
+src-tauri/src/pronunciation.rs [valor]
+src-tauri/src/text_rules.rs [valor]

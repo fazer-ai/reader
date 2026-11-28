@@ -183,8 +183,11 @@ impl FakeSelection {
 }
 
 impl SelectionSource for FakeSelection {
-    fn clean_selection(&self) -> Option<String> {
-        self.0.lock().unwrap().clone()
+    fn clean_selection(&self) -> continuation::SelectionRead {
+        self.0.lock().unwrap().clone().map_or(
+            continuation::SelectionRead::Empty,
+            continuation::SelectionRead::Text,
+        )
     }
 
     fn clipboard_selection(&self) -> Option<String> {

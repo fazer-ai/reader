@@ -23,17 +23,36 @@ use crate::preprocess::CancelToken;
 /// Longest the selection read may take before the read just ends.
 pub const SELECTION_READ_DEADLINE: Duration = Duration::from_millis(300);
 
+/// What a clean read of the selection found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SelectionRead {
+    Text(String),
+    /// The app answered: nothing is selected.
+    Empty,
+    /// No answer (timeout, an accessibility error, this app in front, no
+    /// clean read on this platform): what is selected is not known.
+    Unknown,
+}
+
+impl SelectionRead {
+    pub fn into_text(self) -> Option<String> {
+        match self {
+            Self::Text(text) => Some(text),
+            Self::Empty | Self::Unknown => None,
+        }
+    }
+}
+
 /// Where the text selected in other apps comes from.
 pub trait SelectionSource: Send + Sync {
     /// The selection, read without touching the clipboard or sending keys.
-    /// `None` when nothing is selected or the platform has no clean read.
-    fn clean_selection(&self) -> Option<String>;
+    fn clean_selection(&self) -> SelectionRead;
     /// The clean read the speak shortcut tries first, without the
     /// continuation's time budget and own-app filter. (Only macOS's
     /// shortcut tries a clean read first.)
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     fn shortcut_clean_selection(&self) -> Option<String> {
-        self.clean_selection()
+        self.clean_selection().into_text()
     }
     /// The selection through a synthetic copy (Cmd+C, Ctrl+C) and the
     /// clipboard. Only the shortcut may use it, never a continuation.
@@ -70,6 +89,8 @@ pub enum Decision {
     /// What was selected when the segment began is unknown, so a fresh
     /// selection cannot be told from a stale one.
     Unverified,
+    /// The selection could not be read now (see [`SelectionRead::Unknown`]).
+    Unreadable,
     TimedOut,
     Cancelled,
 }
@@ -104,16 +125,22 @@ pub struct Lookup<'a> {
 pub struct Baseline(Arc<OnceLock<String>>);
 
 impl Baseline {
-    /// Starts reading the selection; [`Baseline::get`] is `None` until done.
+    /// Starts reading the selection; [`Baseline::get`] is `None` until
+    /// done, and stays `None` when the read got no answer: an unknown
+    /// baseline is never taken for an empty selection.
     pub fn capture(source: &Arc<dyn SelectionSource>, normalize: fn(&str) -> String) -> Self {
         let baseline = Self::default();
         let cell = Arc::clone(&baseline.0);
         let source = Arc::clone(source);
         thread::spawn(move || {
-            let value = source
-                .clean_selection()
-                .map(|text| normalize(&text))
-                .unwrap_or_default();
+            let value = match source.clean_selection() {
+                SelectionRead::Text(text) => normalize(&text),
+                SelectionRead::Empty => String::new(),
+                SelectionRead::Unknown => {
+                    debug!("The selection could not be read as the read began");
+                    return;
+                }
+            };
             let _ = cell.set(value);
         });
         baseline
@@ -212,7 +239,7 @@ pub fn read_next_text(
         match rx.recv_timeout(poll.min(left)) {
             Ok(selection) => break selection,
             // The reader panicked.
-            Err(mpsc::RecvTimeoutError::Disconnected) => break None,
+            Err(mpsc::RecvTimeoutError::Disconnected) => break SelectionRead::Unknown,
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 if !is_active() {
                     return Decision::Cancelled;
@@ -226,8 +253,10 @@ pub fn read_next_text(
     if !is_active() {
         return Decision::Cancelled;
     }
-    let Some(text) = selection else {
-        return Decision::NoSelection;
+    let text = match selection {
+        SelectionRead::Text(text) => text,
+        SelectionRead::Empty => return Decision::NoSelection,
+        SelectionRead::Unknown => return Decision::Unreadable,
     };
     let normalized = (lookup.normalize)(&text);
     if normalized.trim().is_empty() {
@@ -315,6 +344,8 @@ mod tests {
     #[derive(Default)]
     struct FakeSelection {
         text: Option<String>,
+        /// The read gets no answer (a timeout, an AX error).
+        unknown: bool,
         clean_calls: AtomicUsize,
         clipboard_calls: AtomicUsize,
         block: Option<Arc<AtomicBool>>,
@@ -330,14 +361,19 @@ mod tests {
     }
 
     impl SelectionSource for FakeSelection {
-        fn clean_selection(&self) -> Option<String> {
+        fn clean_selection(&self) -> SelectionRead {
             self.clean_calls.fetch_add(1, Ordering::SeqCst);
             if let Some(block) = &self.block {
                 while block.load(Ordering::SeqCst) {
                     thread::sleep(Duration::from_millis(1));
                 }
             }
-            self.text.clone()
+            if self.unknown {
+                return SelectionRead::Unknown;
+            }
+            self.text
+                .clone()
+                .map_or(SelectionRead::Empty, SelectionRead::Text)
         }
 
         fn clipboard_selection(&self) -> Option<String> {
@@ -650,6 +686,55 @@ mod tests {
         assert_eq!(fake.clipboard_calls.load(Ordering::SeqCst), 0);
         assert_eq!(Baseline::unknown().get(), None);
         assert_eq!(Baseline::known("x".into()).get(), Some("x"));
+    }
+
+    #[test]
+    fn a_selection_that_could_not_be_read_is_an_unknown_baseline_not_an_empty_one() {
+        // The read of A starts while the app does not answer about the
+        // selection B it already has.
+        let failing = Arc::new(FakeSelection {
+            text: Some("Already selected.".into()),
+            unknown: true,
+            ..Default::default()
+        });
+        let source: Arc<dyn SelectionSource> = failing.clone();
+        let baseline = Baseline::capture(&source, normalize);
+        let started = Instant::now();
+        while failing.clean_calls.load(Ordering::SeqCst) == 0
+            && started.elapsed() < Duration::from_secs(2)
+        {
+            thread::sleep(Duration::from_millis(1));
+        }
+        thread::sleep(Duration::from_millis(20));
+        assert_eq!(baseline.get(), None, "unknown, never \"nothing selected\"");
+
+        // Later the app answers with the same B: not taken for a new
+        // selection.
+        let answering = FakeSelection::with(Some("Already selected."));
+        let (end, flushed) = run_with_baseline(&answering, true, 2, &|| true, baseline.get());
+        assert_eq!(end, SegmentEnd::Finished);
+        assert!(flushed);
+        // Confirmed empty is a known baseline.
+        let empty = FakeSelection::with(None);
+        let source: Arc<dyn SelectionSource> = empty.clone();
+        let baseline = Baseline::capture(&source, normalize);
+        let started = Instant::now();
+        while baseline.get().is_none() && started.elapsed() < Duration::from_secs(2) {
+            thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(baseline.get(), Some(""));
+    }
+
+    #[test]
+    fn a_selection_that_cannot_be_read_at_the_end_does_not_continue() {
+        let fake = Arc::new(FakeSelection {
+            text: Some("Another text.".into()),
+            unknown: true,
+            ..Default::default()
+        });
+        let (end, flushed) = run(&fake, true, 2, &|| true);
+        assert_eq!(end, SegmentEnd::Finished);
+        assert!(flushed);
     }
 
     #[test]

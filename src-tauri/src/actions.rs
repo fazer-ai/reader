@@ -1,4 +1,4 @@
-use crate::managers::continuation::SelectionSource;
+use crate::managers::continuation::{SelectionRead, SelectionSource};
 use crate::managers::tts::TTSManager;
 use log::{debug, info};
 use once_cell::sync::Lazy;
@@ -79,14 +79,34 @@ fn is_own_pid(pid: i32) -> bool {
     u32::try_from(pid).is_ok_and(|pid| pid == std::process::id())
 }
 
-/// Read the currently selected text using the macOS Accessibility API.
-/// Does not touch the clipboard. Returns `None` when nothing is selected or
-/// accessibility is unavailable. With `limit` (the continuation), both AX
-/// queries share that time budget, the read fails if the timeout cannot be
-/// set, and a selection in this app is ignored. Without it the system
-/// default timeout applies (several seconds).
+/// AX errors that mean the app answered and there is nothing selected
+/// (`kAXErrorNoValue`, `kAXErrorAttributeUnsupported`). Any other error
+/// (a timeout, accessibility off, a failure) leaves the selection unknown.
+#[cfg(target_os = "macos")]
+fn ax_error_read(err: i32) -> SelectionRead {
+    const NO_VALUE: i32 = -25212;
+    const ATTRIBUTE_UNSUPPORTED: i32 = -25205;
+    match err {
+        NO_VALUE | ATTRIBUTE_UNSUPPORTED => SelectionRead::Empty,
+        _ => SelectionRead::Unknown,
+    }
+}
+
+/// The selected text, or `None` (see [`read_selected_text`]).
 #[cfg(target_os = "macos")]
 fn get_selected_text(limit: Option<std::time::Duration>) -> Option<String> {
+    read_selected_text(limit).into_text()
+}
+
+/// Read the currently selected text using the macOS Accessibility API.
+/// Does not touch the clipboard. Tells nothing selected (the app said so)
+/// from no answer (a timeout, an error, accessibility unavailable). With
+/// `limit` (the continuation), both AX queries share that time budget, the
+/// read fails if the timeout cannot be set, and a selection in this app is
+/// not read (unknown). Without it the system default timeout applies
+/// (several seconds).
+#[cfg(target_os = "macos")]
+fn read_selected_text(limit: Option<std::time::Duration>) -> SelectionRead {
     use std::ffi::{c_char, c_void, CStr};
     use std::ptr;
 
@@ -143,7 +163,7 @@ fn get_selected_text(limit: Option<std::time::Duration>) -> Option<String> {
     unsafe {
         let system = AXUIElementCreateSystemWide();
         if system.is_null() {
-            return None;
+            return SelectionRead::Unknown;
         }
 
         // The timeout set on the system-wide element is the process-wide
@@ -152,7 +172,7 @@ fn get_selected_text(limit: Option<std::time::Duration>) -> Option<String> {
         if let Some(limit) = limit {
             if AXUIElementSetMessagingTimeout(system, limit.as_secs_f32()) != 0 {
                 CFRelease(system);
-                return None;
+                return SelectionRead::Unknown;
             }
         }
         let focused_attr = cf_str(b"AXFocusedUIElement");
@@ -163,8 +183,11 @@ fn get_selected_text(limit: Option<std::time::Duration>) -> Option<String> {
             AXUIElementSetMessagingTimeout(system, 0.0);
         }
         CFRelease(system);
-        if err != 0 || focused.is_null() {
-            return None;
+        if err != 0 {
+            return ax_error_read(err);
+        }
+        if focused.is_null() {
+            return SelectionRead::Empty;
         }
 
         if let Some(limit) = limit {
@@ -175,7 +198,7 @@ fn get_selected_text(limit: Option<std::time::Duration>) -> Option<String> {
                 .is_some_and(|left| AXUIElementSetMessagingTimeout(focused, left) == 0);
             if own || !set {
                 CFRelease(focused);
-                return None;
+                return SelectionRead::Unknown;
             }
         }
 
@@ -184,11 +207,18 @@ fn get_selected_text(limit: Option<std::time::Duration>) -> Option<String> {
         let err = AXUIElementCopyAttributeValue(focused, text_attr, &mut value);
         CFRelease(text_attr);
         CFRelease(focused);
-        if err != 0 || value.is_null() {
-            return None;
+        if err != 0 {
+            return ax_error_read(err);
+        }
+        if value.is_null() {
+            return SelectionRead::Empty;
         }
 
-        cf_to_string(value).filter(|s| !s.trim().is_empty())
+        match cf_to_string(value) {
+            Some(text) if !text.trim().is_empty() => SelectionRead::Text(text),
+            Some(_) => SelectionRead::Empty,
+            None => SelectionRead::Unknown,
+        }
     }
 }
 
@@ -309,16 +339,29 @@ fn read_primary_selection() -> Option<String> {
 /// which never copies. Unlike the shortcut's fallback it is read on X11 too:
 /// there the copy is what the shortcut tries first.
 #[cfg(target_os = "linux")]
-fn read_primary_selection_any_session() -> Option<String> {
+fn read_primary_selection_any_session() -> SelectionRead {
     use arboard::{Clipboard, GetExtLinux, LinuxClipboardKind};
 
-    let mut clipboard = Clipboard::new().ok()?;
-    clipboard
-        .get()
-        .clipboard(LinuxClipboardKind::Primary)
-        .text()
-        .ok()
-        .filter(|text| !text.trim().is_empty())
+    let Ok(mut clipboard) = Clipboard::new() else {
+        return SelectionRead::Unknown;
+    };
+    primary_read(
+        clipboard
+            .get()
+            .clipboard(LinuxClipboardKind::Primary)
+            .text(),
+    )
+}
+
+/// PRIMARY with no text is nothing selected; any other failure leaves the
+/// selection unknown.
+#[cfg(target_os = "linux")]
+fn primary_read(text: Result<String, arboard::Error>) -> SelectionRead {
+    match text {
+        Ok(text) if !text.trim().is_empty() => SelectionRead::Text(text),
+        Ok(_) | Err(arboard::Error::ContentNotAvailable) => SelectionRead::Empty,
+        Err(_) => SelectionRead::Unknown,
+    }
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
@@ -360,10 +403,10 @@ impl PlatformSelection {
 }
 
 impl SelectionSource for PlatformSelection {
-    fn clean_selection(&self) -> Option<String> {
+    fn clean_selection(&self) -> SelectionRead {
         #[cfg(target_os = "macos")]
         {
-            get_selected_text(Some(CONTINUATION_AX_TIMEOUT))
+            read_selected_text(Some(CONTINUATION_AX_TIMEOUT))
         }
         #[cfg(target_os = "linux")]
         {
@@ -371,7 +414,7 @@ impl SelectionSource for PlatformSelection {
         }
         #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         {
-            None
+            SelectionRead::Unknown
         }
     }
 
@@ -490,6 +533,26 @@ pub static ACTION_MAP: Lazy<HashMap<String, Arc<dyn ShortcutAction>>> = Lazy::ne
 
 #[cfg(all(test, not(target_os = "macos")))]
 mod tests {
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn only_a_primary_without_text_is_an_empty_selection() {
+        use super::primary_read;
+        use crate::managers::continuation::SelectionRead;
+        assert_eq!(
+            primary_read(Ok("texto".into())),
+            SelectionRead::Text("texto".into())
+        );
+        assert_eq!(primary_read(Ok("  ".into())), SelectionRead::Empty);
+        assert_eq!(
+            primary_read(Err(arboard::Error::ContentNotAvailable)),
+            SelectionRead::Empty
+        );
+        assert_eq!(
+            primary_read(Err(arboard::Error::ClipboardOccupied)),
+            SelectionRead::Unknown
+        );
+    }
+
     use super::{copied_text_from_probe, prefer_copied_then_primary};
 
     #[test]
@@ -546,6 +609,19 @@ mod tests {
 
 #[cfg(all(test, target_os = "macos"))]
 mod macos_tests {
+    #[test]
+    fn only_an_answer_of_no_value_is_an_empty_selection() {
+        use super::ax_error_read;
+        use crate::managers::continuation::SelectionRead;
+        // No value, attribute unsupported: the app answered.
+        assert_eq!(ax_error_read(-25212), SelectionRead::Empty);
+        assert_eq!(ax_error_read(-25205), SelectionRead::Empty);
+        // Cannot complete (a timeout), API disabled, failure: unknown.
+        for err in [-25204, -25211, -25200, -25202] {
+            assert_eq!(ax_error_read(err), SelectionRead::Unknown, "{err}");
+        }
+    }
+
     use super::{ax_budget_left, is_own_pid};
     use std::time::Duration;
 

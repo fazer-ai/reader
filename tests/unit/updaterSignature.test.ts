@@ -6,6 +6,8 @@ import {
   compareSemver,
   configuredPublicKey,
   EXPECTED_PLATFORMS,
+  isRfc3339,
+  isSemver,
   makeFeed,
   verifySignature,
 } from "../../scripts/release/verify-updater.mjs";
@@ -122,6 +124,46 @@ describe("release feed", () => {
     expect(check(make())).toEqual([]);
   });
 
+  // tauri-plugin-updater 2.9.0 parses pub_date as RFC 3339 and rejects the
+  // whole manifest when it does not parse.
+  test("refuses to make a feed with a date-only pub_date", () => {
+    expect(() =>
+      makeFeed({
+        assetNames,
+        readSignature: () => signature,
+        version,
+        repo,
+        pubDate: "2026-11-28",
+      }),
+    ).toThrow("pub_date 2026-11-28 is not an RFC 3339 timestamp");
+  });
+
+  test("reports a feed whose pub_date the updater cannot parse", () => {
+    for (const pubDate of ["2026-11-28", "2026-11-28 10:00:00", undefined]) {
+      expect(check({ ...make(), pub_date: pubDate as string })).toEqual([
+        `pub_date ${pubDate} is not an RFC 3339 timestamp`,
+      ]);
+    }
+  });
+
+  test("accepts RFC 3339 timestamps", () => {
+    for (const pubDate of [
+      "2026-11-28T00:00:00Z",
+      "2026-11-28T10:20:30.123Z",
+      "2026-11-28T10:20:30-03:00",
+    ]) {
+      expect(isRfc3339(pubDate)).toBe(true);
+    }
+    for (const pubDate of [
+      "2026-11-28",
+      "2026-11-28T10:20Z",
+      "2026-13-01T00:00:00Z",
+      "2026-11-28T10:20:30",
+    ]) {
+      expect(isRfc3339(pubDate)).toBe(false);
+    }
+  });
+
   test("reports a missing platform and one it does not build", () => {
     const feed = make();
     const { "darwin-aarch64": mac, ...rest } = feed.platforms;
@@ -224,6 +266,17 @@ describe("compareSemver", () => {
   test("refuses what is not SemVer", () => {
     expect(() => compareSemver("26.11", "26.11.1")).toThrow("not a SemVer");
     expect(() => compareSemver("26.11.01", "26.11.1")).toThrow("not a SemVer");
+  });
+
+  test("refuses a zero-padded numeric prerelease identifier", () => {
+    expect(() => compareSemver("1.0.0-01", "1.0.0-1")).toThrow("not a SemVer");
+    expect(() => compareSemver("1.0.0-1", "1.0.0-rc.007")).toThrow(
+      "not a SemVer",
+    );
+    expect(isSemver("1.0.0-01")).toBe(false);
+    expect(isSemver("1.0.0-0")).toBe(true);
+    expect(isSemver("1.0.0-0a.01b")).toBe(true);
+    expect(isSemver("26.11.1")).toBe(true);
   });
 });
 

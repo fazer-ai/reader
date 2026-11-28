@@ -14,6 +14,9 @@
 //     pub_date defaults to now. Passing the one of an existing manifest
 //     makes the output byte-comparable with it.
 //
+//   node scripts/release/verify-updater.mjs semver <version>
+//     Exits 0 when <version> is valid SemVer 2.0 (a leading "v" is allowed).
+//
 //   node scripts/release/verify-updater.mjs newer <candidate> <current>
 //     Exits 0 when <candidate> is a greater SemVer version than <current>.
 //
@@ -136,6 +139,9 @@ export function verifySignature(data, signatureBase64, pubkeyBase64) {
 /** Returns the problems found in a latest.json, or an empty list. */
 export function checkFeed({ feed, version, repo, pubkey, readAsset }) {
   const problems = [];
+  if (!isRfc3339(feed.pub_date)) {
+    problems.push(`pub_date ${feed.pub_date} is not an RFC 3339 timestamp`);
+  }
   if (feed.version !== version && feed.version !== `v${version}`) {
     problems.push(`latest.json is for ${feed.version}, expected ${version}`);
   }
@@ -189,6 +195,9 @@ export function makeFeed({
   repo,
   pubDate,
 }) {
+  if (!isRfc3339(pubDate)) {
+    throw new Error(`pub_date ${pubDate} is not an RFC 3339 timestamp`);
+  }
   const names = new Set(assetNames);
   const platforms = {};
   const problems = [];
@@ -219,8 +228,32 @@ export function makeFeed({
   };
 }
 
-const SEMVER =
-  /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z.-]+)?$/;
+// SemVer 2.0: numeric identifiers, in the core and in the prerelease, have
+// no leading zeros.
+const SEMVER_PRERELEASE_ID = "(?:0|[1-9]\\d*|\\d*[A-Za-z-][0-9A-Za-z-]*)";
+const SEMVER = new RegExp(
+  "^(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)" +
+    `(?:-(${SEMVER_PRERELEASE_ID}(?:\\.${SEMVER_PRERELEASE_ID})*))?` +
+    "(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?$",
+);
+
+/** Whether `version` (a leading "v" is allowed) is a valid SemVer version. */
+export function isSemver(version) {
+  return SEMVER.test(String(version).replace(/^v/, ""));
+}
+
+// RFC 3339 date-time, as tauri-plugin-updater 2.9.0 parses pub_date (the
+// time crate's Rfc3339): full date, "T", time with seconds, offset.
+const RFC3339 =
+  /^(\d{4})-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])[Tt]([01]\d|2[0-3]):([0-5]\d):([0-5]\d)(\.\d+)?([Zz]|[+-]([01]\d|2[0-3]):[0-5]\d)$/;
+
+/** Whether `value` is an RFC 3339 timestamp the updater accepts. */
+export function isRfc3339(value) {
+  if (typeof value !== "string" || !RFC3339.test(value)) return false;
+  const [, year, month, day] = RFC3339.exec(value).map(Number);
+  // Rejects days past the end of the month, such as 2026-02-30.
+  return new Date(Date.UTC(year, month - 1, day)).getUTCDate() === day;
+}
 
 /**
  * Compares two SemVer versions (a leading "v" is allowed) by precedence:
@@ -278,6 +311,11 @@ function main([command, ...args]) {
     console.log(`${basename(file)}: signature verified`);
     return 0;
   }
+  if (command === "semver" && args.length === 1) {
+    if (isSemver(args[0])) return 0;
+    console.error(`not a SemVer version: ${args[0]}`);
+    return 1;
+  }
   if (command === "newer" && args.length === 2) {
     const [candidate, current] = args;
     if (compareSemver(candidate, current) > 0) {
@@ -289,9 +327,7 @@ function main([command, ...args]) {
   }
   if (command === "make" && (args.length === 4 || args.length === 5)) {
     const [namesFile, sigDir, version, repo, pubDate] = args;
-    if (pubDate !== undefined && Number.isNaN(Date.parse(pubDate))) {
-      throw new Error(`not a date: ${pubDate}`);
-    }
+    if (!isSemver(version)) throw new Error(`not a SemVer version: ${version}`);
     const assetNames = readFileSync(namesFile, "utf8")
       .split(/\r?\n/)
       .filter(Boolean);
@@ -330,7 +366,7 @@ function main([command, ...args]) {
     return 0;
   }
   console.error(
-    "usage: verify-updater.mjs file <file> <file.sig> | make <asset names> <sig dir> <version> <owner/repo> [pub_date] | feed <latest.json> <assets dir> <version> <owner/repo> | newer <candidate> <current>",
+    "usage: verify-updater.mjs file <file> <file.sig> | make <asset names> <sig dir> <version> <owner/repo> [pub_date] | feed <latest.json> <assets dir> <version> <owner/repo> | semver <version> | newer <candidate> <current>",
   );
   return 2;
 }

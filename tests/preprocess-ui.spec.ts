@@ -189,6 +189,37 @@ test.describe("LLM preprocessing settings", () => {
       expect(c.args.settings).not.toHaveProperty("api_key");
   });
 
+  test("keyboard focus stays on the key controls when they change", async ({
+    page,
+  }) => {
+    await mockPreprocess(page, savedLocal);
+    await openSection(page);
+    await expect(page.getByTestId("preprocess-key-saved")).toBeVisible();
+
+    // Remove, then Undo, from the keyboard: each button disappears, and
+    // focus moves to the one that replaces it instead of the page.
+    await page.getByRole("button", { name: "Remove" }).focus();
+    await page.keyboard.press("Enter");
+    await expect(page.getByRole("button", { name: "Undo" })).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(page.getByTestId("preprocess-key-saved")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Change" })).toBeFocused();
+    // Change, then keep the current key.
+    await page.keyboard.press("Enter");
+    await expect(page.getByPlaceholder("New API key")).toBeFocused();
+    await page.getByRole("button", { name: "Keep current" }).focus();
+    await page.keyboard.press("Enter");
+    await expect(page.getByRole("button", { name: "Change" })).toBeFocused();
+
+    // Going without a key on another server, then undoing it.
+    await baseUrl(page).fill("https://llm.example.com/v1");
+    await page.getByRole("button", { name: "Go without a key" }).focus();
+    await page.keyboard.press("Enter");
+    await expect(page.getByRole("button", { name: "Undo" })).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(page.getByPlaceholder("New API key")).toBeFocused();
+  });
+
   test("moving to another server asks for a new key or none", async ({
     page,
   }) => {

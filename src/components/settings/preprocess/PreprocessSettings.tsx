@@ -1,4 +1,4 @@
-import React, { useEffect, useId } from "react";
+import React, { useEffect, useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Loader2 } from "lucide-react";
 import Badge from "../../ui/Badge";
@@ -60,15 +60,30 @@ const Field: React.FC<{
 const editForm = (patch: Partial<PreprocessFormState>) =>
   editPreprocessDraft((d) => ({ ...d, form: { ...d.form, ...patch } }));
 
-const editKey = (patch: Partial<KeyDraft>) =>
-  editPreprocessDraft((d) => ({ ...d, key: { ...d.key, ...patch } }));
-
 export const PreprocessSettings: React.FC = () => {
   const { t } = useTranslation();
   const idPrefix = useId();
   const draft = usePreprocessStore((s) => s.draft);
   const loading = usePreprocessStore((s) => s.loading);
   const status = usePreprocessStore((s) => s.status);
+
+  // The key controls replace each other (Remove shows Undo, and so on):
+  // after such a switch, focus goes to the first control of the new ones
+  // instead of being lost with the button that was clicked.
+  const keyFieldRef = useRef<HTMLDivElement>(null);
+  const [keyFocusRequest, setKeyFocusRequest] = useState(0);
+  useEffect(() => {
+    if (keyFocusRequest === 0) return;
+    keyFieldRef.current
+      ?.querySelector<HTMLElement>(
+        "button:not([disabled]), input:not([disabled])",
+      )
+      ?.focus();
+  }, [keyFocusRequest]);
+  const switchKeyControls = (change: (key: KeyDraft) => KeyDraft) => {
+    editPreprocessDraft((d) => ({ ...d, key: change(d.key) }));
+    setKeyFocusRequest((n) => n + 1);
+  };
 
   // Reads the saved config unless a draft is already in memory. Nothing
   // here depends on the language.
@@ -163,9 +178,7 @@ export const PreprocessSettings: React.FC = () => {
           <Button
             variant="secondary"
             size="sm"
-            onClick={() =>
-              editPreprocessDraft((d) => ({ ...d, key: undoRemove(d.key) }))
-            }
+            onClick={() => switchKeyControls(undoRemove)}
             disabled={disabled}
           >
             {t(`${P}.apiKeyUndo`)}
@@ -192,9 +205,7 @@ export const PreprocessSettings: React.FC = () => {
             <Button
               variant="secondary"
               size="sm"
-              onClick={() =>
-                editPreprocessDraft((d) => ({ ...d, key: removeKey(d.key) }))
-              }
+              onClick={() => switchKeyControls(removeKey)}
               disabled={disabled}
             >
               {t(`${P}.apiKeyGoWithout`)}
@@ -213,7 +224,9 @@ export const PreprocessSettings: React.FC = () => {
           <Button
             variant="secondary"
             size="sm"
-            onClick={() => editKey({ mode: "replace" })}
+            onClick={() =>
+              switchKeyControls((k) => ({ ...k, mode: "replace" }))
+            }
             disabled={disabled}
           >
             {t(`${P}.apiKeyChange`)}
@@ -221,9 +234,7 @@ export const PreprocessSettings: React.FC = () => {
           <Button
             variant="danger-ghost"
             size="sm"
-            onClick={() =>
-              editPreprocessDraft((d) => ({ ...d, key: removeKey(d.key) }))
-            }
+            onClick={() => switchKeyControls(removeKey)}
             disabled={disabled}
           >
             {t(`${P}.apiKeyRemove`)}
@@ -244,7 +255,14 @@ export const PreprocessSettings: React.FC = () => {
             <Button
               variant="secondary"
               size="sm"
-              onClick={() => editKey({ mode: "keep", value: "", origin: null })}
+              onClick={() =>
+                switchKeyControls((k) => ({
+                  ...k,
+                  mode: "keep",
+                  value: "",
+                  origin: null,
+                }))
+              }
               disabled={disabled}
             >
               {t(`${P}.apiKeyKeep`)}
@@ -350,7 +368,7 @@ export const PreprocessSettings: React.FC = () => {
             label={t(`${P}.apiKey`)}
             hint={t(`${P}.apiKeyHint`)}
           >
-            {renderKeyField()}
+            <div ref={keyFieldRef}>{renderKeyField()}</div>
           </Field>
           <Field
             id={fieldId("systemPrompt")}

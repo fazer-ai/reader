@@ -5,6 +5,7 @@ export { DebugSettings } from "./debug/DebugSettings";
 export { HistorySettings } from "./history/HistorySettings";
 export { AboutSettings } from "./about/AboutSettings";
 export { ModelsSettings } from "./models/ModelsSettings";
+export { PronunciationSettings } from "./pronunciation/PronunciationSettings";
 
 // Individual setting components
 export { OutputDeviceSelector } from "./OutputDeviceSelector";

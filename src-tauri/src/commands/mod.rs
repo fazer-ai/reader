@@ -2,6 +2,7 @@ pub mod audio;
 pub mod history;
 pub mod models;
 pub mod preprocess;
+pub mod pronunciation;
 pub mod remote_engine;
 
 use crate::managers::history::HistoryManager;

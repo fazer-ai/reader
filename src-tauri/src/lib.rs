@@ -10,6 +10,7 @@ mod managers;
 mod model_families;
 mod overlay;
 mod preprocess;
+mod pronunciation;
 mod secrets;
 mod settings;
 mod shortcut;
@@ -355,6 +356,12 @@ fn specta_builder() -> Builder<tauri::Wry> {
         commands::get_model_status,
         commands::preload_tts_model,
         commands::toggle_tts_pause,
+        commands::pronunciation::get_pronunciation_rules,
+        commands::pronunciation::add_pronunciation_rule,
+        commands::pronunciation::update_pronunciation_rule,
+        commands::pronunciation::set_pronunciation_rule_enabled,
+        commands::pronunciation::remove_pronunciation_rule,
+        commands::pronunciation::preview_pronunciation,
         commands::resize_overlay,
         commands::audio::get_available_output_devices,
         commands::audio::set_selected_output_device,

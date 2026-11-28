@@ -504,6 +504,59 @@ async toggleTtsPause() : Promise<Result<boolean, string>> {
     else return { status: "error", error: e  as any };
 }
 },
+async getPronunciationRules() : Promise<PronunciationRule[]> {
+    return await TAURI_INVOKE("get_pronunciation_rules");
+},
+async addPronunciationRule(input: PronunciationRuleInput) : Promise<Result<PronunciationRule, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("add_pronunciation_rule", { input }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Change the term, replacement and case option of a rule. The enabled flag
+ * is left as it is: use `set_pronunciation_rule_enabled` for that.
+ */
+async updatePronunciationRule(id: string, input: PronunciationRuleInput) : Promise<Result<PronunciationRule, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("update_pronunciation_rule", { id, input }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async setPronunciationRuleEnabled(id: string, enabled: boolean) : Promise<Result<PronunciationRule, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("set_pronunciation_rule_enabled", { id, enabled }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async removePronunciationRule(id: string) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("remove_pronunciation_rule", { id }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Read `text` aloud through the normal speech flow, rewritten with `rules`
+ * in place of the saved dictionary, chunk by chunk like any read. The text
+ * skips the Markdown speech renderer and the LLM preprocessing, so the
+ * term reaches the dictionary as typed. Stops whatever is playing first.
+ */
+async previewPronunciation(text: string, rules: PronunciationRule[]) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("preview_pronunciation", { text, rules }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 /**
  * Resizes the overlay window to match the frontend's rendered content height.
  */
@@ -682,6 +735,11 @@ components?: ModelComponent[] }
 export type ModelStatus = { model_id: string; model_name: string; model_description: string; accuracy_score: number; speed_score: number; is_recommended: boolean; model_dir: string; model_files_present: boolean; model_loaded: boolean }
 export type ModelUnloadTimeout = "never" | "immediately" | "min_2" | "min_5" | "min_10" | "min_15" | "hour_1" | "sec_5"
 export type OverlayPosition = "none" | "top" | "bottom"
+export type PronunciationRule = { id: string; term: string; replacement: string; case_sensitive?: boolean; enabled?: boolean }
+/**
+ * Fields the user edits. The id is assigned by the backend.
+ */
+export type PronunciationRuleInput = { term: string; replacement: string; case_sensitive: boolean }
 /**
  * What the settings screen sends to save or test a config.
  */

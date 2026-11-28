@@ -27,6 +27,7 @@ use crate::settings::{
     get_settings, peek_settings, update_settings, ModelUnloadTimeout, LLM_PREPROCESS_REVISION,
 };
 use crate::text_normalization::normalize_text_for_tts;
+use crate::text_rules::TextRules;
 use crate::utils::{hide_speaking_overlay, show_processing_overlay, show_speaking_overlay};
 
 /// The built-in default model.
@@ -765,7 +766,22 @@ impl TTSManager {
             let tts_settings = get_settings(&app_handle);
             let tts_speed = tts_settings.tts_speed;
             let shorten_first_chunk = tts_settings.tts_shorten_first_chunk;
-            let normalized_text = normalize_text_for_tts(&text);
+            // The dictionary of this read, applied to each chunk after the
+            // LLM preprocessing (see `text_rules`). A preview from the
+            // dictionary screen brings its own rules and skips the Markdown
+            // renderer and the preprocessing, so the term arrives as typed.
+            let preview_rules = crate::pronunciation::PREVIEW.take(request_id);
+            let is_preview = preview_rules.is_some();
+            let normalized_text = if is_preview {
+                text.trim().to_string()
+            } else {
+                normalize_text_for_tts(&text)
+            };
+            let text_rules = Arc::new(TextRules::new(
+                request_id,
+                preview_rules
+                    .unwrap_or_else(|| crate::settings::get_pronunciation_rules(&app_handle)),
+            ));
 
             debug!(
                 "Prepared {} input chars into {} chars for TTS",
@@ -796,9 +812,17 @@ impl TTSManager {
             // aborts a request in flight. Without a preprocessor, chunks are
             // prepared inline.
             let chunks = Arc::new(chunks);
-            let preprocessor = build_preprocessor(&app_handle, &read_cancel);
-            let mut chunk_source =
-                ChunkSource::new(Arc::clone(&chunks), preprocessor, read_cancel.clone());
+            let preprocessor = if is_preview {
+                None
+            } else {
+                build_preprocessor(&app_handle, &read_cancel)
+            };
+            let mut chunk_source = ChunkSource::new(
+                Arc::clone(&chunks),
+                preprocessor,
+                text_rules,
+                read_cancel.clone(),
+            );
 
             let _stream = match open_output_stream(&app_handle) {
                 Ok(s) => s,

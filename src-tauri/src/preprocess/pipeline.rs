@@ -22,7 +22,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use super::cancel::CancelToken;
-use crate::text_rules::apply_text_rules;
+use crate::text_rules::{apply_text_rules, TextRules};
 
 /// Rewrites one chunk of text for reading aloud. Implementations return
 /// promptly once `cancel` is cancelled.
@@ -440,11 +440,13 @@ fn strip_code_fence(text: &str) -> &str {
 }
 
 /// Preprocesses one chunk, falling back to the original text on failure.
-/// The text rules run last, on whichever text will be synthesized.
+/// The text rules (the pronunciation dictionary) run last, on whichever
+/// text will be synthesized.
 pub fn prepare_chunk(
     index: usize,
     original: &str,
     preprocessor: Option<&dyn TextPreprocessor>,
+    rules: &TextRules,
     cancel: &CancelToken,
 ) -> PreparedChunk {
     let started = Instant::now();
@@ -460,7 +462,7 @@ pub fn prepare_chunk(
     };
     PreparedChunk {
         index,
-        text: apply_text_rules(&text),
+        text: apply_text_rules(&text, rules),
         outcome,
         preprocess_ms: started.elapsed().as_millis() as u64,
     }
@@ -469,6 +471,7 @@ pub fn prepare_chunk(
 /// The preprocessing worker of one read.
 pub struct PreprocessPipeline {
     chunks: Arc<Vec<String>>,
+    rules: Arc<TextRules>,
     rx: mpsc::Receiver<PreparedChunk>,
     permits: Option<mpsc::Sender<()>>,
     cancel: CancelToken,
@@ -481,10 +484,12 @@ impl PreprocessPipeline {
     pub fn spawn(
         chunks: Arc<Vec<String>>,
         preprocessor: Arc<dyn TextPreprocessor>,
+        rules: Arc<TextRules>,
         cancel: CancelToken,
     ) -> Self {
         let total = chunks.len();
         let worker_chunks = Arc::clone(&chunks);
+        let worker_rules = Arc::clone(&rules);
         // Permits bound the work, so the output channel needs no bound.
         let (tx, rx) = mpsc::channel();
         let (permits, permit_rx) = mpsc::channel::<()>();
@@ -495,8 +500,13 @@ impl PreprocessPipeline {
                 if permit_rx.recv().is_err() || worker_cancel.is_cancelled() {
                     return;
                 }
-                let prepared =
-                    prepare_chunk(index, original, Some(preprocessor.as_ref()), &worker_cancel);
+                let prepared = prepare_chunk(
+                    index,
+                    original,
+                    Some(preprocessor.as_ref()),
+                    &worker_rules,
+                    &worker_cancel,
+                );
                 if worker_cancel.is_cancelled() || tx.send(prepared).is_err() {
                     return;
                 }
@@ -506,6 +516,7 @@ impl PreprocessPipeline {
         let _ = permits.send(());
         Self {
             chunks,
+            rules,
             rx,
             permits: Some(permits),
             cancel,
@@ -539,7 +550,7 @@ impl PreprocessPipeline {
             return None;
         }
         let original = self.chunks.get(self.received)?;
-        let mut prepared = prepare_chunk(self.received, original, None, &self.cancel);
+        let mut prepared = prepare_chunk(self.received, original, None, &self.rules, &self.cancel);
         prepared.outcome = PreprocessOutcome::FellBack("preprocessing worker stopped".into());
         self.received += 1;
         Some(prepared)
@@ -563,6 +574,7 @@ pub enum ChunkSource {
     /// No preprocessor: chunks are prepared on the caller's thread.
     Inline {
         chunks: Arc<Vec<String>>,
+        rules: Arc<TextRules>,
         next: usize,
         cancel: CancelToken,
     },
@@ -573,14 +585,19 @@ impl ChunkSource {
     pub fn new(
         chunks: Arc<Vec<String>>,
         preprocessor: Option<Arc<dyn TextPreprocessor>>,
+        rules: Arc<TextRules>,
         cancel: CancelToken,
     ) -> Self {
         match preprocessor {
-            Some(preprocessor) => {
-                ChunkSource::Pipeline(PreprocessPipeline::spawn(chunks, preprocessor, cancel))
-            }
+            Some(preprocessor) => ChunkSource::Pipeline(PreprocessPipeline::spawn(
+                chunks,
+                preprocessor,
+                rules,
+                cancel,
+            )),
             None => ChunkSource::Inline {
                 chunks,
+                rules,
                 next: 0,
                 cancel,
             },
@@ -604,11 +621,12 @@ impl ChunkSource {
         match self {
             ChunkSource::Inline {
                 chunks,
+                rules,
                 next,
                 cancel,
             } => {
                 let original = chunks.get(*next)?;
-                let prepared = prepare_chunk(*next, original, None, cancel);
+                let prepared = prepare_chunk(*next, original, None, rules, cancel);
                 *next += 1;
                 Some(prepared)
             }
@@ -638,6 +656,10 @@ mod tests {
     use std::thread;
 
     const POLL: Duration = Duration::from_millis(5);
+
+    fn no_rules() -> Arc<TextRules> {
+        Arc::new(TextRules::none())
+    }
 
     struct Upper {
         calls: Arc<AtomicUsize>,
@@ -705,7 +727,8 @@ mod tests {
         // Early chunks are the slowest: order must not depend on latency.
         upper.delay_ms = |t| if t.starts_with('a') { 40 } else { 1 };
         let input = chunks(&["a um", "b dois", "c tres", "d quatro"]);
-        let mut source = ChunkSource::new(input, Some(Arc::new(upper)), CancelToken::new());
+        let mut source =
+            ChunkSource::new(input, Some(Arc::new(upper)), no_rules(), CancelToken::new());
         let prepared = collect(&mut source);
         let texts: Vec<_> = prepared.iter().map(|c| c.text.as_str()).collect();
         assert_eq!(texts, vec!["A UM", "B DOIS", "C TRES", "D QUATRO"]);
@@ -716,12 +739,47 @@ mod tests {
             .all(|c| c.outcome == PreprocessOutcome::Rewritten));
     }
 
+    /// The dictionary is the last word: it sees the LLM's output, in the
+    /// worker and inline, and also the original text of a chunk that fell
+    /// back.
+    #[test]
+    fn the_dictionary_runs_on_each_chunk_after_preprocessing() {
+        let rule = |term: &str, replacement: &str| crate::pronunciation::PronunciationRule {
+            id: term.into(),
+            term: term.into(),
+            replacement: replacement.into(),
+            case_sensitive: true,
+            enabled: true,
+        };
+        let rules = Arc::new(TextRules::new(
+            1,
+            vec![rule("UM", "1"), rule("falha", "erro")],
+        ));
+        let mut upper = Upper::new();
+        upper.fail_on = Some("falha");
+        let input = chunks(&["a um", "esse falha", "um"]);
+        let mut source = ChunkSource::new(
+            Arc::clone(&input),
+            Some(Arc::new(upper)),
+            Arc::clone(&rules),
+            CancelToken::new(),
+        );
+        let texts: Vec<_> = collect(&mut source).into_iter().map(|c| c.text).collect();
+        // "um" only becomes "UM" (and so "1") after the preprocessing.
+        assert_eq!(texts, vec!["A 1", "esse erro", "1"]);
+
+        let mut inline = ChunkSource::new(input, None, rules, CancelToken::new());
+        let texts: Vec<_> = collect(&mut inline).into_iter().map(|c| c.text).collect();
+        assert_eq!(texts, vec!["a um", "esse erro", "um"]);
+    }
+
     #[test]
     fn failed_chunk_uses_its_original_text_and_the_read_goes_on() {
         let mut upper = Upper::new();
         upper.fail_on = Some("falha");
         let input = chunks(&["primeiro", "esse falha", "terceiro"]);
-        let mut source = ChunkSource::new(input, Some(Arc::new(upper)), CancelToken::new());
+        let mut source =
+            ChunkSource::new(input, Some(Arc::new(upper)), no_rules(), CancelToken::new());
         let prepared = collect(&mut source);
         assert_eq!(prepared.len(), 3);
         assert_eq!(prepared[0].text, "PRIMEIRO");
@@ -736,7 +794,7 @@ mod tests {
     #[test]
     fn disabled_preprocessing_prepares_inline_without_a_worker() {
         let input = chunks(&["R$ 0,00", "US$ 139"]);
-        let mut source = ChunkSource::new(input, None, CancelToken::new());
+        let mut source = ChunkSource::new(input, None, no_rules(), CancelToken::new());
         assert!(source.is_inline());
         let prepared = collect(&mut source);
         let texts: Vec<_> = prepared.iter().map(|c| c.text.as_str()).collect();
@@ -752,7 +810,8 @@ mod tests {
         upper.delay_ms = |_| 5;
         let calls = Arc::clone(&upper.calls);
         let input = chunks(&["1", "2", "3", "4", "5", "6"]);
-        let mut source = ChunkSource::new(input, Some(Arc::new(upper)), CancelToken::new());
+        let mut source =
+            ChunkSource::new(input, Some(Arc::new(upper)), no_rules(), CancelToken::new());
         let first = source.next_chunk(POLL, || true).unwrap();
         assert_eq!(first.index, 0);
         // "Synthesizing" chunk 0 for a long time: only chunk 1 may be sent.
@@ -769,7 +828,8 @@ mod tests {
         let mut upper = Upper::new();
         upper.delay_ms = |_| 30;
         let input = chunks(&["um", "dois", "tres"]);
-        let mut source = ChunkSource::new(input, Some(Arc::new(upper)), CancelToken::new());
+        let mut source =
+            ChunkSource::new(input, Some(Arc::new(upper)), no_rules(), CancelToken::new());
         let first = source.next_chunk(POLL, || true).unwrap();
         assert_eq!(first.index, 0);
         thread::sleep(Duration::from_millis(120));
@@ -795,6 +855,7 @@ mod tests {
                 started: Arc::clone(&started),
                 aborted: Arc::clone(&aborted),
             })),
+            no_rules(),
             cancel.clone(),
         );
         while started.load(Ordering::SeqCst) == 0 {
@@ -823,6 +884,7 @@ mod tests {
                 started: Arc::clone(&started),
                 aborted: Arc::clone(&aborted),
             })),
+            no_rules(),
             CancelToken::new(),
         );
         while started.load(Ordering::SeqCst) == 0 {
@@ -899,7 +961,12 @@ mod tests {
     #[test]
     fn a_worker_panic_prepares_the_current_and_remaining_chunks_inline() {
         let input = chunks(&["um", "boom", "tres", "quatro"]);
-        let mut source = ChunkSource::new(input, Some(Arc::new(Panics)), CancelToken::new());
+        let mut source = ChunkSource::new(
+            input,
+            Some(Arc::new(Panics)),
+            no_rules(),
+            CancelToken::new(),
+        );
         let prepared = collect(&mut source);
         let texts: Vec<_> = prepared.iter().map(|c| c.text.as_str()).collect();
         assert_eq!(texts, vec!["UM", "boom", "tres", "quatro"]);
@@ -950,7 +1017,13 @@ mod tests {
     fn prepare_chunk_reports_fallback_reason() {
         let mut upper = Upper::new();
         upper.fail_on = Some("x");
-        let chunk = prepare_chunk(3, "x", Some(&upper), &CancelToken::new());
+        let chunk = prepare_chunk(
+            3,
+            "x",
+            Some(&upper),
+            &TextRules::none(),
+            &CancelToken::new(),
+        );
         assert_eq!(chunk.index, 3);
         assert_eq!(chunk.text, "x");
         assert_eq!(

@@ -939,6 +939,22 @@ impl TTSManager {
                 app_handle
                     .try_state::<Arc<HistoryManager>>()
                     .map(|h| Arc::clone(h.inner())),
+                Some({
+                    let requests = Arc::clone(&requests);
+                    let slot = Arc::clone(&slot);
+                    Box::new(move |sink, played, rate, samples| {
+                        enqueue_if_current(
+                            &requests,
+                            request_id,
+                            &slot,
+                            read_generation,
+                            sink,
+                            played,
+                            rate,
+                            samples,
+                        )
+                    })
+                }),
             );
             let played = output.played();
             // Tells the overlay text updater when each chunk's audio starts
@@ -1135,6 +1151,7 @@ impl TTSManager {
                 // right away.
                 let stopped = Cell::new(false);
                 let over_budget = Cell::new(false);
+                let refused = Cell::new(false);
                 let mut first_audio_ms: Option<u64> = None;
                 let mut chunk_received_samples = 0usize;
                 let mut chunk_rate = 0u32;
@@ -1142,7 +1159,12 @@ impl TTSManager {
                 let gauge = output.gauge();
                 let synth_result = {
                     let mut on_audio = |samples: Vec<f32>, rate: u32| {
-                        if stopped.get() || over_budget.get() || samples.is_empty() || rate == 0 {
+                        if stopped.get()
+                            || over_budget.get()
+                            || refused.get()
+                            || samples.is_empty()
+                            || rate == 0
+                        {
                             return;
                         }
                         if first_audio_ms.is_none() {
@@ -1184,9 +1206,14 @@ impl TTSManager {
                                 over_budget.set(true);
                                 return;
                             }
-                            // Stopped, or starting playback found the read
-                            // stopped (`stopped` is set, cleaned up there).
-                            Err(PushStop::Cancelled) => return,
+                            // Stopped, starting playback found the read
+                            // stopped (`stopped` is set, cleaned up there),
+                            // or the player refused the audio (handled once
+                            // the synthesis returns).
+                            Err(PushStop::Cancelled) => {
+                                refused.set(output.refused().is_some());
+                                return;
+                            }
                         }
                         if !started_playback && output.queued_secs() >= STREAM_START_BUFFER_SECS {
                             let synth_secs = total_synth_secs + synth_start.elapsed().as_secs_f32();
@@ -1200,6 +1227,7 @@ impl TTSManager {
                     let keep_going = || {
                         !stopped.get()
                             && !over_budget.get()
+                            && !refused.get()
                             && request_is_active(&generation, &active_request, request_id)
                     };
                     // A streaming engine waits (asynchronously, within its
@@ -1240,6 +1268,19 @@ impl TTSManager {
                 if stopped.get() {
                     return;
                 }
+                if let Some(refusal) = output.refused() {
+                    end_refused_read(
+                        refusal,
+                        &shared_sink,
+                        &requests,
+                        request_id,
+                        &lifecycle_state,
+                        &active_request,
+                        &current_sink,
+                        &app_handle,
+                    );
+                    return;
+                }
                 if !request_is_active(&generation, &active_request, request_id) {
                     shared_sink.stop();
                     clear_active_request_if_owned(&active_request, request_id);
@@ -1271,6 +1312,19 @@ impl TTSManager {
                 };
                 // The start of a chunk shorter than the crossfade.
                 output.finish_chunk();
+                if let Some(refusal) = output.refused() {
+                    end_refused_read(
+                        refusal,
+                        &shared_sink,
+                        &requests,
+                        request_id,
+                        &lifecycle_state,
+                        &active_request,
+                        &current_sink,
+                        &app_handle,
+                    );
+                    return;
+                }
                 let chunk_audio_seconds = chunk_received_samples as f32 / chunk_rate.max(1) as f32;
                 total_audio_seconds += chunk_audio_seconds;
                 // Where this chunk's audio ends in the player's stream (the
@@ -1624,7 +1678,7 @@ impl AudioPrep {
         samples: &[f32],
         rate: u32,
         room: &mut dyn FnMut() -> bool,
-        emit: &mut dyn FnMut(Vec<f32>),
+        emit: &mut dyn FnMut(Vec<f32>) -> bool,
     ) -> Result<(), PushStop> {
         if rate == 0 {
             return Ok(());
@@ -1645,7 +1699,9 @@ impl AudioPrep {
             if rate == read_rate {
                 let ready = self.joiner.push(piece);
                 self.publish_held();
-                emit(ready);
+                if !emit(ready) {
+                    return Err(PushStop::Cancelled);
+                }
                 continue;
             }
             if self
@@ -1660,24 +1716,28 @@ impl AudioPrep {
             let mut ready = Vec::new();
             resampler.push(piece, &mut |frame| ready.extend(joiner.push(frame)));
             self.publish_held();
-            emit(ready);
+            if !emit(ready) {
+                return Err(PushStop::Cancelled);
+            }
         }
         Ok(())
     }
 
     /// The current chunk ended: drains the resampler and blends a start
     /// shorter than the crossfade.
-    fn finish_chunk(&mut self, emit: &mut dyn FnMut(Vec<f32>)) {
+    fn finish_chunk(&mut self, emit: &mut dyn FnMut(Vec<f32>) -> bool) {
         if let Some((_, mut resampler)) = self.resampler.take() {
             let joiner = &mut self.joiner;
             let mut ready = Vec::new();
             resampler.finish(&mut |frame| ready.extend(joiner.push(frame)));
             self.publish_held();
-            emit(ready);
+            if !emit(ready) {
+                return;
+            }
         }
         let ready = self.joiner.finish_chunk();
         self.publish_held();
-        emit(ready);
+        let _ = emit(ready);
     }
 
     fn flush(&mut self) -> Vec<f32> {
@@ -1769,6 +1829,60 @@ impl rodio::Source for Counted {
     }
 }
 
+/// Whether a chunk's audio was queued (see [`enqueue_if_current`]).
+#[derive(Debug, PartialEq, Eq)]
+enum Enqueue {
+    Appended,
+    /// The read was stopped: nothing queued.
+    NotOwned,
+    /// The engine was switched or unloaded: nothing queued.
+    Stale,
+}
+
+fn counted(played: &Arc<AtomicU64>, sample_rate: u32, samples: Vec<f32>) -> Counted {
+    Counted {
+        inner: SamplesBuffer::new(
+            NonZero::new(1u16).unwrap(),
+            NonZero::new(sample_rate).unwrap(),
+            samples,
+        ),
+        played: Arc::clone(played),
+    }
+}
+
+/// Queues audio on the read's player only while `request_id` owns the
+/// request and its engine generation is current, checked under the request
+/// lock (which every stop takes) and the slot lock (which invalidation
+/// takes), with the append inside both. rodio's `append` clears a stop, so
+/// an append landing after one would resume a stopped player, and on a
+/// stopped player with sounds still queued it waits for them to drain.
+/// Every stop of a read's player either takes ownership away first under
+/// the request lock (stop, cancel, model switch, reconfigure) or is done by
+/// the read thread itself, which queues nothing after it. So a player found
+/// owned here is not stopped, `append` returns at once, and the dispatch
+/// permit held around a synthesis is never stuck behind it. Every append
+/// of a read, the held-back tail included, goes through here.
+#[allow(clippy::too_many_arguments)]
+fn enqueue_if_current<E>(
+    requests: &RequestState,
+    request_id: u64,
+    slot: &EngineSlot<E>,
+    read_generation: u64,
+    sink: &Player,
+    played: &Arc<AtomicU64>,
+    sample_rate: u32,
+    samples: Vec<f32>,
+) -> Enqueue {
+    requests
+        .with_owned(request_id, || {
+            slot.with_current(read_generation, || {
+                sink.append(counted(played, sample_rate, samples))
+            })
+            .map_or(Enqueue::Stale, |()| Enqueue::Appended)
+        })
+        .unwrap_or(Enqueue::NotOwned)
+}
+
 /// Where a read's audio goes: the player (counted, for the overlay and for
 /// backpressure) and the history file, written as it plays.
 struct ReadOutput {
@@ -1783,16 +1897,29 @@ struct AudioSender {
     history: Option<Arc<HistoryManager>>,
     spool: Option<crate::managers::history::HistorySpool>,
     spool_failed: bool,
+    /// Who may queue audio; `None` only in tests.
+    gate: Option<EnqueueGate>,
+    /// Why audio was refused; nothing is queued after that.
+    refused: Option<Enqueue>,
 }
 
+/// Queues audio for one read (player, consumed-sample counter, rate,
+/// samples): [`enqueue_if_current`] bound to that read.
+type EnqueueGate = Box<dyn FnMut(&Player, &Arc<AtomicU64>, u32, Vec<f32>) -> Enqueue>;
+
 impl ReadOutput {
-    fn new(sink: Arc<Player>, history: Option<Arc<HistoryManager>>) -> Self {
-        Self::with_budget(sink, history, MAX_READ_AUDIO_SECS)
+    fn new(
+        sink: Arc<Player>,
+        history: Option<Arc<HistoryManager>>,
+        gate: Option<EnqueueGate>,
+    ) -> Self {
+        Self::with_budget(sink, history, gate, MAX_READ_AUDIO_SECS)
     }
 
     fn with_budget(
         sink: Arc<Player>,
         history: Option<Arc<HistoryManager>>,
+        gate: Option<EnqueueGate>,
         budget_secs: f64,
     ) -> Self {
         let prep = AudioPrep::new(budget_secs);
@@ -1808,8 +1935,16 @@ impl ReadOutput {
                 history,
                 spool: None,
                 spool_failed: false,
+                gate,
+                refused: None,
             },
         }
+    }
+
+    /// Why audio stopped being queued (the read was stopped, or its engine
+    /// switched or unloaded), if it did.
+    fn refused(&self) -> Option<&Enqueue> {
+        self.sender.refused.as_ref()
     }
 
     fn gauge(&self) -> QueueGauge {
@@ -1862,7 +1997,7 @@ impl ReadOutput {
     fn flush(&mut self) {
         let ready = self.prep.flush();
         if let Some(rate) = self.prep.rate() {
-            self.sender.send(ready, rate);
+            let _ = self.sender.send(ready, rate);
         }
     }
 
@@ -1873,22 +2008,32 @@ impl ReadOutput {
 }
 
 impl AudioSender {
-    fn send(&mut self, ready: Vec<f32>, rate: u32) {
-        if ready.is_empty() || rate == 0 {
-            return;
+    /// Queues `ready` on the player (see [`enqueue_if_current`]) and then
+    /// writes it to the history. `false` once audio was refused: nothing
+    /// more is queued (or written) for this read.
+    fn send(&mut self, ready: Vec<f32>, rate: u32) -> bool {
+        if self.refused.is_some() {
+            return false;
         }
-        self.record(&ready, rate);
-        self.gauge
-            .appended
-            .fetch_add(ready.len() as u64, Ordering::Relaxed);
-        self.sink.append(Counted {
-            inner: SamplesBuffer::new(
-                NonZero::new(1u16).unwrap(),
-                NonZero::new(rate).unwrap(),
-                ready,
-            ),
-            played: Arc::clone(&self.gauge.played),
-        });
+        if ready.is_empty() || rate == 0 {
+            return true;
+        }
+        let len = ready.len() as u64;
+        let history = ready.clone();
+        let outcome = match &mut self.gate {
+            Some(gate) => gate(&self.sink, &self.gauge.played, rate, ready),
+            None => {
+                self.sink.append(counted(&self.gauge.played, rate, ready));
+                Enqueue::Appended
+            }
+        };
+        if outcome != Enqueue::Appended {
+            self.refused = Some(outcome);
+            return false;
+        }
+        self.gauge.appended.fetch_add(len, Ordering::Relaxed);
+        self.record(&history, rate);
+        true
     }
 
     /// Writes to the history file; a failure stops the history of this read
@@ -2155,6 +2300,38 @@ fn take_engine_for_active_request<'a, E>(
             Checkout::Busy => thread::sleep(ENGINE_LOCK_POLL_INTERVAL),
             Checkout::Stale => return EngineTake::Stale,
         }
+    }
+}
+
+/// The player refused a read's audio (see [`enqueue_if_current`]): a
+/// stopped read cleans up what it still owns, a read whose engine was
+/// switched or unloaded fails with the stale-engine error.
+#[allow(clippy::too_many_arguments)]
+fn end_refused_read(
+    refusal: &Enqueue,
+    sink: &Player,
+    requests: &RequestState,
+    request_id: u64,
+    lifecycle_state: &Arc<AtomicU8>,
+    active_request: &Arc<AtomicU64>,
+    current_sink: &Arc<Mutex<Option<ActiveSink>>>,
+    app_handle: &AppHandle,
+) {
+    match refusal {
+        Enqueue::Appended => {}
+        Enqueue::NotOwned => {
+            sink.stop();
+            clear_active_request_if_owned(active_request, request_id);
+            clear_sink_if_owned_by_request(current_sink, request_id);
+        }
+        Enqueue::Stale => fail_read_on_stale_engine(
+            sink,
+            requests,
+            request_id,
+            lifecycle_state,
+            current_sink,
+            app_handle,
+        ),
     }
 }
 
@@ -2859,7 +3036,9 @@ mod tests {
         ChunkJoiner, EngineTake, BUFFERED_CHUNK_LIMITS, CROSSFADE_SAMPLES,
         FIRST_CHUNK_TARGET_CHARS, STREAMING_CHUNK_LIMITS,
     };
+    use super::{enqueue_if_current, Enqueue};
     use crate::managers::engine_slot::{Checkout, EngineSlot};
+    use crate::managers::request_state::RequestState;
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::Arc;
     use std::thread;
@@ -3106,13 +3285,19 @@ mod tests {
     /// Pushes with room always available, collecting what is ready.
     fn push_all(prep: &mut AudioPrep, samples: &[f32], rate: u32) -> Result<Vec<f32>, PushStop> {
         let mut out = Vec::new();
-        prep.push(samples, rate, &mut || true, &mut |ready| out.extend(ready))?;
+        prep.push(samples, rate, &mut || true, &mut |ready| {
+            out.extend(ready);
+            true
+        })?;
         Ok(out)
     }
 
     fn finish_all(prep: &mut AudioPrep) -> Vec<f32> {
         let mut out = Vec::new();
-        prep.finish_chunk(&mut |ready| out.extend(ready));
+        prep.finish_chunk(&mut |ready| {
+            out.extend(ready);
+            true
+        });
         out
     }
 
@@ -3188,6 +3373,7 @@ mod tests {
             &mut |ready| {
                 largest = largest.max(ready.len());
                 blocks += 1;
+                true
             },
         )
         .unwrap();
@@ -3201,7 +3387,8 @@ mod tests {
         // No room (the read was stopped): nothing more is converted.
         let mut emitted = 0usize;
         let stop = prep.push(&[0.1; 80_000], 8_000, &mut || false, &mut |r| {
-            emitted += r.len()
+            emitted += r.len();
+            true
         });
         assert_eq!(stop, Err(PushStop::Cancelled));
         assert_eq!(emitted, 0);
@@ -3215,7 +3402,8 @@ mod tests {
         // 0.6 s more: the first 0.25 s block fits, the rest does not.
         let mut emitted = 0usize;
         let stop = prep.push(&[0.0; 14_400], 24_000, &mut || true, &mut |r| {
-            emitted += r.len()
+            emitted += r.len();
+            true
         });
         assert_eq!(stop, Err(PushStop::OverBudget));
         assert!(emitted <= 6_000 + CROSSFADE_SAMPLES, "{emitted}");
@@ -3257,7 +3445,7 @@ mod tests {
         for (first, fallback) in scenarios {
             let (player, _queue) = rodio::Player::new();
             player.pause();
-            let mut output = ReadOutput::with_budget(Arc::new(player), None, 7_200.0);
+            let mut output = ReadOutput::with_budget(Arc::new(player), None, None, 7_200.0);
             let gauge = output.gauge();
             let worst = std::cell::Cell::new(0.0_f32);
             let mut room = || {
@@ -3289,7 +3477,7 @@ mod tests {
     fn queued_audio_is_measured_against_what_the_player_consumed() {
         let (player, mut queue) = rodio::Player::new();
         player.play();
-        let mut output = ReadOutput::new(Arc::new(player), None);
+        let mut output = ReadOutput::new(Arc::new(player), None, None);
         output.begin_chunk();
         output.push(&[0.2; 48_240], 24_000, &mut || true).unwrap();
         // 240 samples are held back for the next crossfade.
@@ -3610,6 +3798,125 @@ Finally, the third paragraph closes the test. If you can hear this sentence, pla
             .unwrap();
         slot.end_load(slot_generation);
         (slot, slot_generation)
+    }
+
+    #[test]
+    fn audio_is_queued_only_for_the_owning_read_and_current_engine() {
+        let (slot, read_generation) = loaded_slot();
+        let requests = RequestState::new();
+        let (player, _queue) = rodio::Player::new();
+        let played = Arc::new(AtomicU64::new(0));
+        player.pause();
+        let request_id = requests.begin();
+        let enqueue = |id: u64| {
+            enqueue_if_current(
+                &requests,
+                id,
+                &slot,
+                read_generation,
+                &player,
+                &played,
+                24_000,
+                vec![0.0; 240],
+            )
+        };
+        assert_eq!(enqueue(request_id), Enqueue::Appended);
+        assert_eq!(player.len(), 1);
+
+        // Stopped: nothing is queued on the stopped player (an append there
+        // would clear the stop, or wait for the queue to drain).
+        requests.stop(|_| player.stop());
+        assert_eq!(enqueue(request_id), Enqueue::NotOwned);
+        assert_eq!(player.len(), 1, "nothing queued after the stop");
+
+        // Switched or unloaded: nothing is queued for the old engine.
+        let next = requests.begin();
+        slot.invalidate();
+        assert_eq!(enqueue(next), Enqueue::Stale);
+        assert_eq!(player.len(), 1, "nothing queued from a stale engine");
+    }
+
+    /// A read output wired to `requests` and `slot` like the read loop's.
+    fn gated_output(
+        player: &Arc<rodio::Player>,
+        requests: &Arc<RequestState>,
+        request_id: u64,
+        slot: &Arc<EngineSlot<&'static str>>,
+        read_generation: u64,
+    ) -> ReadOutput {
+        let requests = Arc::clone(requests);
+        let slot = Arc::clone(slot);
+        ReadOutput::new(
+            Arc::clone(player),
+            None,
+            Some(Box::new(move |sink, played, rate, samples| {
+                enqueue_if_current(
+                    &requests,
+                    request_id,
+                    &slot,
+                    read_generation,
+                    sink,
+                    played,
+                    rate,
+                    samples,
+                )
+            })),
+        )
+    }
+
+    #[test]
+    fn a_stopped_read_queues_nothing_more_in_blocks_or_tail() {
+        let (slot, read_generation) = loaded_slot();
+        let requests = Arc::new(RequestState::new());
+        let (player, _queue) = rodio::Player::new();
+        let player = Arc::new(player);
+        player.pause();
+        let request_id = requests.begin();
+        let mut output = gated_output(&player, &requests, request_id, &slot, read_generation);
+        output.begin_chunk();
+        assert_eq!(output.push(&[0.1; 24_000], 24_000, &mut || true), Ok(()));
+        assert!(output.appended() > 0);
+        assert!(output.refused().is_none());
+
+        // A stop lands in the middle of the chunk (under the request lock,
+        // like the manager's): the next block, the chunk's end and the
+        // crossfade tail are all refused, nothing reaches the player or
+        // the counters again, and the stop is not undone.
+        let queued = player.len();
+        requests.stop(|_| player.stop());
+        let appended = output.appended();
+        assert_eq!(
+            output.push(&[0.1; 24_000], 24_000, &mut || true),
+            Err(PushStop::Cancelled)
+        );
+        assert_eq!(output.refused(), Some(&Enqueue::NotOwned));
+        output.finish_chunk();
+        output.flush();
+        assert_eq!(output.appended(), appended);
+        assert_eq!(player.len(), queued);
+    }
+
+    #[test]
+    fn a_read_whose_engine_was_switched_queues_nothing_more() {
+        let (slot, read_generation) = loaded_slot();
+        let requests = Arc::new(RequestState::new());
+        let (player, _queue) = rodio::Player::new();
+        let player = Arc::new(player);
+        player.pause();
+        let request_id = requests.begin();
+        let mut output = gated_output(&player, &requests, request_id, &slot, read_generation);
+        output.begin_chunk();
+        assert_eq!(output.push(&[0.1; 24_000], 24_000, &mut || true), Ok(()));
+        let queued = player.len();
+        slot.invalidate();
+        assert_eq!(
+            output.push(&[0.1; 24_000], 24_000, &mut || true),
+            Err(PushStop::Cancelled)
+        );
+        assert_eq!(output.refused(), Some(&Enqueue::Stale));
+        output.finish_chunk();
+        output.flush();
+        assert_eq!(player.len(), queued);
     }
 
     #[test]

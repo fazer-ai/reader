@@ -29,6 +29,13 @@
 //! dólares e cinquenta centavos"), the way Brazilian texts quote prices in
 //! dollars. With three digits after the point it is the pt-BR thousands
 //! separator ("US$ 1.500" is "mil e quinhentos dólares").
+//!
+//! Known limitation: the rules apply to the whole chunk of a pt-BR read,
+//! including a quotation in another language. Versions are protected in
+//! any language ("Version 1.250 is ready" stays), but a number or acronym
+//! inside an English sentence is still read in pt-BR. Skipping such spans
+//! needs a language detector that is reliable on a few words, which this
+//! deterministic normalizer does not have.
 
 use once_cell::sync::Lazy;
 use regex::{Captures, Regex};
@@ -184,6 +191,7 @@ fn unshield_word(word: &str) -> String {
 type Pass = fn(&str) -> String;
 
 const PASSES: &[Pass] = &[
+    versions,
     urls_and_emails,
     abbreviations,
     ids,
@@ -249,6 +257,18 @@ fn glued_to_number(text: &str, start: usize, end: usize) -> bool {
         || (joiner(ahead.next()) && ahead.next().is_some_and(char::is_numeric))
 }
 
+/// A character that belongs to a word: a letter, a digit, '_', a joiner or
+/// a combining mark ("SKU_123" and "e\u{301}12" are single tokens).
+fn is_word_char(c: char) -> bool {
+    static MARK: Lazy<Regex> = Lazy::new(|| re(r"^\p{M}$"));
+    // Joiners count too, as in the regex `\w`.
+    c.is_alphanumeric()
+        || c == '_'
+        || c == '\u{200c}'
+        || c == '\u{200d}'
+        || MARK.is_match(c.encode_utf8(&mut [0; 4]))
+}
+
 /// Whether `text[start..end]` is one piece of a dotted token ("SKU.de",
 /// "a.B.c"): a '.' joins it to a letter or digit on either side.
 fn dotted_token(text: &str, start: usize, end: usize) -> bool {
@@ -256,8 +276,8 @@ fn dotted_token(text: &str, start: usize, end: usize) -> bool {
     let after = text.get(end..).unwrap_or("");
     let mut back = before.chars().rev();
     let mut ahead = after.chars();
-    (back.next() == Some('.') && back.next().is_some_and(char::is_alphanumeric))
-        || (ahead.next() == Some('.') && ahead.next().is_some_and(char::is_alphanumeric))
+    (back.next() == Some('.') && back.next().is_some_and(is_word_char))
+        || (ahead.next() == Some('.') && ahead.next().is_some_and(is_word_char))
 }
 
 // ---------------------------------------------------------------- numbers
@@ -535,10 +555,10 @@ fn numbers(text: &str) -> String {
             None => (false, s),
         };
         let before = char_before(text, m.start());
-        if before.is_some_and(|c| c.is_alphanumeric()) {
+        if before.is_some_and(is_word_char) {
             return None;
         }
-        if char_after(text, m.end()).is_some_and(|c| c.is_alphanumeric() || c == '@') {
+        if char_after(text, m.end()).is_some_and(|c| is_word_char(c) || c == '@') {
             return None;
         }
         // Part of a dotted run of digits like a version ("2.3.1").
@@ -548,7 +568,8 @@ fn numbers(text: &str) -> String {
         let before_that = text.get(..m.start())?.chars().rev().nth(1);
         // A sign stands between a separator and the digits ("31,-2"): not glued.
         // After a dot glued to a word ("www.00", "v.2") it is part of a token.
-        let dotted = before == Some('.') && before_that.is_some_and(|c| c.is_alphanumeric());
+        let dotted = before == Some('.') && before_that.is_some_and(is_word_char)
+            || dotted_token(text, m.end(), m.end());
         if (!s.starts_with('-') && (glued(before, before_that) || dotted))
             || glued(
                 char_after(text, m.end()),
@@ -684,7 +705,7 @@ fn ordinals(text: &str) -> String {
         if c[2].eq("°") && (after.starts_with('C') || after.starts_with('F')) {
             return None;
         }
-        if char_after(text, end).is_some_and(|ch| ch.is_alphanumeric()) {
+        if char_after(text, end).is_some_and(is_word_char) {
             return None;
         }
         ordinal(c[1].parse().ok()?, &c[2] == "ª")
@@ -777,8 +798,8 @@ fn money(text: &str) -> String {
         let before = char_before(text, m.start());
         // Glued to the word before ("abc$5", "1000US$5"): not an amount, and
         // kept whole so no later rule reads it apart.
-        if before.is_some_and(|ch| ch.is_alphanumeric() || ch == '@')
-            || char_before(text, symbol.start()).is_some_and(|ch| ch.is_alphanumeric())
+        if before.is_some_and(|ch| is_word_char(ch) || ch == '@')
+            || char_before(text, symbol.start()).is_some_and(is_word_char)
             || dotted_token(text, m.start(), m.start())
         {
             return Some(protect(&c[0]));
@@ -786,8 +807,7 @@ fn money(text: &str) -> String {
         let amount = c.get(4)?;
         let scale = c.get(5).map(|s| s.as_str());
         let end = c.get(5).map_or(amount.end(), |s| s.end());
-        if scale.is_none()
-            && char_after(text, end).is_some_and(|ch| ch.is_alphanumeric() || ch == '@')
+        if scale.is_none() && char_after(text, end).is_some_and(|ch| is_word_char(ch) || ch == '@')
         {
             // "U$1000m²": not an amount, and no later rule reads it apart.
             return Some(protect(&c[0]));
@@ -811,8 +831,7 @@ fn money(text: &str) -> String {
     replace_caps(&text, &BARE, |text, c| {
         let m = c.get(0)?;
         // Only a symbol standing alone: "U$€" or "R$abc" is not an amount.
-        let glued =
-            |ch: Option<char>| ch.is_some_and(|ch| ch.is_alphanumeric() || "$€".contains(ch));
+        let glued = |ch: Option<char>| ch.is_some_and(|ch| is_word_char(ch) || "$€".contains(ch));
         if glued(char_before(text, m.start())) || glued(char_after(text, m.end())) {
             return None;
         }
@@ -965,8 +984,9 @@ fn percent(text: &str) -> String {
     static PCT: Lazy<Regex> = Lazy::new(|| re(&format!(r"({NUM})\s?%")));
     replace_caps(text, &PCT, |text, c| {
         let m = c.get(0)?;
-        if char_before(text, m.start()).is_some_and(|ch| ch.is_alphanumeric())
+        if char_before(text, m.start()).is_some_and(is_word_char)
             || glued_to_number(text, m.start(), c.get(1)?.end())
+            || dotted_token(text, m.start(), m.start())
         {
             return None;
         }
@@ -1026,12 +1046,13 @@ fn units(text: &str) -> String {
     replace_caps(text, &UNIT, |text, c| {
         let m = c.get(0)?;
         let before = char_before(text, m.start());
-        if before.is_some_and(|ch| ch.is_alphanumeric())
+        if before.is_some_and(is_word_char)
             || glued_to_number(text, m.start(), c.get(2)?.end())
+            || dotted_token(text, m.start(), m.start())
         {
             return None;
         }
-        if char_after(text, m.end()).is_some_and(|ch| ch.is_alphanumeric() || ch == '@') {
+        if char_after(text, m.end()).is_some_and(|ch| is_word_char(ch) || ch == '@') {
             return None;
         }
         let (one, many) = unit_names(&c[3])?;
@@ -1062,8 +1083,9 @@ fn dimensions(text: &str) -> String {
     });
     replace_caps(text, &DIM, |text, c| {
         let m = c.get(0)?;
-        if char_after(text, m.end()).is_some_and(|ch| ch.is_alphanumeric() || ch == '@')
-            || glued_to_number(text, m.start(), c.get(1)?.start())
+        if char_after(text, m.end()).is_some_and(|ch| is_word_char(ch) || ch == '@')
+            || glued_to_number(text, m.start(), c.get(2)?.end())
+            || dotted_token(text, m.start(), m.start())
         {
             return None;
         }
@@ -1183,6 +1205,28 @@ fn hours(text: &str) -> String {
     })
 }
 
+// ---------------------------------------------------------------- versions
+
+/// A version after a version word, in any language ("versão 1.002.003",
+/// "Version 1.250", "release 2.3", "v1.2"), is kept exactly as written: read
+/// as a pt-BR number it would become "um milhão dois mil e três".
+fn versions(text: &str) -> String {
+    static VERSION: Lazy<Regex> = Lazy::new(|| {
+        re(
+            r"(?i)\b(?:(?:versão|versao|versões|versoes|version|versions|versión|versiones|release|build|ver\.)\s*v?|v)(\d+(?:[.,]\d+)+)",
+        )
+    });
+    replace_caps(text, &VERSION, |text, c| {
+        let m = c.get(0)?;
+        let number = c.get(1)?;
+        if char_after(text, m.end()).is_some_and(is_word_char) {
+            return None;
+        }
+        let prefix = text.get(m.start()..number.start())?;
+        Some(format!("{prefix}{}", protect(number.as_str())))
+    })
+}
+
 // ---------------------------------------------------------------- ids and ranges
 
 /// Digits read in groups, as the pieces are written: "123.456.789-09" is
@@ -1259,16 +1303,14 @@ fn ranges(text: &str) -> String {
     replace_caps(text, &RANGE, |text, c| {
         let m = c.get(0)?;
         if char_before(text, m.start())
-            .is_some_and(|ch| ch.is_alphanumeric() || ch == '.' || ch == '/' || ch == '-')
+            .is_some_and(|ch| is_word_char(ch) || ch == '.' || ch == '/' || ch == '-')
         {
             return None;
         }
-        if char_after(text, m.end())
-            .is_some_and(|ch| ch.is_alphanumeric() || ch == '-' || ch == '/')
-        {
+        if char_after(text, m.end()).is_some_and(|ch| is_word_char(ch) || ch == '-' || ch == '/') {
             return None;
         }
-        if glued_to_number(text, m.start(), m.end()) {
+        if glued_to_number(text, m.start(), m.end()) || dotted_token(text, m.start(), m.end()) {
             return None;
         }
         let a: u64 = c[1].parse().ok()?;
@@ -1332,7 +1374,7 @@ fn standalone_number_at(text: &str, at: usize) -> bool {
         return false;
     }
     let after = rest.trim_start_matches(|c: char| c.is_ascii_digit() || c == '.' || c == ',');
-    !after.starts_with(|c: char| c.is_alphanumeric() || c == '_')
+    !after.starts_with(|c: char| is_word_char(c))
 }
 
 fn symbols(text: &str) -> String {
@@ -1464,7 +1506,7 @@ fn domains(text: &str) -> String {
         {
             return None;
         }
-        if char_after(text, m.end()).is_some_and(|ch| ch.is_alphanumeric() || ch == '@') {
+        if char_after(text, m.end()).is_some_and(|ch| is_word_char(ch) || ch == '@') {
             return None;
         }
         Some(domain_words(m.as_str()))
@@ -1582,8 +1624,8 @@ fn acronyms(text: &str) -> String {
         let word = m.as_str();
         // Part of an id or a mixed token ("1T26", "4K"), or a roman numeral
         // left without context ("XXI").
-        if char_before(text, m.start()).is_some_and(|c| c.is_alphanumeric())
-            || char_after(text, m.end()).is_some_and(|c| c.is_alphanumeric())
+        if char_before(text, m.start()).is_some_and(is_word_char)
+            || char_after(text, m.end()).is_some_and(is_word_char)
             || word.chars().all(|c| "IVX".contains(c))
             || dotted_token(text, m.start(), m.end())
         {
@@ -1854,6 +1896,19 @@ mod tests {
         ("o cê pê efe e a ONU", "o cê pê efe e a ONU"),
         ("fazer ponto êi ai", "fazer ponto êi ai"),
         ("versão 2.3.1 do app", "versão 2.3.1 do app"),
+        // Versions and identifiers stay as written.
+        ("versão 1.002.003", "versão 1.002.003"),
+        ("a versão 3 saiu", "a versão três saiu"),
+        ("Instale a v1.250 hoje", "Instale a v1.250 hoje"),
+        ("release 2.10 do app", "release 2.10 do app"),
+        (
+            "Ela disse: \"Version 1.250 is ready.\"",
+            "Ela disse: \"Version 1.250 is ready.\"",
+        ),
+        ("SKU_123", "SKU_123"),
+        ("o campo id_2026 e o 2026_id", "o campo id_2026 e o 2026_id"),
+        ("e\u{301}12 e 12e\u{301}", "e\u{301}12 e 12e\u{301}"),
+        ("demiº_99.de", "demiº_99.de"),
         ("ATENÇÃO: HOJE TEM PROVA", "ATENÇÃO: HOJE TEM PROVA"),
         ("CI/CD", "cê i/cê dê"),
     ];

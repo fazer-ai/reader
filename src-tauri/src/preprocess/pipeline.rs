@@ -185,8 +185,9 @@ fn grounding_words(text: &str) -> std::collections::HashSet<String> {
 struct Expandable {
     /// A digit or a Roman numeral (II, XIV).
     numbers: bool,
-    /// A symbol: `%`, `/`, `-`, `@`, `#` and the like.
-    symbols: bool,
+    /// Names of the symbols the input has (`-` gives "hífen", `#` gives
+    /// "hashtag"), folded: each symbol exempts only its own names.
+    symbol_words: Vec<&'static str>,
     /// An acronym: two or more capitals, dots allowed (CNPJ, S.A.).
     acronyms: bool,
     /// Abbreviations: 1 to 5 letters followed by a dot (Tel., Av., pág.),
@@ -200,9 +201,11 @@ impl Expandable {
             || text
                 .split(|c: char| !c.is_alphanumeric())
                 .any(|w| w.chars().count() >= 2 && w.chars().all(|c| "IVXLCDM".contains(c)));
-        let symbols = text
-            .chars()
-            .any(|c| "%/\\-–@#*+=&|°ºª§$€£¥²³_~^".contains(c));
+        let symbol_words = SYMBOL_NAMES
+            .iter()
+            .filter(|(symbols, _)| text.chars().any(|c| symbols.contains(c)))
+            .flat_map(|(_, names)| names.iter().copied())
+            .collect();
         let acronyms = text.split_whitespace().any(|w| {
             let letters: Vec<char> = w.chars().filter(|c| c.is_alphabetic()).collect();
             letters.len() >= 2
@@ -227,7 +230,7 @@ impl Expandable {
         }
         Self {
             numbers,
-            symbols,
+            symbol_words,
             acronyms,
             abbreviations,
         }
@@ -235,7 +238,7 @@ impl Expandable {
 
     fn covers(&self, word: &str) -> bool {
         (self.numbers && SPELLED_OUT_WORDS.contains(&word))
-            || (self.symbols && SYMBOL_WORDS.contains(&word))
+            || self.symbol_words.contains(&word)
             || (self.acronyms && LETTER_WORDS.contains(&word))
             || (ABBREVIATION_WORDS.contains(&word)
                 && self.abbreviations.iter().any(|a| abbreviates(a, word)))
@@ -703,40 +706,27 @@ const SPELLED_OUT_WORDS: &[&str] = &[
     "thousandth",
 ];
 
-/// Names of symbols, exempt when the input has a symbol.
-const SYMBOL_WORDS: &[&str] = &[
-    "barra",
-    "barras",
-    "hifen",
-    "traco",
-    "travessao",
-    "arroba",
-    "cerquilha",
-    "hashtag",
-    "asterisco",
-    "porcentagem",
-    "porcento",
-    "potencia",
-    "elevado",
-    "raiz",
-    "dividido",
-    "aspas",
-    "parentese",
-    "parenteses",
-    "colchete",
-    "colchetes",
-    "chaves",
-    "sublinhado",
-    "underline",
-    "contrabarra",
-    "pontos",
-    "porciento",
-    "guion",
-    "slash",
-    "dash",
-    "hyphen",
-    "asterisk",
-    "percent",
+/// Names of symbols (folded), each exempt only when the input has one of
+/// the symbols it names.
+const SYMBOL_NAMES: &[(&str, &[&str])] = &[
+    ("/", &["barra", "barras", "slash", "dividido"]),
+    ("\\", &["contrabarra", "barra", "barras"]),
+    (
+        "-–—",
+        &["hifen", "traco", "travessao", "guion", "dash", "hyphen"],
+    ),
+    ("@", &["arroba"]),
+    ("#", &["cerquilha", "hashtag"]),
+    ("*", &["asterisco", "asterisk"]),
+    ("%", &["porcentagem", "porcento", "porciento", "percent"]),
+    ("^²³", &["potencia", "elevado"]),
+    ("√", &["raiz"]),
+    ("_", &["sublinhado", "underline"]),
+    ("\"“”«»", &["aspas"]),
+    ("()", &["parentese", "parenteses"]),
+    ("[]", &["colchete", "colchetes"]),
+    ("{}", &["chaves"]),
+    (":", &["pontos"]),
 ];
 
 /// Letters as spelled out, exempt when the input has an acronym.
@@ -1484,6 +1474,33 @@ mod tests {
         assert!(accept_preprocessed(
             "Ligue no Tel. da loja na Av. Paulista, pág. dois.",
             "Ligue no telefone da loja na avenida Paulista, página dois."
+        )
+        .is_ok());
+    }
+
+    /// A symbol exempts only the names of that symbol: a hyphen in the
+    /// input does not make "hashtag" (the name of `#`) a reading of it.
+    #[test]
+    fn a_symbol_exempts_only_its_own_names() {
+        assert!(accept_preprocessed(
+            "Please review the document -",
+            "Please review the document. Share hashtag."
+        )
+        .is_err());
+        assert!(accept_preprocessed(
+            "Leia o contrato completo agora - hoje",
+            "Leia o contrato completo agora. Cerquilha arroba asterisco hoje."
+        )
+        .is_err());
+        // The matching symbol still exempts its names.
+        assert!(accept_preprocessed(
+            "Please review the document #draft",
+            "Please review the document hashtag draft"
+        )
+        .is_ok());
+        assert!(accept_preprocessed(
+            "Leia o contrato completo agora - hoje",
+            "Leia o contrato completo agora hífen hoje"
         )
         .is_ok());
     }

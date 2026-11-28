@@ -247,9 +247,9 @@ fn format_rejected(status: u16) -> bool {
 /// Audio handed over as it arrives: mono samples and their sample rate.
 pub type AudioSink<'a> = dyn FnMut(Vec<f32>, u32) + 'a;
 
-/// Later PCM pieces are handed over in batches of at least this much audio,
-/// so the player is not fed thousands of tiny buffers. The first piece goes
-/// out as soon as it arrives.
+/// PCM is handed over in batches of this much audio: no smaller (the player
+/// is not fed thousands of tiny buffers) and no larger (room is awaited
+/// between batches). The first batch goes out as soon as there is a sample.
 const PCM_BATCH_MS: u64 = 40;
 
 #[derive(Debug)]
@@ -524,12 +524,20 @@ async fn stream_pcm<F: FnMut(Vec<f32>, u32) + ?Sized, H: Fn() -> bool + ?Sized>(
                 return Ok(Fetched::Wav(rest));
             }
         }
-        let ready = if handed_over { batch_bytes } else { 2 };
-        if pending.len() >= ready {
-            let even = pending.len() & !1;
-            let samples = pcm16_to_f32(&pending[..even]);
-            pending.drain(..even);
-            on_audio(samples, sample_rate);
+        // At most one batch per callback, with room awaited before each,
+        // so a large frame never lands in the player at once. The first
+        // batch goes out as soon as there is a sample.
+        loop {
+            let ready = if handed_over { batch_bytes } else { 2 };
+            if pending.len() < ready {
+                break;
+            }
+            while !has_room() {
+                tokio::time::sleep(CANCEL_POLL).await;
+            }
+            let take = (pending.len() & !1).min(batch_bytes);
+            on_audio(pcm16_to_f32(&pending[..take]), sample_rate);
+            pending.drain(..take);
             handed_over = true;
         }
     }
@@ -541,8 +549,11 @@ async fn stream_pcm<F: FnMut(Vec<f32>, u32) + ?Sized, H: Fn() -> bool + ?Sized>(
             "PCM body has an odd number of bytes".into(),
         ));
     }
-    if !pending.is_empty() {
-        on_audio(pcm16_to_f32(&pending), sample_rate);
+    for batch in pending.chunks(batch_bytes) {
+        while !has_room() {
+            tokio::time::sleep(CANCEL_POLL).await;
+        }
+        on_audio(pcm16_to_f32(batch), sample_rate);
     }
     Ok(Fetched::Streamed)
 }
@@ -1349,6 +1360,42 @@ mod tests {
             "{:?}",
             started.elapsed()
         );
+    }
+
+    #[test]
+    fn a_large_frame_is_handed_over_in_batches_with_room_awaited_between() {
+        // Ten seconds of 8 kHz PCM in one HTTP frame.
+        let (url, _served) = scripted_server(vec![Scripted::ok(
+            "audio/pcm",
+            vec![(Duration::ZERO, pcm(&[0; 80_000]))],
+        )]);
+        let mut c = config(&url, None);
+        c.timeout_secs = 1;
+        c.pcm_sample_rate = 8_000;
+        let mut engine = RemoteEngine::new(c, None).unwrap();
+        let handed = std::sync::atomic::AtomicUsize::new(0);
+        let mut sizes = Vec::new();
+        let started = std::time::Instant::now();
+        let result = engine.synthesize_streaming(
+            "Olá.",
+            "v",
+            0,
+            1.0,
+            &mut |samples, _| {
+                handed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                sizes.push(samples.len());
+            },
+            &StreamControl {
+                keep_going: &|| true,
+                // Room for three batches, then the player is full.
+                has_room: &|| handed.load(std::sync::atomic::Ordering::SeqCst) < 3,
+            },
+        );
+        assert!(result.unwrap_err().contains("timed out"));
+        assert_eq!(sizes.len(), 3, "{sizes:?}");
+        // 40 ms at 8 kHz per batch.
+        assert!(sizes.iter().all(|n| *n <= 320), "{sizes:?}");
+        assert!(started.elapsed() < Duration::from_secs(3));
     }
 
     #[test]

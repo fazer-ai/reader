@@ -8,6 +8,7 @@ import {
   Info,
   Cpu,
   Lightbulb,
+  Sparkles,
 } from "lucide-react";
 import ParrotTextLogo from "./icons/ParrotTextLogo";
 import ParrotIcon from "./icons/ParrotIcon";
@@ -22,6 +23,7 @@ import {
   AboutSettings,
   ModelsSettings,
   PronunciationSettings,
+  PreprocessSettings,
 } from "./settings";
 
 const MAC_SYMBOLS: Record<string, string> = {
@@ -80,6 +82,12 @@ export const SECTIONS_CONFIG = {
     labelKey: "sidebar.models",
     icon: Cpu,
     component: ModelsSettings,
+    enabled: () => true,
+  },
+  preprocess: {
+    labelKey: "sidebar.preprocess",
+    icon: Sparkles,
+    component: PreprocessSettings,
     enabled: () => true,
   },
   pronunciation: {

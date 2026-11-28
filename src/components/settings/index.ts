@@ -6,6 +6,7 @@ export { HistorySettings } from "./history/HistorySettings";
 export { AboutSettings } from "./about/AboutSettings";
 export { ModelsSettings } from "./models/ModelsSettings";
 export { PronunciationSettings } from "./pronunciation/PronunciationSettings";
+export { PreprocessSettings } from "./preprocess/PreprocessSettings";
 
 // Individual setting components
 export { OutputDeviceSelector } from "./OutputDeviceSelector";

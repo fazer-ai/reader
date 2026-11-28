@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useId } from "react";
 import { SettingContainer } from "./SettingContainer";
 
 interface ToggleSwitchProps {
@@ -24,6 +24,10 @@ export const ToggleSwitch: React.FC<ToggleSwitchProps> = ({
   grouped = false,
   tooltipPosition = "top",
 }) => {
+  // The visible title and description live in SettingContainer, apart from
+  // the checkbox: hidden copies give it an accessible name and description.
+  const labelId = useId();
+  const descriptionId = useId();
   return (
     <SettingContainer
       title={label}
@@ -43,7 +47,17 @@ export const ToggleSwitch: React.FC<ToggleSwitchProps> = ({
           checked={checked}
           disabled={disabled || isUpdating}
           onChange={(e) => onChange(e.target.checked)}
+          aria-labelledby={labelId}
+          aria-describedby={description ? descriptionId : undefined}
         />
+        <span id={labelId} className="sr-only">
+          {label}
+        </span>
+        {description && (
+          <span id={descriptionId} className="sr-only">
+            {description}
+          </span>
+        )}
         <div className="relative w-11 h-6 bg-mid-gray/20 peer-focus:outline-none peer-focus:ring-4 peer-focus:ring-logo-primary rounded-full peer peer-checked:after:translate-x-full rtl:peer-checked:after:-translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:start-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-background-ui peer-disabled:opacity-50"></div>
       </label>
       {isUpdating && (

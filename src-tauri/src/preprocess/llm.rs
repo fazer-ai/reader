@@ -44,14 +44,22 @@ pub struct LlmPreprocessor {
     system_prompt: String,
 }
 
-/// Checks settings the user is about to save. Only enforced when enabled, so
-/// an incomplete config can be stored while preprocessing is off.
+const USERINFO_ERROR: &str =
+    "base_url must not contain a user name or password; use the API key field";
+
+/// Checks settings the user is about to save. A user name or password in
+/// the URL is refused on every save (it would sit in the webview-readable
+/// settings file). The rest is only enforced when enabled, so an
+/// incomplete config can be stored while preprocessing is off.
 /// `has_api_key`: whether a key will be sent (it is refused over plain http
 /// outside loopback).
 pub fn validate_settings(
     settings: &LlmPreprocessSettings,
     has_api_key: bool,
 ) -> Result<(), String> {
+    if crate::settings::url_has_userinfo(settings.base_url.trim()) {
+        return Err(USERINFO_ERROR.into());
+    }
     if !settings.enabled {
         return Ok(());
     }
@@ -85,9 +93,7 @@ pub fn resolve_api_key(
 fn preprocess_endpoint(base_url: &str, has_api_key: bool) -> Result<reqwest::Url, String> {
     let url = validate_endpoint(base_url, has_api_key.then_some("key"))?;
     if !url.username().is_empty() || url.password().is_some() {
-        return Err(
-            "base_url must not contain a user name or password; use the API key field".into(),
-        );
+        return Err(USERINFO_ERROR.into());
     }
     Ok(url)
 }
@@ -517,6 +523,22 @@ mod tests {
         }
         // A query string stays allowed (some gateways need it).
         assert!(validate_settings(&settings("https://gw.example/v1?tenant=a"), false).is_ok());
+    }
+
+    #[test]
+    fn credentials_in_the_url_are_refused_even_when_disabled() {
+        for url in [
+            "https://user:pw@llm.example.com/v1",
+            "https://user@llm.example.com/v1",
+            "user:pw@llm.example.com/v1",
+        ] {
+            let mut off = settings(url);
+            off.enabled = false;
+            assert!(validate_settings(&off, false).is_err(), "{url}");
+        }
+        let mut off = settings("https://llm.example.com/v1?q=a@b");
+        off.enabled = false;
+        assert!(validate_settings(&off, false).is_ok());
     }
 
     #[test]

@@ -282,6 +282,49 @@ pub fn llm_preprocess_key_account(base_url: &str) -> Option<String> {
     Some(format!("{LLM_PREPROCESS_API_KEY_ACCOUNT}:{hash}"))
 }
 
+/// Byte range of the `user[:password]@` part of `url`, if any. Works on
+/// the text (also for strings that do not parse as a URL, such as
+/// `user:pw@host/v1`): the authority runs from after `scheme://` (or the
+/// start) to the first `/`, `?` or `#`, and userinfo ends at its last `@`.
+fn url_userinfo_range(url: &str) -> Option<std::ops::Range<usize>> {
+    let start = match url.find("://") {
+        Some(i) if !url[..i].contains(['/', '?', '#', '@']) => i + 3,
+        _ => 0,
+    };
+    let authority_len = url[start..]
+        .find(['/', '?', '#'])
+        .unwrap_or(url.len() - start);
+    let at = url[start..start + authority_len].rfind('@')?;
+    Some(start..start + at + 1)
+}
+
+/// Whether `url` carries a user name or password.
+pub fn url_has_userinfo(url: &str) -> bool {
+    url_userinfo_range(url).is_some()
+}
+
+/// Removes a user name or password from the stored preprocessing URL
+/// (saved by a build that only checked it while preprocessing was on).
+/// Returns whether anything changed.
+pub fn scrub_preprocess_url_userinfo(settings: &mut serde_json::Value) -> bool {
+    let Some(base_url) = settings
+        .get_mut("llm_preprocess")
+        .and_then(|p| p.get_mut("base_url"))
+    else {
+        return false;
+    };
+    let Some(url) = base_url.as_str() else {
+        return false;
+    };
+    let Some(range) = url_userinfo_range(url) else {
+        return false;
+    };
+    let mut scrubbed = url.to_string();
+    scrubbed.replace_range(range, "");
+    *base_url = serde_json::Value::String(scrubbed);
+    true
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum LegacyKeyMigration {
     NothingToMigrate,
@@ -342,6 +385,9 @@ pub fn migrate_settings_file(app: &AppHandle) {
         return;
     };
     let before = value.clone();
+    if scrub_preprocess_url_userinfo(&mut value) {
+        warn!("Removed a user name or password from the LLM preprocessing URL");
+    }
     match migrate_legacy_preprocess_key(&mut value, crate::secrets::backend()) {
         LegacyKeyMigration::NothingToMigrate => {}
         LegacyKeyMigration::MovedToKeychain => {
@@ -882,6 +928,31 @@ mod tests {
         );
         assert_eq!(redact_url("not a url ?k=s3cret"), "<invalid url>");
         assert_eq!(redact_url(""), "");
+    }
+
+    #[test]
+    fn startup_scrubs_credentials_from_the_stored_url() {
+        let mut json = serde_json::json!({
+            "llm_preprocess": {"enabled": false, "model": "m",
+                               "base_url": "https://user:pw@llm.example.com:8443/v1?x=1"}
+        });
+        assert!(scrub_preprocess_url_userinfo(&mut json));
+        assert_eq!(
+            json["llm_preprocess"]["base_url"],
+            "https://llm.example.com:8443/v1?x=1"
+        );
+        let mut unparseable = serde_json::json!({
+            "llm_preprocess": {"base_url": "user:pw@llm.example.com/v1"}
+        });
+        assert!(scrub_preprocess_url_userinfo(&mut unparseable));
+        assert_eq!(
+            unparseable["llm_preprocess"]["base_url"],
+            "llm.example.com/v1"
+        );
+        let mut clean = serde_json::json!({
+            "llm_preprocess": {"base_url": "https://llm.example.com/v1?q=a@b"}
+        });
+        assert!(!scrub_preprocess_url_userinfo(&mut clean));
     }
 
     #[test]

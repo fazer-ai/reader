@@ -672,6 +672,26 @@ impl TTSManager {
         let current_sink = Arc::clone(&self.current_sink);
         let app_handle = self.app_handle.clone();
 
+        // The dictionary of this read, applied to each chunk after the LLM
+        // preprocessing (see `text_rules`). A preview from the dictionary
+        // screen brings its own rules and skips the Markdown renderer and
+        // the preprocessing, so the term arrives as typed.
+        let preview_rules = crate::pronunciation::PREVIEW.take(request_id);
+        let is_preview = preview_rules.is_some();
+        let selection_source: Arc<dyn SelectionSource> =
+            Arc::new(crate::actions::PlatformSelection::new(&app_handle));
+        // What is selected as the read is accepted, before the model loads
+        // (which can take a while): only a selection made since then is
+        // continued with.
+        let baseline = if !is_preview
+            && crate::actions::clean_selection_supported()
+            && get_settings(&app_handle).tts_continue_with_selection
+        {
+            continuation::Baseline::capture(&selection_source, normalize_text_for_tts)
+        } else {
+            continuation::Baseline::unknown()
+        };
+
         thread::spawn(move || {
             let started_at = Instant::now();
 
@@ -777,12 +797,6 @@ impl TTSManager {
             let tts_settings = get_settings(&app_handle);
             let tts_speed = tts_settings.tts_speed;
             let shorten_first_chunk = tts_settings.tts_shorten_first_chunk;
-            // The dictionary of this read, applied to each chunk after the
-            // LLM preprocessing (see `text_rules`). A preview from the
-            // dictionary screen brings its own rules and skips the Markdown
-            // renderer and the preprocessing, so the term arrives as typed.
-            let preview_rules = crate::pronunciation::PREVIEW.take(request_id);
-            let is_preview = preview_rules.is_some();
             let normalized_text = if is_preview {
                 text.trim().to_string()
             } else {
@@ -833,19 +847,6 @@ impl TTSManager {
                 }
                 return;
             }
-
-            let selection_source: Arc<dyn SelectionSource> =
-                Arc::new(crate::actions::PlatformSelection::new(&app_handle));
-            // What is selected as the read begins: only a selection made
-            // since then is continued with.
-            let baseline = if !is_preview
-                && crate::actions::clean_selection_supported()
-                && tts_settings.tts_continue_with_selection
-            {
-                continuation::Baseline::capture(&selection_source, normalize_text_for_tts)
-            } else {
-                continuation::Baseline::unknown()
-            };
 
             let _stream = match open_output_stream(&app_handle) {
                 Ok(s) => s,

@@ -46,6 +46,9 @@ const STALE_TMP_AGE: Duration = Duration::from_secs(60 * 60);
 const SWEEP_INTERVAL: Duration = Duration::from_secs(60 * 60);
 /// An entry's header (magic, version, creation time) fits in this.
 const HEADER_BYTES: usize = 128;
+/// Largest entry written or read back: a rewritten chunk takes a few KB,
+/// so anything bigger at a key was not written by this cache.
+const MAX_ENTRY_BYTES: u64 = 256 * 1024;
 
 /// What identifies a preprocessing result besides the text.
 pub struct KeyParts<'a> {
@@ -221,13 +224,16 @@ impl PreprocessCache {
     /// the last two are deleted). A hit marks the entry as recently used.
     pub fn get(&self, key: &str) -> Option<String> {
         let path = self.entry_path(key)?;
-        let raw = match fs::read(&path) {
-            Ok(raw) => raw,
-            Err(_) => return None,
+        let raw = match read_entry(&path) {
+            EntryRead::Bytes(raw) => Some(raw),
+            EntryRead::Missing => return None,
+            EntryRead::Unusable => None,
         };
-        let Some((created, text)) = parse_entry(&raw) else {
-            let removed = self.remove_if(&path, |path| {
-                fs::read(path).is_ok_and(|raw| parse_entry(&raw).is_none())
+        let Some((created, text)) = raw.as_deref().and_then(parse_entry) else {
+            let removed = self.remove_if(&path, |path| match read_entry(path) {
+                EntryRead::Bytes(raw) => parse_entry(&raw).is_none(),
+                EntryRead::Unusable => true,
+                EntryRead::Missing => false,
             });
             if removed {
                 log::warn!("Removed an unreadable preprocessing cache entry");
@@ -276,6 +282,10 @@ impl PreprocessCache {
         fs::create_dir_all(&self.dir)?;
         let body = format!("{MAGIC}\n{FORMAT_VERSION}\n{}\n{text}", now_secs());
         let needed = body.len() as u64;
+        if needed > MAX_ENTRY_BYTES {
+            log::debug!("A preprocessing result too large to cache was not stored");
+            return Ok(());
+        }
         // Room first: evict down to what leaves space for this entry, and
         // skip the write when files that cannot be deleted keep the cache
         // full.
@@ -479,7 +489,7 @@ pub fn shared(app: &tauri::AppHandle) -> Option<Arc<PreprocessCache>> {
 fn read_created(path: &Path) -> Option<u64> {
     use std::io::Read;
     let mut header = Vec::with_capacity(HEADER_BYTES);
-    fs::File::open(path)
+    open_regular(path)
         .ok()?
         .take(HEADER_BYTES as u64)
         .read_to_end(&mut header)
@@ -490,6 +500,55 @@ fn read_created(path: &Path) -> Option<u64> {
         return None;
     }
     lines.next()?.parse().ok()
+}
+
+/// What reading an entry file found.
+enum EntryRead {
+    Bytes(Vec<u8>),
+    Missing,
+    /// Not a regular file, or larger than [`MAX_ENTRY_BYTES`]: never read
+    /// whole.
+    Unusable,
+}
+
+/// Opens `path` only if it is a regular file (a FIFO or a device at a key
+/// is never opened, so a read cannot hang on it). `Err` of kind
+/// `InvalidData` when it is something else.
+fn open_regular(path: &Path) -> std::io::Result<fs::File> {
+    let not_regular = || std::io::Error::new(std::io::ErrorKind::InvalidData, "not a regular file");
+    if !fs::symlink_metadata(path)?.is_file() {
+        return Err(not_regular());
+    }
+    let file = fs::File::open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(not_regular());
+    }
+    Ok(file)
+}
+
+/// An entry file, read up to [`MAX_ENTRY_BYTES`].
+fn read_entry(path: &Path) -> EntryRead {
+    use std::io::Read;
+    let file = match open_regular(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::InvalidData => return EntryRead::Unusable,
+        Err(_) => return EntryRead::Missing,
+    };
+    if file.metadata().is_ok_and(|m| m.len() > MAX_ENTRY_BYTES) {
+        return EntryRead::Unusable;
+    }
+    let mut raw = Vec::new();
+    if file
+        .take(MAX_ENTRY_BYTES + 1)
+        .read_to_end(&mut raw)
+        .is_err()
+    {
+        return EntryRead::Missing;
+    }
+    if raw.len() as u64 > MAX_ENTRY_BYTES {
+        return EntryRead::Unusable;
+    }
+    EntryRead::Bytes(raw)
 }
 
 /// `(created_at_secs, text)` of an entry file, `None` if it is not one of
@@ -715,6 +774,45 @@ mod tests {
             .unwrap();
         cache.sweep_expired();
         assert!(!in_flight.exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn oversized_and_irregular_files_at_a_key_are_never_read_whole() {
+        let dir = temp_dir("irregular");
+        let cache = PreprocessCache::new(dir.clone());
+        fs::create_dir_all(&dir).unwrap();
+        // A valid header, then far more than an entry can hold.
+        let big = cache_key("grande", &parts("p", "m", ORIGIN));
+        let big_path = cache.entry_path(&big).unwrap();
+        let mut body = format!("{MAGIC}\n{FORMAT_VERSION}\n{}\n", now_secs()).into_bytes();
+        body.resize(4 * 1024 * 1024, b'a');
+        fs::write(&big_path, body).unwrap();
+        assert_eq!(cache.get(&big), None);
+        assert!(!big_path.exists(), "an oversized file is removed");
+        // A FIFO is never opened: the read would wait for a writer.
+        let fifo = cache_key("fila", &parts("p", "m", ORIGIN));
+        let fifo_path = cache.entry_path(&fifo).unwrap();
+        let made = std::process::Command::new("mkfifo")
+            .arg(&fifo_path)
+            .status()
+            .is_ok_and(|s| s.success());
+        if made {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let reader = PreprocessCache::new(dir.clone());
+            let key = fifo.clone();
+            std::thread::spawn(move || {
+                let _ = tx.send(reader.get(&key));
+            });
+            let got = rx
+                .recv_timeout(Duration::from_secs(2))
+                .expect("the lookup hung on a FIFO");
+            assert_eq!(got, None);
+        }
+        // Results too large to cache are not stored.
+        let huge = cache_key("enorme", &parts("p", "m", ORIGIN));
+        cache.put(&huge, &"b".repeat(512 * 1024));
+        assert!(!cache.entry_path(&huge).unwrap().exists());
         let _ = fs::remove_dir_all(&dir);
     }
 

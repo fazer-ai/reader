@@ -333,13 +333,13 @@ fn body_kind(content_type: Option<&str>) -> BodyKind {
         .map(|value| value.trim().to_ascii_lowercase())
         .unwrap_or_default();
     match essence.as_str() {
-        // No type, or a generic one: sniffed for a WAV header.
-        ""
-        | "audio/pcm"
-        | "audio/l16"
-        | "audio/raw"
-        | "audio/x-raw"
-        | "application/octet-stream" => BodyKind::Pcm,
+        // No type, or a generic one: sniffed for a WAV header. Not
+        // audio/L16: it is big-endian and declares its own rate and
+        // channels (RFC 2586), so it goes the way of any other format, to
+        // the WAV retry.
+        "" | "audio/pcm" | "audio/raw" | "audio/x-raw" | "application/octet-stream" => {
+            BodyKind::Pcm
+        }
         "audio/wav" | "audio/x-wav" | "audio/wave" | "audio/vnd.wave" => BodyKind::Wav,
         other if other.starts_with("audio/") => BodyKind::OtherAudio,
         _ => BodyKind::NotAudio,
@@ -1738,6 +1738,26 @@ mod tests {
         let mut engine = engine_for(&url);
         let (result, pieces) = stream_with(&mut engine, &|| true);
         result.unwrap();
+        assert_eq!(pieces[0].1.len(), 2400);
+        assert_eq!(requested_format(&served.recv().unwrap()), "pcm");
+        assert_eq!(requested_format(&served.recv().unwrap()), "wav");
+        assert!(!engine.streams());
+    }
+
+    #[test]
+    fn l16_is_retried_as_wav_not_read_as_little_endian_pcm() {
+        // Big-endian stereo at 48 kHz, as RFC 2586 declares it.
+        let (url, served) = scripted_server(vec![
+            Scripted::ok(
+                "audio/L16; rate=48000; channels=2",
+                vec![(Duration::ZERO, vec![0x12, 0x34, 0x56, 0x78].repeat(600))],
+            ),
+            Scripted::ok("audio/wav", vec![(Duration::ZERO, silence_wav())]),
+        ]);
+        let mut engine = engine_for(&url);
+        let (result, pieces) = stream_with(&mut engine, &|| true);
+        result.unwrap();
+        assert_eq!(pieces.len(), 1, "only the WAV reaches the player");
         assert_eq!(pieces[0].1.len(), 2400);
         assert_eq!(requested_format(&served.recv().unwrap()), "pcm");
         assert_eq!(requested_format(&served.recv().unwrap()), "wav");

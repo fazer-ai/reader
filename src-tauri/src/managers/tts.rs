@@ -462,6 +462,29 @@ impl TTSManager {
         }
     }
 
+    /// The config of `model_id`'s engine changes (the remote engine is saved
+    /// or removed). When that engine is selected or loaded, this follows the
+    /// protocol of `switch_model`: the active read is stopped, `apply` runs
+    /// under the dispatch gate and the slot is invalidated whatever `apply`
+    /// returned, so once this returns no chunk reaches the previous server
+    /// or key and the next load reads the new config. Otherwise `apply`
+    /// just runs. Blocks until the chunk in flight finishes; call it off the
+    /// async runtime, holding the remote config lock (the selection cannot
+    /// change meanwhile).
+    pub fn reconfigure_engine<T>(&self, model_id: &str, apply: impl FnOnce() -> T) -> T {
+        let affected = selected_model_id(&self.app_handle) == model_id
+            || self.loaded_model_id().as_deref() == Some(model_id);
+        if !affected {
+            return apply();
+        }
+        let (out, generation) = {
+            let _pending = self.begin_switch();
+            self.slot.reconfigure(apply)
+        };
+        self.emit_unloaded(generation);
+        out
+    }
+
     /// Stops the active read and marks a switch pending, then releases the
     /// request lock. Reads are refused until the returned guard drops.
     fn begin_switch(&self) -> crate::managers::request_state::SwitchPending<'_> {

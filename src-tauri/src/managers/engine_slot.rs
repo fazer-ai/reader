@@ -161,6 +161,18 @@ impl<E> EngineSlot<E> {
         }
     }
 
+    /// The engine's config changes (the remote engine is saved or removed):
+    /// like [`EngineSlot::switch`], runs `apply` under the gate's write side
+    /// and then invalidates the slot, whatever `apply` returned (a failed
+    /// removal may have written part of its change). Waits for the synthesis
+    /// in flight; once this returns, no synthesis reaches the previous server
+    /// or key, and the next load reads the new config.
+    pub fn reconfigure<T>(&self, apply: impl FnOnce() -> T) -> (T, u64) {
+        let _write = self.gate.write().unwrap_or_else(|p| p.into_inner());
+        let out = apply();
+        (out, self.invalidate())
+    }
+
     /// Waits for a load of the current generation, giving up when
     /// `cancelled` turns true (checked every `poll`) or after `timeout`.
     pub fn wait_for_load(
@@ -668,6 +680,89 @@ mod tests {
             "old engine synthesized after the switch returned: {log:?}"
         );
         assert!(log[..switched_at].contains(&Event::SynthesisStarted(old)));
+    }
+
+    /// A read is going on the remote engine with config A when config B is
+    /// saved. The chunk in flight passed its final check and lost the CPU
+    /// right before synthesizing. Once the save returns, no chunk may be
+    /// synthesized with A: the rest of the read uses an engine built from B.
+    #[test]
+    fn no_synthesis_with_the_old_remote_config_after_a_save_returns() {
+        let config = Arc::new(std::sync::Mutex::new("server-a"));
+        let slot = Arc::new(EngineSlot::new());
+        let first = slot.begin_load().unwrap();
+        slot.publish(first, "remote".into(), vec![], Engine("server-a"))
+            .unwrap();
+        slot.end_load(first);
+
+        #[derive(Debug, PartialEq)]
+        enum Step {
+            Synthesized(&'static str),
+            SaveReturned,
+        }
+        let log = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let passed_check = Arc::new(std::sync::Barrier::new(2));
+
+        let reader = {
+            let slot = Arc::clone(&slot);
+            let config = Arc::clone(&config);
+            let log = Arc::clone(&log);
+            let passed_check = Arc::clone(&passed_check);
+            thread::spawn(move || {
+                let mut generation = first;
+                let mut paused = false;
+                let mut with_b = 0;
+                while with_b < 3 {
+                    let c = match slot.checkout(generation) {
+                        Checkout::Ready(c) => c,
+                        Checkout::Busy => continue,
+                        Checkout::Stale => {
+                            // The next chunk loads the engine again, from
+                            // the config on disk.
+                            let Some(g) = slot.begin_load() else {
+                                generation = slot.generation();
+                                continue;
+                            };
+                            let name = *config.lock().unwrap();
+                            let _ = slot.publish(g, "remote".into(), vec![], Engine(name));
+                            slot.end_load(g);
+                            generation = g;
+                            continue;
+                        }
+                    };
+                    let Some(permit) = slot.dispatch(c.generation) else {
+                        slot.give_back(c);
+                        continue;
+                    };
+                    if !paused {
+                        paused = true;
+                        passed_check.wait();
+                        thread::sleep(Duration::from_millis(80));
+                    }
+                    let name = c.engine().0;
+                    log.lock().unwrap().push(Step::Synthesized(name));
+                    if name == "server-b" {
+                        with_b += 1;
+                    }
+                    thread::sleep(Duration::from_millis(2));
+                    drop(permit);
+                    slot.give_back(c);
+                }
+            })
+        };
+
+        passed_check.wait();
+        slot.reconfigure(|| *config.lock().unwrap() = "server-b");
+        log.lock().unwrap().push(Step::SaveReturned);
+        reader.join().unwrap();
+
+        let log = log.lock().unwrap();
+        let saved_at = log.iter().position(|s| *s == Step::SaveReturned).unwrap();
+        assert!(
+            !log[saved_at + 1..].contains(&Step::Synthesized("server-a")),
+            "a chunk went to the old server after the save returned: {log:?}"
+        );
+        assert!(log[saved_at + 1..].contains(&Step::Synthesized("server-b")));
     }
 
     #[test]

@@ -53,21 +53,33 @@ pub async fn save_remote_engine_config(
     tts_manager: State<'_, Arc<TTSManager>>,
     input: RemoteConfigInput,
 ) -> Result<RemoteConfigView, UiError> {
-    let view = {
+    let model_manager = Arc::clone(model_manager.inner());
+    let tts = Arc::clone(tts_manager.inner());
+    let app = app_handle.clone();
+    // The credential store may block, and the engine change waits for the
+    // chunk in flight: a blocking thread, not the runtime.
+    let view = tauri::async_runtime::spawn_blocking(move || {
         // Saves, removals, tests and model selection apply one at a time.
         let _guard = REMOTE_CONFIG_LOCK.lock().unwrap_or_else(|p| p.into_inner());
-        let config = remote_config::save_config(
-            &model_manager.openai_compatible_dir(),
-            &input,
-            &KeyringStore,
-        )?;
-        model_manager.refresh_openai_compatible();
-        drop_remote_engine(&app_handle, &tts_manager)?;
-        if selected_model_id(&app_handle) == OPENAI_COMPATIBLE_DIR {
-            tts_manager.initiate_model_load();
+        // Written under the dispatch gate, with the active read stopped and
+        // the engine invalidated: no chunk goes to the previous server or
+        // key once this returns, and the next load reads the new config.
+        let config = tts.reconfigure_engine(OPENAI_COMPATIBLE_DIR, || {
+            let config = remote_config::save_config(
+                &model_manager.openai_compatible_dir(),
+                &input,
+                &KeyringStore,
+            )?;
+            model_manager.refresh_openai_compatible();
+            Ok::<_, UiError>(config)
+        })?;
+        if selected_model_id(&app) == OPENAI_COMPATIBLE_DIR {
+            tts.initiate_model_load();
         }
-        config.view()
-    };
+        Ok::<_, UiError>(config.view())
+    })
+    .await
+    .map_err(internal)??;
     notify_models_changed(&app_handle, &tts_manager);
     Ok(view)
 }
@@ -79,20 +91,27 @@ pub async fn remove_remote_engine_config(
     model_manager: State<'_, Arc<ModelManager>>,
     tts_manager: State<'_, Arc<TTSManager>>,
 ) -> Result<(), UiError> {
-    {
+    let model_manager = Arc::clone(model_manager.inner());
+    let tts = Arc::clone(tts_manager.inner());
+    tauri::async_runtime::spawn_blocking(move || {
         let _guard = REMOTE_CONFIG_LOCK.lock().unwrap_or_else(|p| p.into_inner());
-        // Fails without changes when the key cannot be deleted, so the screen
-        // keeps the config and the person can retry.
-        remote_config::remove_all(&model_manager.openai_compatible_dir(), &KeyringStore)?;
-        model_manager.refresh_openai_compatible();
-        drop_remote_engine(&app_handle, &tts_manager)?;
-        // Selection moves to a local model, or to nothing when there is none.
-        if let Some(selected) = model_manager.reconcile_selection() {
-            if !selected.is_empty() {
-                tts_manager.initiate_model_load();
-            }
+        // Same protocol as a save (see above). The selection moves to a
+        // local model, or to nothing when there is none, before reads are
+        // admitted again.
+        let selected = tts.reconfigure_engine(OPENAI_COMPATIBLE_DIR, || {
+            // Fails without changes when the key cannot be deleted, so the
+            // screen keeps the config and the person can retry.
+            remote_config::remove_all(&model_manager.openai_compatible_dir(), &KeyringStore)?;
+            model_manager.refresh_openai_compatible();
+            Ok::<_, UiError>(model_manager.reconcile_selection())
+        })?;
+        if selected.is_some_and(|s| !s.is_empty()) {
+            tts.initiate_model_load();
         }
-    }
+        Ok::<_, UiError>(())
+    })
+    .await
+    .map_err(internal)??;
     notify_models_changed(&app_handle, &tts_manager);
     Ok(())
 }
@@ -124,23 +143,6 @@ pub async fn test_remote_engine_config(
         audio_secs: result.samples.len() as f32 / result.sample_rate as f32,
         elapsed_ms,
     })
-}
-
-/// Stop and unload the engine when the remote engine is selected or loaded,
-/// so no further text goes out with the previous URL or key.
-///
-/// INTEGRATION: once the engine slot carries a generation counter (frente A),
-/// this is the point where saving or removing the remote config must bump
-/// that generation, so a load still in flight or an engine checked out by a
-/// synthesis is discarded instead of published or returned.
-fn drop_remote_engine(app_handle: &AppHandle, tts_manager: &TTSManager) -> Result<(), UiError> {
-    if selected_model_id(app_handle).as_str() == OPENAI_COMPATIBLE_DIR
-        || tts_manager.loaded_model_id().as_deref() == Some(OPENAI_COMPATIBLE_DIR)
-    {
-        tts_manager.cancel_and_maybe_unload();
-        tts_manager.unload_model().map_err(internal)?;
-    }
-    Ok(())
 }
 
 fn notify_models_changed(app_handle: &AppHandle, tts_manager: &TTSManager) {

@@ -276,7 +276,11 @@ impl LlmPreprocessor {
             .filter(|p| !p.trim().is_empty())
             .unwrap_or(DEFAULT_SYSTEM_PROMPT)
             .to_string();
-        let extra_params = parse_extra_params(&settings.extra_params)?;
+        // Built for a read, whose errors are logged: a config saved before
+        // the allowlist may hold any key (a credential, private text), so
+        // the error names none. The settings screen shows the named one.
+        let extra_params = parse_extra_params(&settings.extra_params)
+            .map_err(|_| "extra_params has an entry that is not allowed".to_string())?;
         let model = settings.model.trim().to_string();
         Ok(Self {
             client,
@@ -727,6 +731,31 @@ mod tests {
         ] {
             assert!(parse_extra_params(refused).is_err(), "{refused}");
         }
+    }
+
+    /// A config saved before the allowlist may hold any key. Building the
+    /// preprocessor for a read (whose error is logged) must not echo it:
+    /// the key could be a credential or private text.
+    #[test]
+    fn playback_error_for_a_saved_invalid_key_does_not_name_it() {
+        let mut s = settings("http://127.0.0.1:11434/v1");
+        for bad in [
+            r#"{"sk-proj-SECRETSECRET": 1}"#,
+            r#"{"top_p": 0.5, "sk-proj-SECRETSECRET": true}"#,
+            r#"{"sk-proj-SECRETSECRET": {"nested": 1}}"#,
+        ] {
+            s.extra_params = bad.into();
+            let Err(err) = LlmPreprocessor::from_settings(&s, None) else {
+                panic!("{bad} must be refused");
+            };
+            assert!(!err.contains("SECRET") && !err.contains("sk-"), "{err}");
+        }
+        // A known key with a bad value is not named either.
+        s.extra_params = r#"{"top_p": 7}"#.into();
+        let Err(err) = LlmPreprocessor::from_settings(&s, None) else {
+            panic!("top_p 7 must be refused");
+        };
+        assert!(!err.contains("top_p"), "{err}");
     }
 
     /// OpenAI keeps completions for its dashboard unless told not to.

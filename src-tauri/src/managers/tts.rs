@@ -3769,10 +3769,17 @@ impl Protected<'_> {
         let Some(base) = self.base(slice) else {
             return false;
         };
-        let at = base + idx;
-        self.spans
-            .iter()
-            .any(|(start, end)| *start < at && at < *end)
+        self.containing(base + idx).is_some()
+    }
+
+    /// The span `at` falls strictly inside. The spans are sorted and merged
+    /// (see [`merge_overlapping_spans`]), so this is a binary search: the
+    /// splitter asks at nearly every character, and a long selection can
+    /// hold thousands of spans.
+    fn containing(&self, at: usize) -> Option<(usize, usize)> {
+        let after = self.spans.partition_point(|(start, _)| *start < at);
+        let (start, end) = *self.spans.get(after.checked_sub(1)?)?;
+        (start < at && at < end).then_some((start, end))
     }
 
     /// `idx` moved to the end of the protected span it falls inside.
@@ -3780,10 +3787,7 @@ impl Protected<'_> {
         let Some(base) = self.base(slice) else {
             return idx;
         };
-        let at = base + idx;
-        self.spans
-            .iter()
-            .find(|(start, end)| *start < at && at < *end)
+        self.containing(base + idx)
             .map_or(idx, |(_, end)| (end - base).min(slice.len()))
     }
 }
@@ -4283,10 +4287,60 @@ mod tests {
                 }
             }
         }
+        // A version and the word that marks it stay together at either side
+        // of the cut point (the space after "Version" at byte 319 or 321).
+        for pad in [156, 157] {
+            let text = format!(
+                "{}Version 1.250 is ready. {}",
+                "a ".repeat(pad),
+                "x ".repeat(20)
+            );
+            let chunks = split_text_with_limits(&text, false, BUFFERED_CHUNK_LIMITS, &[], true);
+            let read: Vec<String> = chunks
+                .iter()
+                .map(|c| crate::text_rules::apply_text_rules(c, &rules))
+                .collect();
+            assert!(
+                read.iter().any(|c| c.contains("Version 1.250 is ready.")),
+                "version split at pad {pad}: {read:?}"
+            );
+        }
         // Without pt-BR the same text may be cut anywhere a space allows.
         let text = format!("{}R$ 10 e fim.", "a ".repeat(159));
         let plain = split_text_with_limits(&text, false, BUFFERED_CHUNK_LIMITS, &[], false);
         assert!(plain.iter().any(|c| c.ends_with("R$")), "{plain:?}");
+    }
+
+    /// Ten thousand amounts give ten thousand protected spans. Finding the
+    /// span at a cut point is a binary search, and the span patterns avoid
+    /// the slow Unicode word boundary, so splitting grows linearly with the
+    /// selection: ten times the text takes about ten times as long, not a
+    /// hundred. Every amount is still read whole.
+    #[test]
+    fn many_protected_spans_split_in_linear_time() {
+        let split = |n: usize| {
+            let text = "O preço é R$ 10 por item. ".repeat(n);
+            let started = std::time::Instant::now();
+            let chunks = split_text_with_limits(&text, true, BUFFERED_CHUNK_LIMITS, &[], true);
+            (started.elapsed(), chunks)
+        };
+        split(10); // compile the patterns outside the measurement
+        let (small, _) = split(1_000);
+        let (large, chunks) = split(10_000);
+        assert!(
+            large < small * 30 && large < std::time::Duration::from_secs(2),
+            "1,000 amounts took {small:?}, 10,000 took {large:?}"
+        );
+        let rules = crate::text_rules::TextRules::none().normalizing_pt_br(true);
+        let read = chunks
+            .iter()
+            .map(|c| crate::text_rules::apply_text_rules(c, &rules))
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert_eq!(
+            read.matches("O preço é dez reais por item.").count(),
+            10_000
+        );
     }
 
     /// Dotted tokens with several dots (`1.2.3`) give overlapping spans

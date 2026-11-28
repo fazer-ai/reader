@@ -40,12 +40,17 @@ const MODEL_LOAD_WAIT_POLL: Duration = Duration::from_millis(50);
 /// Matches the crossfade length used by tts-rs for sub-chunk blending.
 const CROSSFADE_SAMPLES: usize = 240;
 
+/// `generation`: the engine slot generation the event belongs to. Events
+/// can arrive out of order (a load descheduled before announcing itself,
+/// then superseded by a switch whose load already finished), so the UI
+/// drops any event older than the newest one it applied.
 #[derive(Clone, Debug, Serialize)]
 pub struct ModelStateEvent {
     pub event_type: String,
     pub model_id: Option<String>,
     pub model_name: Option<String>,
     pub error: Option<String>,
+    pub generation: u64,
 }
 
 #[repr(u8)]
@@ -150,6 +155,7 @@ impl TTSManager {
                                         model_id: None,
                                         model_name: None,
                                         error: None,
+                                        generation: slot_clone.generation(),
                                     },
                                 );
                                 info!("TTS model unloaded due to inactivity");
@@ -305,6 +311,7 @@ impl TTSManager {
                     model_id: Some(model_id.clone()),
                     model_name: Some(model_name.clone()),
                     error: None,
+                    generation: load_generation,
                 },
             );
             let num_threads = infer_kokoro_thread_count();
@@ -369,6 +376,7 @@ impl TTSManager {
                         model_id: Some(model_id.clone()),
                         model_name: Some(model_name),
                         error: Some(error_msg.clone()),
+                        generation: load_generation,
                     },
                 );
                 let _ = app_handle.emit("tts-error", error_msg);
@@ -380,6 +388,7 @@ impl TTSManager {
                         model_id: None,
                         model_name: None,
                         error: None,
+                        generation: slot.generation(),
                     },
                 );
             } else {
@@ -391,6 +400,7 @@ impl TTSManager {
                         model_id: Some(model_id.clone()),
                         model_name: Some(model_name),
                         error: None,
+                        generation: load_generation,
                     },
                 );
             }
@@ -463,6 +473,7 @@ impl TTSManager {
                 model_id: None,
                 model_name: None,
                 error: None,
+                generation: self.slot.generation(),
             },
         );
     }
@@ -532,7 +543,7 @@ impl TTSManager {
     /// Also invalidates any load in flight and any checked-out engine.
     pub fn unload_model(&self) -> Result<()> {
         debug!("Unloading TTS model");
-        self.slot.invalidate();
+        let unloaded_generation = self.slot.invalidate();
         let _ = self.app_handle.emit(
             "model-state-changed",
             ModelStateEvent {
@@ -540,6 +551,7 @@ impl TTSManager {
                 model_id: None,
                 model_name: None,
                 error: None,
+                generation: unloaded_generation,
             },
         );
         info!("TTS model unloaded");

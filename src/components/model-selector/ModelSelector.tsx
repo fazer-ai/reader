@@ -7,13 +7,10 @@ import { useModelStore } from "../../stores/modelStore";
 import ModelStatusButton from "./ModelStatusButton";
 import ModelDropdown from "./ModelDropdown";
 import DownloadProgressDisplay from "./DownloadProgressDisplay";
-
-interface ModelStateEvent {
-  event_type: string;
-  model_id?: string;
-  model_name?: string;
-  error?: string;
-}
+import {
+  createModelStateFilter,
+  type ModelStateEvent,
+} from "../../lib/utils/modelStateEvents";
 
 type ModelStatus =
   | "ready"
@@ -72,10 +69,13 @@ const ModelSelector: React.FC<ModelSelectorProps> = ({ onError }) => {
   }, [currentModel]);
 
   useEffect(() => {
-    // Listen for model loading lifecycle events
+    // Listen for model loading lifecycle events, dropping superseded ones
+    // (a stale load's late "loading_started" would stick on Loading).
+    const isCurrent = createModelStateFilter();
     const modelStateUnlisten = listen<ModelStateEvent>(
       "model-state-changed",
       (event) => {
+        if (!isCurrent(event.payload)) return;
         const { event_type, error } = event.payload;
         switch (event_type) {
           case "loading_started":

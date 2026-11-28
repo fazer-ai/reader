@@ -52,11 +52,11 @@ function App() {
         const message =
           typeof event.payload === "string"
             ? event.payload
-            : "Text-to-speech failed.";
+            : i18n.t("errors.ttsFailed");
         toast.error(message);
       }),
       listen("tts-no-selection", () => {
-        toast.error("Select text first, then press the shortcut.");
+        toast.error(i18n.t("errors.noSelection"));
       }),
     ]);
 
@@ -119,11 +119,17 @@ function App() {
 
   const checkOnboardingStatus = async () => {
     try {
-      // Check if they have any models available
-      const result = await commands.hasAnyModelsAvailable();
-      const hasModels = result.status === "ok" && result.data;
+      // Returning users have a usable model selected. A usable model with
+      // nothing selected is the remote engine alone (it is never selected
+      // automatically), so the model step still runs to let the user pick it.
+      const [available, current] = await Promise.all([
+        commands.hasAnyModelsAvailable(),
+        commands.getCurrentModel(),
+      ]);
+      const hasModels = available.status === "ok" && available.data;
+      const hasSelection = current.status === "ok" && current.data !== "";
 
-      if (hasModels) {
+      if (hasModels && hasSelection) {
         // Returning user - but check if they need to grant permissions on macOS
         setIsReturningUser(true);
         if (platform() === "macos") {

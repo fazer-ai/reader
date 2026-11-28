@@ -504,6 +504,12 @@ impl TTSManager {
         self.maybe_unload_immediately("cancellation");
     }
 
+    /// Current generation of the engine slot, for events that are not part
+    /// of a load's lifecycle.
+    pub fn engine_generation(&self) -> u64 {
+        self.slot.generation()
+    }
+
     pub fn is_model_loaded(&self) -> bool {
         self.slot.loaded().is_some()
     }

@@ -13,14 +13,18 @@ export interface ModelStateEvent {
  * (switch, unload) emits `unloaded`, then its load emits `loading_started`
  * and finally `loaded` or `loading_failed`.
  */
-function phase(eventType: string): number {
+function phase(eventType: string): number | null {
   switch (eventType) {
     case "unloaded":
       return 0;
     case "loading_started":
       return 1;
-    default:
+    case "loaded":
+    case "loading_failed":
       return 2;
+    default:
+      // Not part of a load's lifecycle (e.g. `models_changed`).
+      return null;
   }
 }
 
@@ -39,6 +43,8 @@ export function createModelStateFilter(): (event: ModelStateEvent) => boolean {
   return (event) => {
     if (typeof event.generation !== "number") return true;
     const eventPhase = phase(event.event_type);
+    // Accepted without moving the order: it says nothing about the load.
+    if (eventPhase === null) return true;
     if (
       event.generation < newestGeneration ||
       (event.generation === newestGeneration && eventPhase < newestPhase)

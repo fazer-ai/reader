@@ -20,11 +20,8 @@ export const ShowCloseButton: React.FC<ShowCloseButtonProps> = React.memo(
         checked={showCloseButtonEnabled}
         onChange={(enabled) => updateSetting("show_close_button", enabled)}
         isUpdating={isUpdating("show_close_button")}
-        label={t("settings.general.showCloseButton.label", "Show Close Button")}
-        description={t(
-          "settings.general.showCloseButton.description",
-          "Shows a red close button on the processing and playing screens",
-        )}
+        label={t("settings.general.showCloseButton.label")}
+        description={t("settings.general.showCloseButton.description")}
         descriptionMode={descriptionMode}
         grouped={grouped}
       />

@@ -7,6 +7,7 @@
 
 mod kokoro;
 pub mod openai_compatible;
+pub mod remote_config;
 
 use std::path::{Path, PathBuf};
 

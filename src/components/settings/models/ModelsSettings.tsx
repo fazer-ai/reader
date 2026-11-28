@@ -7,6 +7,7 @@ import { ModelCard } from "@/components/onboarding";
 import { useModelStore } from "@/stores/modelStore";
 import { LANGUAGES } from "@/lib/constants/languages.ts";
 import type { ModelInfo } from "@/bindings";
+import { RemoteEngineSettings } from "./RemoteEngineSettings";
 
 const SUPPORTED_ENGINE_TYPES: ModelInfo["engine_type"][] = [
   "Kokoro",
@@ -369,6 +370,13 @@ export const ModelsSettings: React.FC = () => {
             {t("settings.models.noModelsMatch")}
           </div>
         )}
+
+        <div className="space-y-3">
+          <h2 className="text-sm font-medium text-text/60">
+            {t("settings.models.remoteEngine.section")}
+          </h2>
+          <RemoteEngineSettings />
+        </div>
       </div>
     </div>
   );

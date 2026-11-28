@@ -25,10 +25,16 @@
       "accuracy": "precisión",
       "speed": "velocidad"
     },
-    "models": {},
+    "models": {
+      "openai-compatible": {
+        "name": "Remote server",
+        "description": "Voice from an OpenAI-compatible server"
+      }
+    },
     "errors": {
       "loadModels": "Error al cargar los modelos disponibles",
-      "downloadModel": "Error al descargar el modelo: {{error}}"
+      "downloadModel": "Error al descargar el modelo: {{error}}",
+      "selectModel": "Couldn't select the model. Try again."
     },
     "permissions": {
       "title": "Permisos Requeridos",
@@ -45,7 +51,8 @@
         "checkFailed": "Error al verificar permisos. Por favor, inténtalo de nuevo.",
         "requestFailed": "Error al solicitar permiso. Por favor, inténtalo de nuevo."
       }
-    }
+    },
+    "readyModels": "Ready to use"
   },
   "modelSelector": {
     "custom": "Personalizado",
@@ -72,6 +79,11 @@
       "singleLanguage": "Solo admite este idioma",
       "multiLanguage": "Multiidioma",
       "languageOnly": "Solo {{language}}"
+    },
+    "errors": {
+      "checkStatus": "Failed to check model status",
+      "load": "Failed to load model",
+      "switch": "Failed to switch model"
     }
   },
   "settings": {
@@ -123,6 +135,10 @@
         "searchPlaceholder": "Buscar idiomas...",
         "noResults": "No se encontraron idiomas",
         "auto": "Auto"
+      },
+      "showCloseButton": {
+        "label": "Show Close Button",
+        "description": "Shows a red close button on the processing and playing screens"
       }
     },
     "models": {
@@ -142,7 +158,83 @@
         "allLanguages": "Todos los idiomas"
       },
       "noModelsMatch": "Ningún modelo coincide con este filtro.",
-      "searchPlaceholder": "Buscar modelos"
+      "searchPlaceholder": "Buscar modelos",
+      "remoteEngine": {
+        "section": "Remote server",
+        "title": "OpenAI-compatible server",
+        "description": "Use a speech server that implements /v1/audio/speech, on this computer or online.",
+        "configured": "Configured",
+        "notConfigured": "Not configured",
+        "privacyNote": "The text you read aloud is sent to this server.",
+        "baseUrl": "Base URL",
+        "baseUrlHint": "Address up to /v1, for example http://127.0.0.1:8765/v1",
+        "model": "Model",
+        "voice": "Voice",
+        "instructions": "Instructions",
+        "instructionsHint": "Optional. Accent, tone or style, for models that accept instructions.",
+        "apiKey": "API key",
+        "apiKeyHint": "Optional. Kept in the system credential store and never shown again.",
+        "apiKeyPlaceholder": "Paste the key",
+        "apiKeyNewPlaceholder": "Paste the new key",
+        "apiKeySaved": "A key is saved for {{origin}}.",
+        "apiKeyChange": "Change",
+        "apiKeyRemove": "Remove",
+        "apiKeyKeep": "Keep saved key",
+        "apiKeyWillBeRemoved": "The key will be removed when you save.",
+        "apiKeyUndo": "Undo",
+        "extraJson": "Extra fields (JSON)",
+        "extraJsonHint": "Optional. JSON object added to every request, for options specific to the server.",
+        "timeout": "Timeout (seconds)",
+        "test": "Test",
+        "testing": "Testing...",
+        "testPhrase": "Hello! This is a test of the remote voice.",
+        "testSuccess": "It works: {{audio}} s of audio in {{elapsed}} s.",
+        "testFailed": "Test failed: {{error}}",
+        "saved": "Saved. The server is now in your models.",
+        "saveFailed": "Couldn't save: {{error}}",
+        "remove": "Remove server",
+        "removeTitle": "Remove remote server",
+        "removeConfirm": "Remove the remote server settings, including the saved key?",
+        "removed": "Remote server removed.",
+        "removeFailed": "Couldn't remove: {{error}}",
+        "loadFailed": "Couldn't read the saved settings: {{error}}",
+        "errors": {
+          "required": "Fill in the base URL, model and voice.",
+          "invalidUrl": "The base URL must start with http:// or https://.",
+          "insecureKey": "Over http, the key can only go to this computer. Use https.",
+          "invalidJson": "Extra fields must be a valid JSON object.",
+          "invalidTimeout": "Timeout must be a whole number from 1 to 600.",
+          "newKeyRequired": "Paste the new key or cancel the change.",
+          "keyOriginChanged": "The saved key is only sent to {{origin}}. Change or remove the key to use another server."
+        },
+        "keyCleanupPending": "An old key is still in the system credential store. Parrot tries to delete it again every time this screen opens.",
+        "backend": {
+          "requiredBaseUrl": "Fill in the base URL.",
+          "requiredModel": "Fill in the model.",
+          "requiredVoice": "Fill in the voice.",
+          "invalidUrl": "Invalid base URL ({{detail}}).",
+          "unsupportedScheme": "The base URL must use http or https, not {{scheme}}.",
+          "insecureKey": "Over http, the key can only go to this computer. Use https.",
+          "keyOrigin": "The saved key is only sent to {{stored}}. Change or remove the key to use {{origin}}.",
+          "extraNotObject": "Extra fields must be a JSON object.",
+          "extraInvalidJson": "Extra fields are not valid JSON ({{detail}}).",
+          "timeoutRange": "Timeout must be from 1 to {{max}} seconds.",
+          "storeUnavailable": "The system credential store did not accept the key, so nothing was saved ({{detail}}).",
+          "keyDeleteFailed": "Couldn't delete the key from the system credential store, so nothing changed. Try again ({{detail}}).",
+          "keyMissing": "The saved key is no longer in the system credential store. Enter it again.",
+          "readFailed": "The saved settings could not be read ({{detail}}).",
+          "writeFailed": "The settings could not be written ({{detail}}).",
+          "removeFailed": "The settings file could not be deleted ({{detail}}).",
+          "unreachable": "Couldn't reach the server ({{detail}}).",
+          "httpStatus": "The server answered with status {{status}}.",
+          "testTimeout": "The server did not finish within {{secs}} s.",
+          "responseTooLarge": "The server's answer is too large.",
+          "badAudio": "The server did not return valid WAV audio ({{detail}}).",
+          "noAudio": "The server returned no audio.",
+          "internal": "Unexpected error ({{detail}})."
+        },
+        "pendingRemoval": "The server was removed, but a key could not be deleted from the system credential store yet. Click Remove server to try again."
+      }
     },
     "sound": {
       "title": "Sonido",
@@ -239,7 +331,8 @@
       },
       "soundTheme": {
         "label": "Tema de Sonido",
-        "description": "Elige un tema de sonido para la retroalimentación de inicio y parada del habla"
+        "description": "Elige un tema de sonido para la retroalimentación de inicio y parada del habla",
+        "preview": "Preview sound theme (plays start then stop)"
       },
       "historyLimit": {
         "title": "Límite de Historial",
@@ -331,7 +424,9 @@
     "off": "Desactivado",
     "yes": "Sí",
     "no": "No",
-    "noOptionsFound": "No se encontraron opciones"
+    "noOptionsFound": "No se encontraron opciones",
+    "moreInfo": "More information",
+    "selectOption": "Select an option..."
   },
   "accessibility": {
     "permissionsRequired": "Se Requieren Permisos de Accesibilidad",
@@ -340,7 +435,11 @@
     "dismiss": "Descartar"
   },
   "errors": {
-    "loadDirectory": "Error al cargar el directorio: {{error}}"
+    "loadDirectory": "Error al cargar el directorio: {{error}}",
+    "ttsFailed": "Text-to-speech failed.",
+    "noSelection": "Select text first, then press the shortcut.",
+    "loadAppDirectory": "Failed to load app directory",
+    "loadLogDirectory": "Failed to load log directory"
   },
   "appLanguage": {
     "title": "Idioma de la aplicación",
@@ -349,6 +448,7 @@
   "overlay": {
     "speaking": "Hablando...",
     "processing": "Procesando...",
-    "reading": "Reading:"
+    "reading": "Reading:",
+    "close": "Close"
   }
 }

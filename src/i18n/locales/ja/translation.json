@@ -25,10 +25,16 @@
       "accuracy": "精度",
       "speed": "速度"
     },
-    "models": {},
+    "models": {
+      "openai-compatible": {
+        "name": "Remote server",
+        "description": "Voice from an OpenAI-compatible server"
+      }
+    },
     "errors": {
       "loadModels": "利用可能なモデルの読み込みに失敗しました",
-      "downloadModel": "モデルのダウンロードに失敗しました: {{error}}"
+      "downloadModel": "モデルのダウンロードに失敗しました: {{error}}",
+      "selectModel": "Couldn't select the model. Try again."
     },
     "permissions": {
       "title": "権限が必要です",
@@ -45,7 +51,8 @@
         "checkFailed": "権限の確認に失敗しました。もう一度お試しください。",
         "requestFailed": "権限のリクエストに失敗しました。もう一度お試しください。"
       }
-    }
+    },
+    "readyModels": "Ready to use"
   },
   "modelSelector": {
     "custom": "カスタム",
@@ -72,6 +79,11 @@
       "singleLanguage": "この言語のみ対応",
       "multiLanguage": "多言語",
       "languageOnly": "{{language}}のみ"
+    },
+    "errors": {
+      "checkStatus": "Failed to check model status",
+      "load": "Failed to load model",
+      "switch": "Failed to switch model"
     }
   },
   "settings": {
@@ -123,6 +135,10 @@
         "searchPlaceholder": "言語を検索...",
         "noResults": "言語が見つかりません",
         "auto": "自動"
+      },
+      "showCloseButton": {
+        "label": "Show Close Button",
+        "description": "Shows a red close button on the processing and playing screens"
       }
     },
     "models": {
@@ -142,7 +158,83 @@
         "allLanguages": "すべての言語"
       },
       "noModelsMatch": "このフィルターに一致するモデルがありません。",
-      "searchPlaceholder": "モデルを検索"
+      "searchPlaceholder": "モデルを検索",
+      "remoteEngine": {
+        "section": "Remote server",
+        "title": "OpenAI-compatible server",
+        "description": "Use a speech server that implements /v1/audio/speech, on this computer or online.",
+        "configured": "Configured",
+        "notConfigured": "Not configured",
+        "privacyNote": "The text you read aloud is sent to this server.",
+        "baseUrl": "Base URL",
+        "baseUrlHint": "Address up to /v1, for example http://127.0.0.1:8765/v1",
+        "model": "Model",
+        "voice": "Voice",
+        "instructions": "Instructions",
+        "instructionsHint": "Optional. Accent, tone or style, for models that accept instructions.",
+        "apiKey": "API key",
+        "apiKeyHint": "Optional. Kept in the system credential store and never shown again.",
+        "apiKeyPlaceholder": "Paste the key",
+        "apiKeyNewPlaceholder": "Paste the new key",
+        "apiKeySaved": "A key is saved for {{origin}}.",
+        "apiKeyChange": "Change",
+        "apiKeyRemove": "Remove",
+        "apiKeyKeep": "Keep saved key",
+        "apiKeyWillBeRemoved": "The key will be removed when you save.",
+        "apiKeyUndo": "Undo",
+        "extraJson": "Extra fields (JSON)",
+        "extraJsonHint": "Optional. JSON object added to every request, for options specific to the server.",
+        "timeout": "Timeout (seconds)",
+        "test": "Test",
+        "testing": "Testing...",
+        "testPhrase": "Hello! This is a test of the remote voice.",
+        "testSuccess": "It works: {{audio}} s of audio in {{elapsed}} s.",
+        "testFailed": "Test failed: {{error}}",
+        "saved": "Saved. The server is now in your models.",
+        "saveFailed": "Couldn't save: {{error}}",
+        "remove": "Remove server",
+        "removeTitle": "Remove remote server",
+        "removeConfirm": "Remove the remote server settings, including the saved key?",
+        "removed": "Remote server removed.",
+        "removeFailed": "Couldn't remove: {{error}}",
+        "loadFailed": "Couldn't read the saved settings: {{error}}",
+        "errors": {
+          "required": "Fill in the base URL, model and voice.",
+          "invalidUrl": "The base URL must start with http:// or https://.",
+          "insecureKey": "Over http, the key can only go to this computer. Use https.",
+          "invalidJson": "Extra fields must be a valid JSON object.",
+          "invalidTimeout": "Timeout must be a whole number from 1 to 600.",
+          "newKeyRequired": "Paste the new key or cancel the change.",
+          "keyOriginChanged": "The saved key is only sent to {{origin}}. Change or remove the key to use another server."
+        },
+        "keyCleanupPending": "An old key is still in the system credential store. Parrot tries to delete it again every time this screen opens.",
+        "backend": {
+          "requiredBaseUrl": "Fill in the base URL.",
+          "requiredModel": "Fill in the model.",
+          "requiredVoice": "Fill in the voice.",
+          "invalidUrl": "Invalid base URL ({{detail}}).",
+          "unsupportedScheme": "The base URL must use http or https, not {{scheme}}.",
+          "insecureKey": "Over http, the key can only go to this computer. Use https.",
+          "keyOrigin": "The saved key is only sent to {{stored}}. Change or remove the key to use {{origin}}.",
+          "extraNotObject": "Extra fields must be a JSON object.",
+          "extraInvalidJson": "Extra fields are not valid JSON ({{detail}}).",
+          "timeoutRange": "Timeout must be from 1 to {{max}} seconds.",
+          "storeUnavailable": "The system credential store did not accept the key, so nothing was saved ({{detail}}).",
+          "keyDeleteFailed": "Couldn't delete the key from the system credential store, so nothing changed. Try again ({{detail}}).",
+          "keyMissing": "The saved key is no longer in the system credential store. Enter it again.",
+          "readFailed": "The saved settings could not be read ({{detail}}).",
+          "writeFailed": "The settings could not be written ({{detail}}).",
+          "removeFailed": "The settings file could not be deleted ({{detail}}).",
+          "unreachable": "Couldn't reach the server ({{detail}}).",
+          "httpStatus": "The server answered with status {{status}}.",
+          "testTimeout": "The server did not finish within {{secs}} s.",
+          "responseTooLarge": "The server's answer is too large.",
+          "badAudio": "The server did not return valid WAV audio ({{detail}}).",
+          "noAudio": "The server returned no audio.",
+          "internal": "Unexpected error ({{detail}})."
+        },
+        "pendingRemoval": "The server was removed, but a key could not be deleted from the system credential store yet. Click Remove server to try again."
+      }
     },
     "sound": {
       "title": "サウンド",
@@ -239,7 +331,8 @@
       },
       "soundTheme": {
         "label": "サウンドテーマ",
-        "description": "録音開始・停止フィードバックのサウンドテーマを選択"
+        "description": "録音開始・停止フィードバックのサウンドテーマを選択",
+        "preview": "Preview sound theme (plays start then stop)"
       },
       "historyLimit": {
         "title": "履歴上限",
@@ -331,7 +424,9 @@
     "off": "オフ",
     "yes": "はい",
     "no": "いいえ",
-    "noOptionsFound": "オプションが見つかりません"
+    "noOptionsFound": "オプションが見つかりません",
+    "moreInfo": "More information",
+    "selectOption": "Select an option..."
   },
   "accessibility": {
     "permissionsRequired": "アクセシビリティ権限が必要です",
@@ -340,7 +435,11 @@
     "dismiss": "閉じる"
   },
   "errors": {
-    "loadDirectory": "ディレクトリの読み込みエラー: {{error}}"
+    "loadDirectory": "ディレクトリの読み込みエラー: {{error}}",
+    "ttsFailed": "Text-to-speech failed.",
+    "noSelection": "Select text first, then press the shortcut.",
+    "loadAppDirectory": "Failed to load app directory",
+    "loadLogDirectory": "Failed to load log directory"
   },
   "appLanguage": {
     "title": "アプリケーション言語",
@@ -349,6 +448,7 @@
   "overlay": {
     "speaking": "Speaking...",
     "processing": "処理中...",
-    "reading": "Reading:"
+    "reading": "Reading:",
+    "close": "Close"
   }
 }

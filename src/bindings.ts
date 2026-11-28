@@ -346,39 +346,6 @@ async downloadModel(modelId: string) : Promise<Result<null, string>> {
     else return { status: "error", error: e  as any };
 }
 },
-async addHuggingfaceModel(repo: string) : Promise<Result<ModelInfo[], string>> {
-    try {
-    return { status: "ok", data: await TAURI_INVOKE("add_huggingface_model", { repo }) };
-} catch (e) {
-    if(e instanceof Error) throw e;
-    else return { status: "error", error: e  as any };
-}
-},
-async getLlmPreprocessSettings() : Promise<LlmPreprocessStatus> {
-    return await TAURI_INVOKE("get_llm_preprocess_settings");
-},
-/**
- * Saves the preprocessing config. `api_key`: `None` keeps the stored key,
- * `""` removes it, anything else replaces it. When `enabled`, the endpoint,
- * model and timeout are validated (a key over plain http outside loopback
- * is refused). If the keychain refuses the key, nothing is saved. Takes
- * effect on the next read.
- */
-async setLlmPreprocessSettings(settings: LlmPreprocessSettings, apiKey: string | null) : Promise<Result<null, string>> {
-    try {
-    return { status: "ok", data: await TAURI_INVOKE("set_llm_preprocess_settings", { settings, apiKey }) };
-} catch (e) {
-    if(e instanceof Error) throw e;
-    else return { status: "error", error: e  as any };
-}
-},
-/**
- * The built-in prompt used while `system_prompt` is `None`, for the screen
- * to show as the starting point and to restore.
- */
-async getDefaultLlmPreprocessPrompt() : Promise<string> {
-    return await TAURI_INVOKE("get_default_llm_preprocess_prompt");
-},
 async deleteModel(modelId: string) : Promise<Result<null, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("delete_model", { modelId }) };
@@ -438,6 +405,81 @@ async hasAnyModelsAvailable() : Promise<Result<boolean, string>> {
 async hasAnyModelsOrDownloads() : Promise<Result<boolean, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("has_any_models_or_downloads") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async addHuggingfaceModel(repo: string) : Promise<Result<ModelInfo[], string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("add_huggingface_model", { repo }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async getLlmPreprocessSettings() : Promise<LlmPreprocessStatus> {
+    return await TAURI_INVOKE("get_llm_preprocess_settings");
+},
+/**
+ * Saves the preprocessing config. `api_key`: `None` keeps the key stored
+ * for the endpoint's origin, `""` removes it, anything else replaces it. A
+ * key is bound to its origin: moving to another origin without a new key
+ * leaves no key (the old origin's key is deleted). When `enabled`, the
+ * endpoint, model and timeout are validated (a key over plain http outside
+ * loopback is refused, as is a user name or password in the URL). If the
+ * keychain refuses the key, nothing is saved. Takes effect on the next read.
+ */
+async setLlmPreprocessSettings(settings: LlmPreprocessSettings, apiKey: string | null) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("set_llm_preprocess_settings", { settings, apiKey }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * The built-in prompt used while `system_prompt` is `None`, for the screen
+ * to show as the starting point and to restore.
+ */
+async getDefaultLlmPreprocessPrompt() : Promise<string> {
+    return await TAURI_INVOKE("get_default_llm_preprocess_prompt");
+},
+/**
+ * The saved config, without the API key (only whether one is stored and for
+ * which origin). `None` when the remote engine is not configured.
+ */
+async getRemoteEngineConfig() : Promise<Result<RemoteConfigView | null, UiError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_remote_engine_config") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async saveRemoteEngineConfig(input: RemoteConfigInput) : Promise<Result<RemoteConfigView, UiError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("save_remote_engine_config", { input }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async removeRemoteEngineConfig() : Promise<Result<null, UiError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("remove_remote_engine_config") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Synthesize `text` with the config on screen (not yet saved). A key left
+ * blank on screen means the stored one, and only for the same origin.
+ */
+async testRemoteEngineConfig(input: RemoteConfigInput, text: string) : Promise<Result<RemoteEngineTestResult, UiError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("test_remote_engine_config", { input, text }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -593,23 +635,24 @@ export type KeyboardImplementation = "tauri" | "handy_keys"
  * dates, acronyms, URLs, markdown), through an OpenAI-compatible
  * `/v1/chat/completions` endpoint. Off by default.
  */
-export type LlmPreprocessSettings = { enabled?: boolean;
+export type LlmPreprocessSettings = { enabled: boolean; 
 /**
  * e.g. `http://127.0.0.1:11434/v1`; `/chat/completions` is appended.
  */
-base_url?: string; model?: string;
+base_url: string; model: string; 
 /**
  * `None` uses the built-in default prompt, so improvements to it reach
  * users who never edited theirs.
  */
-system_prompt?: string | null;
+system_prompt: string | null; 
 /**
  * Per-chunk budget; past it the chunk is read from its original text.
  */
-timeout_ms?: number }
-export type LlmPreprocessStatus = { settings: LlmPreprocessSettings;
+timeout_ms: number }
+export type LlmPreprocessStatus = { settings: LlmPreprocessSettings; 
 /**
- * Whether an API key is stored in the system keychain.
+ * Whether an API key is stored in the system keychain for the
+ * configured endpoint's origin.
  */
 has_api_key: boolean }
 export type LogLevel = "trace" | "debug" | "info" | "warn" | "error"
@@ -639,8 +682,58 @@ components?: ModelComponent[] }
 export type ModelStatus = { model_id: string; model_name: string; model_description: string; accuracy_score: number; speed_score: number; is_recommended: boolean; model_dir: string; model_files_present: boolean; model_loaded: boolean }
 export type ModelUnloadTimeout = "never" | "immediately" | "min_2" | "min_5" | "min_10" | "min_15" | "hour_1" | "sec_5"
 export type OverlayPosition = "none" | "top" | "bottom"
+/**
+ * What the settings screen sends to save or test a config.
+ */
+export type RemoteConfigInput = { base_url: string; model: string; voice: string; instructions: string; 
+/**
+ * `None` keeps the stored key, `Some("")` removes it, anything else replaces it.
+ */
+api_key: string | null; 
+/**
+ * JSON object merged into the request body, or empty.
+ */
+extra_json: string; timeout_secs: number }
+/**
+ * What the settings screen reads back. Carries only whether a key is stored,
+ * never the key itself.
+ */
+export type RemoteConfigView = { base_url: string; model: string; voice: string; instructions: string; has_api_key: boolean; 
+/**
+ * Origin the stored key belongs to: it is only sent there.
+ */
+api_key_origin: string | null; 
+/**
+ * An old key is still in the credential store; deletion is retried.
+ */
+key_cleanup_pending: boolean; 
+/**
+ * A removal is half done: remove again to finish it.
+ */
+pending_removal: boolean; 
+/**
+ * `extra` as pretty-printed JSON, or empty.
+ */
+extra_json: string; timeout_secs: number }
+/**
+ * Outcome of a successful test synthesis.
+ */
+export type RemoteEngineTestResult = { 
+/**
+ * Length of the audio the server returned, in seconds.
+ */
+audio_secs: number; 
+/**
+ * Time the request took, in milliseconds.
+ */
+elapsed_ms: number }
 export type ShortcutBinding = { id: string; name: string; description: string; default_binding: string; current_binding: string }
 export type SoundTheme = "marimba" | "pop" | "custom"
+/**
+ * An error for the settings screen: a code the front end translates
+ * (`settings.models.remoteEngine.backend.<code>`) and its parameters.
+ */
+export type UiError = { code: string; params: Partial<{ [key in string]: string }> }
 
 /** tauri-specta globals **/
 

@@ -293,15 +293,9 @@ fn trigger_update_check(app: AppHandle) -> Result<(), String> {
     Ok(())
 }
 
-#[cfg_attr(mobile, tauri::mobile_entry_point)]
-pub fn run() {
-    let cli_args = CliArgs::from_env();
-
-    // Parse console logging directives from RUST_LOG, falling back to info-level logging
-    // when the variable is unset
-    let console_filter = build_console_filter();
-
-    let specta_builder = Builder::<tauri::Wry>::new().commands(collect_commands![
+/// Commands the webview can invoke, with their TypeScript bindings.
+fn specta_builder() -> Builder<tauri::Wry> {
+    Builder::<tauri::Wry>::new().commands(collect_commands![
         shortcut::change_binding,
         shortcut::reset_binding,
         shortcut::change_audio_feedback_setting,
@@ -354,6 +348,10 @@ pub fn run() {
         commands::preprocess::get_llm_preprocess_settings,
         commands::preprocess::set_llm_preprocess_settings,
         commands::preprocess::get_default_llm_preprocess_prompt,
+        commands::remote_engine::get_remote_engine_config,
+        commands::remote_engine::save_remote_engine_config,
+        commands::remote_engine::remove_remote_engine_config,
+        commands::remote_engine::test_remote_engine_config,
         commands::get_model_status,
         commands::preload_tts_model,
         commands::toggle_tts_pause,
@@ -370,16 +368,32 @@ pub fn run() {
         commands::history::update_history_limit,
         commands::history::update_history_retention_period,
         helpers::clamshell::is_laptop,
-    ]);
+    ])
+}
 
-    #[cfg(debug_assertions)] // <- Only export on non-release builds
-    specta_builder
+#[cfg(debug_assertions)]
+fn export_bindings(builder: &Builder<tauri::Wry>, path: &str) {
+    builder
         .export(
             specta_typescript::Typescript::default()
                 .bigint(specta_typescript::BigIntExportBehavior::Number),
-            "../src/bindings.ts",
+            path,
         )
         .expect("Failed to export typescript bindings");
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    let cli_args = CliArgs::from_env();
+
+    // Parse console logging directives from RUST_LOG, falling back to info-level logging
+    // when the variable is unset
+    let console_filter = build_console_filter();
+
+    let specta_builder = specta_builder();
+
+    #[cfg(debug_assertions)] // <- Only export on non-release builds
+    export_bindings(&specta_builder, "../src/bindings.ts");
 
     let builder = tauri::Builder::default()
         .device_event_filter(tauri::DeviceEventFilter::Always)
@@ -503,4 +517,15 @@ pub fn run() {
         .invoke_handler(specta_builder.invoke_handler())
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+#[cfg(test)]
+mod bindings_tests {
+    /// Regenerates `src/bindings.ts` without launching the app:
+    /// `cargo test --lib export_bindings -- --ignored`.
+    #[test]
+    #[ignore]
+    fn export_bindings() {
+        super::export_bindings(&super::specta_builder(), "../src/bindings.ts");
+    }
 }

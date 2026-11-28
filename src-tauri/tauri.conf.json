@@ -29,7 +29,7 @@
       "assetProtocol": {
         "enable": true,
         "scope": {
-          "allow": ["**"],
+          "allow": ["$APPDATA/audio/**"],
           "requireLiteralLeadingDot": false
         }
       }

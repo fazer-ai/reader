@@ -131,9 +131,19 @@ impl ModelManager {
             },
         );
 
-        if let Some(model) = openai_compatible_model(&models_dir) {
-            available_models.insert(model.id.clone(), model);
+        // Move a key left in an older config to the credential store, retry
+        // pending key deletions and finish a half-done removal, under the
+        // config lock. Engine loads only read.
+        {
+            let _guard = REMOTE_CONFIG_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+            if let Err(e) = model_families::remote_config::load_config(
+                &models_dir.join(OPENAI_COMPATIBLE_DIR),
+                &model_families::remote_config::KeyringStore,
+            ) {
+                warn!("Remote engine config: {e}");
+            }
         }
+        sync_openai_compatible(&mut available_models, &models_dir);
 
         for model in load_cached_huggingface_models(&models_dir) {
             available_models.entry(model.id.clone()).or_insert(model);
@@ -234,11 +244,9 @@ impl ModelManager {
         for model in models.values_mut() {
             if model.engine_type == EngineType::OpenAiCompatible {
                 // Ready exactly while its config exists; never downloaded.
-                model.is_downloaded = self
-                    .models_dir
-                    .join(&model.filename)
-                    .join(model_families::openai_compatible::CONFIG_FILE)
-                    .is_file();
+                model.is_downloaded = model_families::remote_config::config_is_usable(
+                    &self.models_dir.join(&model.filename),
+                );
                 model.is_downloading = false;
                 model.partial_size = 0;
             } else if !model.components.is_empty() {
@@ -310,44 +318,41 @@ impl ModelManager {
     }
 
     fn auto_select_model_if_needed(&self) -> Result<()> {
+        self.reconcile_selection();
+        Ok(())
+    }
+
+    /// Clear a selection that is no longer listed and fall back to a local
+    /// model (see [`resolve_selection`]). Returns the new selection when it
+    /// changed.
+    pub fn reconcile_selection(&self) -> Option<String> {
         // Snapshot the models first: the settings lock is never held while
         // waiting on another lock.
-        let (known_ids, auto_pick) = {
-            let models = self.available_models.lock().unwrap();
-            let known: std::collections::HashSet<String> = models.keys().cloned().collect();
-            // Never auto-select the remote engine: text should only leave the
-            // machine after the user picks it.
-            let pick = models
-                .values()
-                .find(|model| {
-                    model.is_downloaded && model.engine_type != EngineType::OpenAiCompatible
-                })
-                .map(|model| (model.id.clone(), model.name.clone()));
-            (known, pick)
-        };
-
+        let models = self.available_models.lock().unwrap().clone();
         update_settings(&self.app_handle, |settings| {
-            // Clear stale selection: selected model is set but doesn't exist
-            // in available_models (e.g. deleted custom model file)
-            if !settings.selected_model.is_empty() && !known_ids.contains(&settings.selected_model)
-            {
-                info!(
-                    "Selected model '{}' not found in available models, clearing selection",
-                    settings.selected_model
-                );
-                settings.selected_model = String::new();
+            let resolved = resolve_selection(&models, &settings.selected_model);
+            if resolved == settings.selected_model {
+                return None;
             }
+            info!(
+                "Selected model '{}' replaced with '{}'",
+                settings.selected_model, resolved
+            );
+            settings.selected_model = resolved.clone();
+            Some(resolved)
+        })
+    }
 
-            // If no model is selected, pick the first downloaded one
-            if settings.selected_model.is_empty() {
-                if let Some((id, name)) = &auto_pick {
-                    info!("Auto-selecting model: {} ({})", id, name);
-                    settings.selected_model = id.clone();
-                }
-            }
-        });
+    /// Directory holding the remote engine's `config.json`.
+    pub fn openai_compatible_dir(&self) -> PathBuf {
+        self.models_dir.join(OPENAI_COMPATIBLE_DIR)
+    }
 
-        Ok(())
+    /// List or drop the remote engine to match its `config.json`, without a
+    /// restart. Returns whether the model list changed.
+    pub fn refresh_openai_compatible(&self) -> bool {
+        let mut models = self.available_models.lock().unwrap();
+        sync_openai_compatible(&mut models, &self.models_dir)
     }
 
     pub async fn download_model(&self, model_id: &str) -> Result<()> {
@@ -1128,15 +1133,21 @@ fn model_files_present(models_dir: &Path, model: &ModelInfo) -> bool {
 /// Directory (under the models dir) of the OpenAI-compatible remote engine.
 pub(crate) const OPENAI_COMPATIBLE_DIR: &str = "openai-compatible";
 
+/// Serializes saving and removing the remote config with model selection, so
+/// a selection checked against the old list is never written after a removal.
+pub(crate) static REMOTE_CONFIG_LOCK: Mutex<()> = Mutex::new(());
+
 /// The remote engine shows up as a model once its `config.json` exists.
 fn openai_compatible_model(models_dir: &Path) -> Option<ModelInfo> {
-    let config = models_dir
-        .join(OPENAI_COMPATIBLE_DIR)
-        .join(model_families::openai_compatible::CONFIG_FILE);
-    if !config.is_file() {
+    // A config that does not parse or validate cannot load: not a ready model.
+    if !model_families::remote_config::config_is_usable(&models_dir.join(OPENAI_COMPATIBLE_DIR)) {
         return None;
     }
-    Some(ModelInfo {
+    Some(openai_compatible_entry())
+}
+
+fn openai_compatible_entry() -> ModelInfo {
+    ModelInfo {
         id: OPENAI_COMPATIBLE_DIR.to_string(),
         name: "OpenAI-compatible server".to_string(),
         description: "Remote speech endpoint configured in config.json".to_string(),
@@ -1154,7 +1165,46 @@ fn openai_compatible_model(models_dir: &Path) -> Option<ModelInfo> {
         supported_languages: kokoro_languages(),
         is_custom: true,
         components: Vec::new(),
-    })
+    }
+}
+
+/// Add or drop the remote engine entry so it matches its `config.json`.
+/// Returns whether the list changed.
+pub(crate) fn sync_openai_compatible(
+    models: &mut HashMap<String, ModelInfo>,
+    models_dir: &Path,
+) -> bool {
+    match openai_compatible_model(models_dir) {
+        Some(model) => {
+            let listed = models
+                .get(&model.id)
+                .is_some_and(|m| m.is_downloaded && m.engine_type == model.engine_type);
+            models.insert(model.id.clone(), model);
+            !listed
+        }
+        None => models.remove(OPENAI_COMPATIBLE_DIR).is_some(),
+    }
+}
+
+/// The model that should be selected given the current selection: the same
+/// one while it is listed, otherwise a downloaded local model (never the
+/// remote engine, so text only leaves the machine after the user picks it),
+/// otherwise nothing.
+pub(crate) fn resolve_selection(models: &HashMap<String, ModelInfo>, selected: &str) -> String {
+    if !selected.is_empty() && models.contains_key(selected) {
+        return selected.to_string();
+    }
+    models
+        .values()
+        .filter(|m| m.is_downloaded && m.engine_type != EngineType::OpenAiCompatible)
+        // Recommended first, then by id so the pick does not depend on map order.
+        .min_by(|a, b| {
+            b.is_recommended
+                .cmp(&a.is_recommended)
+                .then_with(|| a.id.cmp(&b.id))
+        })
+        .map(|m| m.id.clone())
+        .unwrap_or_default()
 }
 
 fn load_cached_huggingface_models(models_dir: &Path) -> Vec<ModelInfo> {
@@ -1216,6 +1266,8 @@ fn models_from_hf_repo(repo: &str, siblings: &[HfSibling]) -> Result<Vec<ModelIn
 mod openai_compatible_tests {
     use super::*;
 
+    const VALID_REMOTE: &str = r#"{"base_url":"http://127.0.0.1:8765/v1","model":"m","voice":"v"}"#;
+
     #[test]
     fn remote_model_appears_only_with_config() {
         let dir = std::env::temp_dir().join(format!("parrot-oai-{}", std::process::id()));
@@ -1223,12 +1275,90 @@ mod openai_compatible_tests {
         fs::create_dir_all(dir.join(OPENAI_COMPATIBLE_DIR)).unwrap();
         assert!(openai_compatible_model(&dir).is_none());
 
+        // A config that does not parse or validate is not a ready model.
         fs::write(dir.join(OPENAI_COMPATIBLE_DIR).join("config.json"), "{}").unwrap();
-        let model = openai_compatible_model(&dir).expect("model once config.json exists");
+        assert!(openai_compatible_model(&dir).is_none());
+        fs::write(
+            dir.join(OPENAI_COMPATIBLE_DIR).join("config.json"),
+            VALID_REMOTE,
+        )
+        .unwrap();
+        let model = openai_compatible_model(&dir).expect("model once config.json is valid");
         assert_eq!(model.engine_type, EngineType::OpenAiCompatible);
         assert!(model.is_downloaded);
         assert!(model.components.is_empty());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sync_adds_and_drops_the_remote_entry() {
+        let root = tempfile::tempdir().unwrap();
+        let mut models = HashMap::new();
+        assert!(!sync_openai_compatible(&mut models, root.path()));
+        assert!(models.is_empty());
+
+        let dir = root.path().join(OPENAI_COMPATIBLE_DIR);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("config.json"), VALID_REMOTE).unwrap();
+        assert!(sync_openai_compatible(&mut models, root.path()));
+        let entry = models.get(OPENAI_COMPATIBLE_DIR).expect("entry added");
+        assert!(entry.is_downloaded);
+        assert_eq!(entry.engine_type, EngineType::OpenAiCompatible);
+        // Already in sync: nothing changes.
+        assert!(!sync_openai_compatible(&mut models, root.path()));
+
+        fs::remove_file(dir.join("config.json")).unwrap();
+        assert!(sync_openai_compatible(&mut models, root.path()));
+        assert!(!models.contains_key(OPENAI_COMPATIBLE_DIR));
+    }
+
+    fn local(id: &str, downloaded: bool, recommended: bool) -> ModelInfo {
+        let mut m = openai_compatible_entry();
+        m.id = id.into();
+        m.filename = id.into();
+        m.engine_type = EngineType::Kokoro;
+        m.is_downloaded = downloaded;
+        m.is_recommended = recommended;
+        m.is_custom = false;
+        m
+    }
+
+    fn by_id(models: Vec<ModelInfo>) -> HashMap<String, ModelInfo> {
+        models.into_iter().map(|m| (m.id.clone(), m)).collect()
+    }
+
+    #[test]
+    fn selection_falls_back_to_a_local_model() {
+        let remote = openai_compatible_entry();
+        let with_remote = by_id(vec![
+            local("kokoro", true, true),
+            local("hf-b", true, false),
+            remote.clone(),
+        ]);
+        // A listed selection is kept, including the remote engine.
+        assert_eq!(resolve_selection(&with_remote, "hf-b"), "hf-b");
+        assert_eq!(
+            resolve_selection(&with_remote, OPENAI_COMPATIBLE_DIR),
+            OPENAI_COMPATIBLE_DIR
+        );
+
+        // Remote removed while selected: back to the recommended local model.
+        let without_remote = by_id(vec![
+            local("hf-b", true, false),
+            local("kokoro", true, true),
+        ]);
+        assert_eq!(
+            resolve_selection(&without_remote, OPENAI_COMPATIBLE_DIR),
+            "kokoro"
+        );
+        // Nothing selected yet: the remote engine is never picked on its own.
+        assert_eq!(
+            resolve_selection(&by_id(vec![remote, local("kokoro", false, true)]), ""),
+            ""
+        );
+        // Deterministic among non-recommended models.
+        let two = by_id(vec![local("hf-z", true, false), local("hf-a", true, false)]);
+        assert_eq!(resolve_selection(&two, "gone"), "hf-a");
     }
 }
 

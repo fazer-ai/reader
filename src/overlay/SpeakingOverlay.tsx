@@ -159,7 +159,7 @@ const SpeakingOverlay: React.FC = () => {
           type="button"
           className="mac-close-button"
           onClick={() => commands.cancelOperation()}
-          title={t("overlay.close", { defaultValue: "Close" })}
+          title={t("overlay.close")}
           aria-label="Close"
         />
       )}

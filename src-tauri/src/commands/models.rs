@@ -1,4 +1,4 @@
-use crate::managers::model::{EngineType, ModelInfo, ModelManager};
+use crate::managers::model::{EngineType, ModelInfo, ModelManager, REMOTE_CONFIG_LOCK};
 use crate::managers::tts::TTSManager;
 use crate::settings::get_settings;
 use std::sync::Arc;
@@ -56,7 +56,7 @@ pub async fn delete_model(
         .get_model_info(&model_id)
         .is_some_and(|m| m.engine_type == EngineType::OpenAiCompatible)
     {
-        return Err("The OpenAI-compatible engine is removed by deleting its config.json".into());
+        return Err("The remote engine is removed from its settings in Models".into());
     }
 
     // If deleting the active model, clear the selection the way a switch
@@ -84,32 +84,39 @@ pub async fn set_active_model(
     tts_manager: State<'_, Arc<TTSManager>>,
     model_id: String,
 ) -> Result<(), String> {
-    // Check if model exists and is available
-    let model_info = model_manager
-        .get_model_info(&model_id)
-        .ok_or_else(|| format!("Model not found: {}", model_id))?;
+    let model_manager = Arc::clone(model_manager.inner());
+    let tts_manager = Arc::clone(tts_manager.inner());
+    // `switch_model` waits for the chunk in flight (bounded by the engine
+    // timeout), and the config lock may wait on a save or removal of the
+    // remote config: a blocking thread, not the runtime.
+    tauri::async_runtime::spawn_blocking(move || {
+        // Not interleaved with a save or removal of the remote config.
+        let _guard = REMOTE_CONFIG_LOCK.lock().unwrap_or_else(|p| p.into_inner());
 
-    if !model_info.is_downloaded {
-        return Err(format!("Model not downloaded: {}", model_id));
-    }
+        // Check if model exists and is available
+        let model_info = model_manager
+            .get_model_info(&model_id)
+            .ok_or_else(|| format!("Model not found: {}", model_id))?;
 
-    // Swap engines if another model is (or was being) used, then preload in
-    // the background. `switch_model` stops the active read, then persists the
-    // selection and drops the engine under the dispatch gate, so a load of
-    // the old model cannot publish and no chunk starts on the old engine
-    // after it returns. It waits for the chunk in flight (bounded by the
-    // engine timeout), so it runs on a blocking thread, not the runtime.
-    let stored = get_settings(&app_handle).selected_model;
-    if needs_engine_swap(tts_manager.loaded_model_id().as_deref(), &stored, &model_id) {
-        let tts = Arc::clone(&tts_manager);
-        tauri::async_runtime::spawn_blocking(move || tts.switch_model(&model_id))
-            .await
-            .map_err(|e| e.to_string())?;
-    } else {
-        tts_manager.initiate_model_load();
-    }
+        if !model_info.is_downloaded {
+            return Err(format!("Model not downloaded: {}", model_id));
+        }
 
-    Ok(())
+        // Swap engines if another model is (or was being) used, then preload
+        // in the background. `switch_model` stops the active read, then
+        // persists the selection and drops the engine under the dispatch
+        // gate, so a load of the old model cannot publish and no chunk starts
+        // on the old engine after it returns.
+        let stored = get_settings(&app_handle).selected_model;
+        if needs_engine_swap(tts_manager.loaded_model_id().as_deref(), &stored, &model_id) {
+            tts_manager.switch_model(&model_id);
+        } else {
+            tts_manager.initiate_model_load();
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]

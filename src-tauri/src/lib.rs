@@ -437,6 +437,9 @@ pub fn run() {
         ))
         .manage(cli_args.clone())
         .setup(move |app| {
+            // Before any typed settings read-modify-write: those drop fields
+            // they do not know, such as a plaintext key from an earlier build.
+            settings::migrate_settings_file(app.handle());
             let mut settings = get_settings(app.handle());
 
             // --debug overrides debug_mode and log level (runtime-only, not persisted)

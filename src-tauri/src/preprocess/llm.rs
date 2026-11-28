@@ -67,6 +67,18 @@ pub fn validate_settings(
     Ok(())
 }
 
+/// The key stored for `base_url`'s origin. Keys are bound to their origin,
+/// so this can never return a key saved for another server.
+pub fn resolve_api_key(
+    base_url: &str,
+    secrets: &dyn crate::secrets::SecretBackend,
+) -> Result<Option<String>, String> {
+    let Some(account) = crate::settings::llm_preprocess_key_account(base_url) else {
+        return Ok(None);
+    };
+    Ok(secrets.get(&account)?.filter(|k| !k.is_empty()))
+}
+
 /// The endpoint rules of the remote engine, plus: no user name or password
 /// in the URL (it would sit in the webview-readable settings file and in
 /// requests' logs). The key goes in the keychain instead.

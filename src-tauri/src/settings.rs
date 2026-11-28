@@ -263,8 +263,24 @@ impl std::fmt::Debug for LlmPreprocessSettings {
     }
 }
 
-/// Keychain account of the LLM preprocessing API key.
+/// Prefix of the keychain accounts of the LLM preprocessing API key.
 pub const LLM_PREPROCESS_API_KEY_ACCOUNT: &str = "llm_preprocess_api_key";
+
+/// Keychain account of the LLM preprocessing key for `base_url`: the key is
+/// bound to the endpoint's origin (`llm_preprocess_api_key:<hash>`), so a
+/// key saved for one server can never be read for, or sent to, another.
+/// `None` when `base_url` has no usable origin.
+pub fn llm_preprocess_key_account(base_url: &str) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    let origin = reqwest::Url::parse(base_url.trim()).ok()?.origin();
+    if !origin.is_tuple() {
+        return None;
+    }
+    // scheme://host[:port], lowercased, default port omitted.
+    let digest = Sha256::digest(origin.ascii_serialization().as_bytes());
+    let hash: String = digest[..16].iter().map(|b| format!("{b:02x}")).collect();
+    Some(format!("{LLM_PREPROCESS_API_KEY_ACCOUNT}:{hash}"))
+}
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum LegacyKeyMigration {
@@ -290,12 +306,57 @@ pub fn migrate_legacy_preprocess_key(
     let Some(legacy) = preprocess.remove("api_key") else {
         return LegacyKeyMigration::NothingToMigrate;
     };
-    match legacy.as_str().filter(|k| !k.is_empty()) {
-        None => LegacyKeyMigration::NothingToMigrate,
-        Some(key) => match secrets.set(LLM_PREPROCESS_API_KEY_ACCOUNT, key) {
+    let Some(key) = legacy.as_str().filter(|k| !k.is_empty()) else {
+        return LegacyKeyMigration::NothingToMigrate;
+    };
+    let account = preprocess
+        .get("base_url")
+        .and_then(|v| v.as_str())
+        .and_then(llm_preprocess_key_account);
+    let outcome = match account {
+        None => LegacyKeyMigration::Dropped("no valid base_url to bind the key to".into()),
+        Some(account) => match secrets.set(&account, key) {
             Ok(()) => LegacyKeyMigration::MovedToKeychain,
             Err(e) => LegacyKeyMigration::Dropped(e),
         },
+    };
+    if matches!(outcome, LegacyKeyMigration::Dropped(_)) {
+        // Without its key the endpoint would be called unauthenticated (or
+        // fail every chunk): turn preprocessing off until the key is entered.
+        preprocess.insert("enabled".into(), serde_json::Value::Bool(false));
+    }
+    outcome
+}
+
+/// Runs the settings-file migrations that must happen before any typed
+/// settings write (a typed write drops fields it does not know, such as a
+/// plaintext key from an earlier build). Call first thing at startup.
+pub fn migrate_settings_file(app: &AppHandle) {
+    let _guard = SETTINGS_WRITE_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let store = app
+        .store(SETTINGS_STORE_PATH)
+        .expect("Failed to initialize store");
+    let Some(mut value) = store.get("settings") else {
+        return;
+    };
+    let before = value.clone();
+    match migrate_legacy_preprocess_key(&mut value, crate::secrets::backend()) {
+        LegacyKeyMigration::NothingToMigrate => {}
+        LegacyKeyMigration::MovedToKeychain => {
+            info!("Moved the LLM preprocessing API key to the system keychain")
+        }
+        LegacyKeyMigration::Dropped(e) => warn!(
+            "Removed the plaintext LLM preprocessing API key and turned preprocessing off ({}). Enter the key again.",
+            e
+        ),
+    }
+    if value != before {
+        store.set("settings", value);
+        if let Err(e) = store.save() {
+            warn!("Could not persist the migrated settings: {}", e);
+        }
     }
 }
 
@@ -502,24 +563,9 @@ pub fn load_or_create_app_settings(app: &AppHandle) -> AppSettings {
         .store(SETTINGS_STORE_PATH)
         .expect("Failed to initialize store");
 
-    let settings = if let Some(mut settings_value) = store.get("settings") {
-        // An earlier build stored the LLM API key in plaintext here: move it
-        // to the keychain and rewrite the file without it.
-        let before = settings_value.clone();
-        match migrate_legacy_preprocess_key(&mut settings_value, crate::secrets::backend()) {
-            LegacyKeyMigration::NothingToMigrate => {}
-            LegacyKeyMigration::MovedToKeychain => {
-                info!("Moved the LLM preprocessing API key to the system keychain")
-            }
-            LegacyKeyMigration::Dropped(e) => warn!(
-                "Removed the plaintext LLM preprocessing API key; the keychain refused it ({}). Enter it again.",
-                e
-            ),
-        }
-        if settings_value != before {
-            store.set("settings", settings_value.clone());
-        }
-
+    // The plaintext-key migration already ran in `migrate_settings_file`,
+    // before any typed write.
+    let settings = if let Some(settings_value) = store.get("settings") {
         // Parse the entire settings object
         match serde_json::from_value::<AppSettings>(settings_value) {
             Ok(mut settings) => {
@@ -618,6 +664,32 @@ pub fn update_settings<R>(app: &AppHandle, change: impl FnOnce(&mut AppSettings)
         |settings| save_settings(app, settings),
         change,
     )
+}
+
+/// Like [`update_settings`], but writes only when `change` succeeds. Side
+/// effects that must be published together with the settings (a keychain
+/// write) run inside `change`, under the same lock readers use.
+pub fn try_update_settings<R, E>(
+    app: &AppHandle,
+    change: impl FnOnce(&mut AppSettings) -> Result<R, E>,
+) -> Result<R, E> {
+    let _guard = SETTINGS_WRITE_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let mut settings = load_settings(app).0;
+    let result = change(&mut settings)?;
+    save_settings(app, &settings);
+    Ok(result)
+}
+
+/// Reads settings and runs `read` under the settings write lock, so state
+/// published together with them (an origin-bound keychain entry) is seen
+/// as one consistent snapshot.
+pub fn read_settings_consistent<R>(app: &AppHandle, read: impl FnOnce(&AppSettings) -> R) -> R {
+    let _guard = SETTINGS_WRITE_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    read(&load_settings(app).0)
 }
 
 /// Read-modify-write core of [`update_settings`], generic over the store so
@@ -823,29 +895,65 @@ mod tests {
         use crate::secrets::testing::MemoryBackend;
         let secrets = MemoryBackend::default();
         let mut json = serde_json::json!({
-            "llm_preprocess": {"enabled": true, "api_key": "sk-old", "model": "m"}
+            "llm_preprocess": {"enabled": true, "api_key": "sk-old", "model": "m",
+                               "base_url": "https://llm.example.com/v1"}
         });
         assert_eq!(
             migrate_legacy_preprocess_key(&mut json, &secrets),
             LegacyKeyMigration::MovedToKeychain
         );
-        assert_eq!(
-            secrets.value(LLM_PREPROCESS_API_KEY_ACCOUNT).as_deref(),
-            Some("sk-old")
-        );
+        let account = llm_preprocess_key_account("https://llm.example.com/v1").unwrap();
+        assert_eq!(secrets.value(&account).as_deref(), Some("sk-old"));
         assert!(json["llm_preprocess"].get("api_key").is_none());
         assert_eq!(json["llm_preprocess"]["model"], "m");
+        assert_eq!(json["llm_preprocess"]["enabled"], true);
     }
 
     #[test]
-    fn legacy_key_is_removed_even_if_the_keychain_fails() {
+    fn legacy_key_is_removed_and_preprocessing_disabled_if_the_keychain_fails() {
         use crate::secrets::testing::FailingBackend;
-        let mut json = serde_json::json!({"llm_preprocess": {"api_key": "sk-old"}});
+        let mut json = serde_json::json!({"llm_preprocess": {
+            "enabled": true, "api_key": "sk-old", "base_url": "https://llm.example.com/v1"}});
         assert!(matches!(
             migrate_legacy_preprocess_key(&mut json, &FailingBackend),
             LegacyKeyMigration::Dropped(_)
         ));
         assert!(json["llm_preprocess"].get("api_key").is_none());
+        assert_eq!(json["llm_preprocess"]["enabled"], false);
+    }
+
+    #[test]
+    fn legacy_key_without_a_valid_endpoint_is_dropped() {
+        use crate::secrets::testing::MemoryBackend;
+        let secrets = MemoryBackend::default();
+        let mut json =
+            serde_json::json!({"llm_preprocess": {"enabled": true, "api_key": "sk-old"}});
+        assert!(matches!(
+            migrate_legacy_preprocess_key(&mut json, &secrets),
+            LegacyKeyMigration::Dropped(_)
+        ));
+        assert!(secrets.values.lock().unwrap().is_empty());
+        assert_eq!(json["llm_preprocess"]["enabled"], false);
+    }
+
+    #[test]
+    fn key_account_is_bound_to_the_endpoint_origin() {
+        let a = llm_preprocess_key_account("https://a.example.com/v1").unwrap();
+        let b = llm_preprocess_key_account("https://b.example.com/v1").unwrap();
+        assert_ne!(a, b);
+        assert!(a.starts_with("llm_preprocess_api_key:"), "{a}");
+        // Same origin, whatever the path, query, case or default port.
+        assert_eq!(
+            llm_preprocess_key_account("https://A.example.com:443/other?x=1").unwrap(),
+            a
+        );
+        assert_ne!(
+            llm_preprocess_key_account("http://a.example.com/v1").unwrap(),
+            a,
+            "scheme is part of the origin"
+        );
+        assert!(llm_preprocess_key_account("").is_none());
+        assert!(llm_preprocess_key_account("not a url").is_none());
     }
 
     #[test]

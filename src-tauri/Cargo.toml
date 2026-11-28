@@ -72,6 +72,7 @@ tauri-specta = { version = "=2.0.0-rc.21", features = ["derive", "typescript"] }
 tauri-plugin-dialog = "2"
 # System credential store (macOS Keychain, Windows Credential Manager,
 # Secret Service over pure-Rust D-Bus on Linux) for API keys.
+sha2 = "0.10"
 keyring = { version = "3.6", features = ["apple-native", "windows-native", "async-secret-service", "tokio", "crypto-rust"] }
 
 [target.'cfg(unix)'.dependencies]

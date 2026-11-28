@@ -53,13 +53,14 @@ pub fn backend() -> &'static dyn SecretBackend {
     &KeyringBackend
 }
 
+// get_secret, set_secret and delete_secret are the shared interface for
+// every secret; the preprocessing code goes through `backend()` so it can be
+// tested, and the remote engine's settings screen will call these directly.
+#[allow(dead_code)]
 pub fn get_secret(account: &str) -> Result<Option<String>, String> {
     backend().get(account)
 }
 
-// set_secret and delete_secret are the shared interface for every secret;
-// the preprocessing commands go through `backend()` so they can be tested,
-// and the remote engine's settings screen will call these directly.
 #[allow(dead_code)]
 pub fn set_secret(account: &str, value: &str) -> Result<(), String> {
     backend().set(account, value)

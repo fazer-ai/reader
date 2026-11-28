@@ -163,6 +163,7 @@ fn notify_models_changed(app_handle: &AppHandle, tts_manager: &TTSManager) {
             error: None,
             // Not a lifecycle event: the selector does not order it.
             generation: tts_manager.engine_generation(),
+            attempt: 0,
         },
     );
 }

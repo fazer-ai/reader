@@ -73,7 +73,14 @@ pub struct ModelStateEvent {
     pub model_name: Option<String>,
     pub error: Option<String>,
     pub generation: u64,
+    /// Load attempt the event belongs to, increasing across the app's
+    /// life: a retry after a failed load keeps the generation and takes a
+    /// new attempt. 0 for events of no load.
+    pub attempt: u64,
 }
+
+/// Source of [`ModelStateEvent::attempt`] for loads.
+static LOAD_ATTEMPTS: AtomicU64 = AtomicU64::new(0);
 
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -181,6 +188,7 @@ impl TTSManager {
                                         model_name: None,
                                         error: None,
                                         generation: unloaded_generation,
+                                        attempt: 0,
                                     },
                                 );
                                 info!("TTS model unloaded due to inactivity");
@@ -301,6 +309,7 @@ impl TTSManager {
 
         thread::spawn(move || {
             let _load_ticket = load_ticket;
+            let load_attempt = LOAD_ATTEMPTS.fetch_add(1, Ordering::SeqCst) + 1;
             // Resolve human-readable name from ModelManager; fall back to ID if missing.
             let model_info = model_manager.get_model_info(&model_id);
             let model_name = model_info
@@ -337,6 +346,7 @@ impl TTSManager {
                     model_name: Some(model_name.clone()),
                     error: None,
                     generation: load_generation,
+                    attempt: load_attempt,
                 },
             );
             let num_threads = infer_kokoro_thread_count();
@@ -402,6 +412,7 @@ impl TTSManager {
                         model_name: Some(model_name),
                         error: Some(error_msg.clone()),
                         generation: load_generation,
+                        attempt: load_attempt,
                     },
                 );
                 let _ = app_handle.emit("tts-error", error_msg);
@@ -414,6 +425,7 @@ impl TTSManager {
                         model_name: None,
                         error: None,
                         generation: load_generation,
+                        attempt: load_attempt,
                     },
                 );
             } else {
@@ -426,6 +438,7 @@ impl TTSManager {
                         model_name: Some(model_name),
                         error: None,
                         generation: load_generation,
+                        attempt: load_attempt,
                     },
                 );
             }
@@ -529,6 +542,7 @@ impl TTSManager {
                 model_name: None,
                 error: None,
                 generation,
+                attempt: 0,
             },
         );
     }
@@ -613,6 +627,7 @@ impl TTSManager {
                 model_name: None,
                 error: None,
                 generation: unloaded_generation,
+                attempt: 0,
             },
         );
         info!("TTS model unloaded");

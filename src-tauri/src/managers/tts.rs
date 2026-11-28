@@ -1031,18 +1031,17 @@ impl TTSManager {
                 // Feed the overlay text updater thread so it can schedule
                 // when to show each chunk's text during playback.
                 let _ = chunk_dur_tx.send((chunk_index, appended_audio_seconds));
-                info!(
-                    "{}",
-                    format_chunk_timing(&ChunkTiming {
-                        index: chunk_index,
-                        total: total_chunks,
-                        preprocess_ms: prepared.preprocess_ms,
-                        outcome: &prepared.outcome,
-                        synth_ms: (synth_elapsed_secs * 1000.0) as u64,
-                        audio_secs: chunk_audio_seconds,
-                        queued_at_ms: started_at.elapsed().as_millis() as u64,
-                    })
-                );
+                // Logged after playback starts: a slow log write must not
+                // delay the first audio.
+                let mut timing_line = Some(format_chunk_timing(&ChunkTiming {
+                    index: chunk_index,
+                    total: total_chunks,
+                    preprocess_ms: prepared.preprocess_ms,
+                    outcome: &prepared.outcome,
+                    synth_ms: (synth_elapsed_secs * 1000.0) as u64,
+                    audio_secs: chunk_audio_seconds,
+                    queued_at_ms: started_at.elapsed().as_millis() as u64,
+                }));
 
                 if !started_playback {
                     if !request_is_active(&generation, &active_request, request_id) {
@@ -1069,6 +1068,9 @@ impl TTSManager {
                     crate::shortcut::register_play_pause_shortcut(&app_handle);
                     audio_feedback::play_sound(&app_handle, audio_feedback::SoundType::Start);
                     shared_sink.play();
+                    if let Some(line) = timing_line.take() {
+                        info!("{}", line);
+                    }
                     info!(
                         "{}",
                         format_chunk_playback(
@@ -1110,6 +1112,9 @@ impl TTSManager {
                         chunk_index + 1,
                         total_chunks,
                     );
+                }
+                if let Some(line) = timing_line {
+                    info!("{}", line);
                 }
 
                 debug!(

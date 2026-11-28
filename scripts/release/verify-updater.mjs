@@ -7,27 +7,48 @@
 //   node scripts/release/verify-updater.mjs file <file> <file.sig>
 //     Exits 0 when <file.sig> is a valid signature of <file>.
 //
+//   node scripts/release/verify-updater.mjs make <asset names> <sig dir> <version> <owner/repo>
+//     Prints latest.json for the release: for each platform in
+//     PLATFORM_ASSETS, the one asset in <asset names> (one name per line)
+//     that matches it, with the signature from <sig dir>/<asset>.sig.
+//
 //   node scripts/release/verify-updater.mjs feed <latest.json> <assets dir> <version> <owner/repo>
-//     Exits 0 when latest.json is for <version>, covers every platform in
-//     EXPECTED_PLATFORMS, points every URL at the <version> release of
-//     <owner/repo>, and every signature verifies against the asset with that
-//     name in <assets dir>.
+//     Exits 0 when latest.json is for <version>, has exactly the platforms in
+//     PLATFORM_ASSETS, points each one at an asset of the <version> release
+//     of <owner/repo> built for that OS, architecture and installer type, and
+//     every signature verifies against the asset with that name in
+//     <assets dir>.
 //
 // Plain Node with no dependencies, so it runs on any runner without an install.
 
 import { createHash, createPublicKey, verify } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-/** Platforms the release matrix must put in latest.json. */
-export const EXPECTED_PLATFORMS = [
-  "darwin-aarch64",
-  "linux-x86_64",
-  "linux-aarch64",
-  "windows-x86_64",
-  "windows-aarch64",
-];
+/**
+ * The asset each latest.json platform must point at, by OS, architecture and
+ * installer type. Updater 2.9.0 asks only for `{os}-{arch}`, so each platform
+ * gets one installer: the macOS app archive, the Linux AppImage (a .deb or
+ * .rpm install does not update itself, see update_install_mode) and the
+ * Windows NSIS setup.
+ */
+export const PLATFORM_ASSETS = {
+  "darwin-aarch64": {
+    pattern: /_aarch64\.app\.tar\.gz$/,
+    installer: "macOS app archive",
+  },
+  "linux-x86_64": { pattern: /_amd64\.AppImage$/, installer: "AppImage" },
+  "linux-aarch64": { pattern: /_aarch64\.AppImage$/, installer: "AppImage" },
+  "windows-x86_64": { pattern: /_x64-setup\.exe$/, installer: "NSIS setup" },
+  "windows-aarch64": {
+    pattern: /_arm64-setup\.exe$/,
+    installer: "NSIS setup",
+  },
+};
+
+/** Platforms the release must put in latest.json. */
+export const EXPECTED_PLATFORMS = Object.keys(PLATFORM_ASSETS);
 
 const ED25519_SPKI_PREFIX = Buffer.from("302a300506032b6570032100", "hex");
 
@@ -119,11 +140,22 @@ export function checkFeed({ feed, version, repo, pubkey, readAsset }) {
   }
   const urlPrefix = `https://github.com/${repo}/releases/download/v${version}/`;
   for (const [platform, entry] of Object.entries(platforms)) {
+    const expected = PLATFORM_ASSETS[platform];
+    if (!expected) {
+      problems.push(`${platform}: not a platform this release builds`);
+      continue;
+    }
     if (typeof entry?.url !== "string" || !entry.url.startsWith(urlPrefix)) {
       problems.push(`${platform}: URL ${entry?.url} is not under ${urlPrefix}`);
       continue;
     }
     const name = decodeURIComponent(entry.url.slice(urlPrefix.length));
+    if (!expected.pattern.test(name)) {
+      problems.push(
+        `${platform}: ${name} is not the ${expected.installer} for ${platform}`,
+      );
+      continue;
+    }
     let data;
     try {
       data = readAsset(name);
@@ -138,6 +170,48 @@ export function checkFeed({ feed, version, repo, pubkey, readAsset }) {
     }
   }
   return problems;
+}
+
+/**
+ * Builds latest.json from the release's asset names and a function that
+ * returns the content of `<asset>.sig`. Throws unless every platform matches
+ * exactly one asset that has a signature.
+ */
+export function makeFeed({
+  assetNames,
+  readSignature,
+  version,
+  repo,
+  pubDate,
+}) {
+  const names = new Set(assetNames);
+  const platforms = {};
+  const problems = [];
+  for (const [platform, expected] of Object.entries(PLATFORM_ASSETS)) {
+    const matches = [...names].filter((name) => expected.pattern.test(name));
+    if (matches.length !== 1) {
+      problems.push(
+        `${platform}: expected one ${expected.installer}, found ${matches.length} (${matches.join(", ")})`,
+      );
+      continue;
+    }
+    const [name] = matches;
+    if (!names.has(`${name}.sig`)) {
+      problems.push(`${platform}: ${name} has no ${name}.sig`);
+      continue;
+    }
+    platforms[platform] = {
+      signature: readSignature(name).trim(),
+      url: `https://github.com/${repo}/releases/download/v${version}/${encodeURIComponent(name)}`,
+    };
+  }
+  if (problems.length > 0) throw new Error(problems.join("\n"));
+  return {
+    version,
+    notes: `https://github.com/${repo}/releases/tag/v${version}`,
+    pub_date: pubDate,
+    platforms,
+  };
 }
 
 /** The updater public key configured in src-tauri/tauri.conf.json. */
@@ -161,6 +235,25 @@ function main([command, ...args]) {
     console.log(`${basename(file)}: signature verified`);
     return 0;
   }
+  if (command === "make" && args.length === 4) {
+    const [namesFile, sigDir, version, repo] = args;
+    const assetNames = readFileSync(namesFile, "utf8")
+      .split(/\r?\n/)
+      .filter(Boolean);
+    const feed = makeFeed({
+      assetNames,
+      readSignature: (name) => {
+        const path = join(sigDir, `${basename(name)}.sig`);
+        if (!existsSync(path)) throw new Error(`missing ${path}`);
+        return readFileSync(path, "utf8");
+      },
+      version,
+      repo,
+      pubDate: new Date().toISOString(),
+    });
+    console.log(JSON.stringify(feed, null, 2));
+    return 0;
+  }
   if (command === "feed" && args.length === 4) {
     const [feedFile, assetsDir, version, repo] = args;
     const feed = JSON.parse(readFileSync(feedFile, "utf8"));
@@ -182,7 +275,7 @@ function main([command, ...args]) {
     return 0;
   }
   console.error(
-    "usage: verify-updater.mjs file <file> <file.sig> | feed <latest.json> <assets dir> <version> <owner/repo>",
+    "usage: verify-updater.mjs file <file> <file.sig> | make <asset names> <sig dir> <version> <owner/repo> | feed <latest.json> <assets dir> <version> <owner/repo>",
   );
   return 2;
 }

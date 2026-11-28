@@ -1,6 +1,6 @@
 import React, { useState, useRef, useEffect } from "react";
 import { useTranslation } from "react-i18next";
-import { listen } from "@tauri-apps/api/event";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { commands } from "@/bindings";
 import { getTranslatedModelName } from "../../lib/utils/modelTranslation";
 import { useModelStore } from "../../stores/modelStore";
@@ -78,11 +78,26 @@ const ModelSelector: React.FC<ModelSelectorProps> = ({ onError }) => {
   const applyRef = useRef(applyModelState);
   applyRef.current = applyModelState;
 
+  // Resolves once the model events are heard. The status is asked only
+  // after that: an event between the answer and the listener would be
+  // lost (a load that finishes there would leave the selector on Loading).
+  const listening = useRef<Promise<UnlistenFn> | null>(null);
+  const modelEvents = () => {
+    if (!listening.current) {
+      listening.current = listen<ModelStateEvent>(
+        "model-state-changed",
+        (event) => applyRef.current(event.payload),
+      );
+    }
+    return listening.current;
+  };
+
   // Check model status when currentModel changes
   useEffect(() => {
     const checkStatus = async () => {
       if (currentModel) {
         try {
+          await modelEvents();
           const statusResult = await commands.getTtsModelStatus();
           if (statusResult.status === "ok") {
             applyRef.current(statusResult.data);
@@ -99,10 +114,7 @@ const ModelSelector: React.FC<ModelSelectorProps> = ({ onError }) => {
   }, [currentModel]);
 
   useEffect(() => {
-    const modelStateUnlisten = listen<ModelStateEvent>(
-      "model-state-changed",
-      (event) => applyRef.current(event.payload),
-    );
+    const modelStateUnlisten = modelEvents();
 
     // Auto-select model when download completes (fires after extraction too)
     const downloadCompleteUnlisten = listen<string>(
@@ -139,6 +151,7 @@ const ModelSelector: React.FC<ModelSelectorProps> = ({ onError }) => {
 
     return () => {
       document.removeEventListener("mousedown", handleClickOutside);
+      listening.current = null;
       modelStateUnlisten.then((fn) => fn());
       downloadCompleteUnlisten.then((fn) => fn());
     };

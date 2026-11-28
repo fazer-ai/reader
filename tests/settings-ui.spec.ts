@@ -37,4 +37,31 @@ test.describe("Settings UI (mocked Tauri backend)", () => {
     }
     expect(errors).toEqual([]);
   });
+
+  test("initial snapshots are asked for only once their events are heard", async ({
+    page,
+  }) => {
+    await page.goto("/");
+    await page.getByText("History", { exact: true }).first().click();
+    await expect(page.locator("#root")).not.toBeEmpty();
+    // An event between the snapshot and the listener would be lost, so
+    // each listener is registered before its snapshot is requested.
+    const pairs: [string, string][] = [
+      ["model-state-changed", "get_tts_model_status"],
+      ["model-deleted", "get_available_models"],
+      ["history-updated", "get_history_entries"],
+    ];
+    await expect
+      .poll(async () => {
+        const cmds = (await invokeCalls(page)).map((c: any) =>
+          c.cmd === "plugin:event|listen" ? `listen:${c.args.event}` : c.cmd,
+        );
+        return pairs.map(([event, snapshot]) => {
+          const heard = cmds.indexOf(`listen:${event}`);
+          const asked = cmds.indexOf(snapshot);
+          return `${snapshot}: ${heard >= 0 && asked > heard ? "after" : `listen ${heard}, asked ${asked}`}`;
+        });
+      })
+      .toEqual(pairs.map(([, snapshot]) => `${snapshot}: after`));
+  });
 });

@@ -80,8 +80,13 @@ async function mockModelEvents(page: import("@playwright/test").Page) {
     w.__listening = (event: string) => listeners.some((l) => l.event === event);
     const invoke = internals.invoke;
     internals.invoke = async (cmd: string, args: any) => {
-      if (cmd === "plugin:event|listen")
+      if (cmd === "plugin:event|listen") {
+        // As in the app, a listener hears events only once its
+        // registration went through (`__listenDelayMs` slows that down).
+        const delay = w.__listenDelayMs ?? 0;
+        if (delay > 0) await new Promise((r) => setTimeout(r, delay));
         listeners.push({ event: args.event, handler: args.handler });
+      }
       if (cmd === "get_tts_model_status") {
         w.__statusAsked = true;
         return new Promise((resolve) => (answerStatus = resolve));
@@ -133,6 +138,44 @@ test.describe("Model status", () => {
       [lifecycle("loading_started", 3, 1), lifecycle("loaded", 3, 1)],
     );
     await expect(statusDot(page)).toHaveClass(/bg-green-400/);
+    await page.evaluate(
+      (snapshot) => (window as any).__answerStatus(snapshot),
+      lifecycle("loading_started", 3, 1),
+    );
+    await page.waitForTimeout(200);
+    await expect(statusDot(page)).toHaveClass(/bg-green-400/);
+  });
+
+  test("a load that finishes while the first status is asked is not missed", async ({
+    page,
+  }) => {
+    await mockTauri(page, {
+      get_available_models: models,
+      get_current_model: { model_id: "kokoro", revision: 1 },
+    });
+    await mockModelEvents(page);
+    // Registering a listener is slow, and the moment the status is asked,
+    // the load finishes.
+    await page.addInitScript(() => {
+      const w = window as any;
+      w.__listenDelayMs = 300;
+      const invoke = w.__TAURI_INTERNALS__.invoke;
+      w.__TAURI_INTERNALS__.invoke = (cmd: string, args: any) => {
+        if (cmd === "get_tts_model_status")
+          w.__emit("model-state-changed", {
+            event_type: "loaded",
+            model_id: "kokoro",
+            model_name: null,
+            error: null,
+            generation: 3,
+            attempt: 1,
+          });
+        return invoke(cmd, args);
+      };
+    });
+    await page.goto("/");
+    await page.waitForFunction(() => (window as any).__statusAsked);
+    // The status was read just before the load finished.
     await page.evaluate(
       (snapshot) => (window as any).__answerStatus(snapshot),
       lifecycle("loading_started", 3, 1),

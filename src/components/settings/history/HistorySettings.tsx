@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { AudioPlayer } from "../../ui/AudioPlayer";
 import { Button } from "../../ui/Button";
@@ -37,10 +37,14 @@ export const HistorySettings: React.FC = () => {
   const [historyEntries, setHistoryEntries] = useState<HistoryEntry[]>([]);
   const [loading, setLoading] = useState(true);
 
+  // Loads can answer out of order (one per update event): only the newest
+  // one applies.
+  const loads = useRef(0);
   const loadHistoryEntries = useCallback(async () => {
+    const load = ++loads.current;
     try {
       const result = await commands.getHistoryEntries();
-      if (result.status === "ok") {
+      if (result.status === "ok" && load === loads.current) {
         setHistoryEntries(result.data);
       }
     } catch (error) {
@@ -51,20 +55,17 @@ export const HistorySettings: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    loadHistoryEntries();
-
-    // Listen for history update events
+    // The update events are heard before the entries are read: an update
+    // in between would be lost.
     const setupListener = async () => {
       const unlisten = await listen("history-updated", () => {
-        console.log("History updated, reloading entries...");
         loadHistoryEntries();
       });
-
-      // Return cleanup function
+      loadHistoryEntries();
       return unlisten;
     };
 
-    let unlistenPromise = setupListener();
+    const unlistenPromise = setupListener();
 
     return () => {
       unlistenPromise.then((unlisten) => {

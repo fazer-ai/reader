@@ -1,7 +1,11 @@
 import { create } from "zustand";
 import { subscribeWithSelector } from "zustand/middleware";
 import { produce } from "immer";
-import { listen } from "@tauri-apps/api/event";
+import {
+  listen as listenTo,
+  type EventCallback,
+  type UnlistenFn,
+} from "@tauri-apps/api/event";
 import { commands, type ModelInfo, type ModelSelection } from "@/bindings";
 
 interface DownloadProgress {
@@ -275,10 +279,14 @@ export const useModelStore = create<ModelsStore>()(
 
       const { loadModels, loadCurrentModel, checkFirstRun } = get();
 
-      // Load initial data
-      await Promise.all([loadModels(), loadCurrentModel(), checkFirstRun()]);
-
-      // Set up event listeners
+      // Event listeners first, the initial data once they are heard: an
+      // event between the data and its listener would be lost.
+      const heard: Promise<UnlistenFn>[] = [];
+      const listen = <T>(event: string, handler: EventCallback<T>) => {
+        const registered = listenTo<T>(event, handler);
+        heard.push(registered);
+        return registered;
+      };
       listen<DownloadProgress>("model-download-progress", (event) => {
         const progress = event.payload;
         set(
@@ -388,6 +396,9 @@ export const useModelStore = create<ModelsStore>()(
         get().loadModels();
         get().loadCurrentModel();
       });
+
+      await Promise.all(heard);
+      await Promise.all([loadModels(), loadCurrentModel(), checkFirstRun()]);
 
       set({ initialized: true });
     },

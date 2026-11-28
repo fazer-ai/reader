@@ -101,27 +101,48 @@ fn run_passes(text: &str) -> String {
 /// The chunker never cuts inside one, or each chunk would read half of it.
 pub fn protected_spans(text: &str) -> Vec<(usize, usize)> {
     static SPANS: Lazy<Vec<Regex>> = Lazy::new(|| {
-        let clock = CLOCK_WORDS.join("|");
-        let nouns = FEMININE_NOUNS.join("|");
-        vec![
-            re(AMOUNT_PATTERN),
-            re(BARE_CURRENCY_PATTERN),
-            re(&unit_amount_pattern()),
-            re(&dimension_pattern()),
-            re(&format!(r"({NUM})\s?%")),
-            re(WRITTEN_DATE_PATTERN),
-            re(&format!(
-                r"(?i)\b(?:{clock})\s+\d{{1,2}}(?:h\d{{2}}|h|:\d{{2}})"
-            )),
-            re(&format!(r"(?i)\b(?:{NUM})\s+(?:{nouns})\b")),
+        // Longest first: without `\b`, the first alternative that matches
+        // wins, and "pessoa" must not stop short of "pessoas".
+        let longest_first = |words: &[&str]| {
+            let mut sorted = words.to_vec();
+            sorted.sort_by_key(|w| std::cmp::Reverse(w.chars().count()));
+            sorted.join("|")
+        };
+        let clock = longest_first(CLOCK_WORDS);
+        let nouns = longest_first(FEMININE_NOUNS);
+        [
+            AMOUNT_PATTERN.to_string(),
+            BARE_CURRENCY_PATTERN.to_string(),
+            unit_amount_pattern(),
+            dimension_pattern(),
+            format!(r"({NUM})\s?%"),
+            WRITTEN_DATE_PATTERN.to_string(),
+            format!(r"(?i)(?:{clock})\s+\d{{1,2}}(?:h\d{{2}}|h|:\d{{2}})"),
+            format!(r"(?i)(?:{NUM})\s+(?:{nouns})"),
+            VERSION_PATTERN.to_string(),
         ]
+        .iter()
+        .map(|p| re(&without_word_boundaries(p)))
+        .collect()
     });
+    // Word boundaries are checked here, not with `\b` in the patterns: a
+    // Unicode `\b` keeps the regex off its fast engines on text with
+    // accents, and this runs on the whole selection before the first chunk.
     let mut spans: Vec<(usize, usize)> = SPANS
         .iter()
         .flat_map(|regex| regex.find_iter(text).map(|m| (m.start(), m.end())))
+        .filter(|&(start, end)| {
+            !char_before(text, start).is_some_and(is_word_char)
+                && !char_after(text, end).is_some_and(is_word_char)
+        })
         .collect();
     spans.sort_unstable();
     spans
+}
+
+/// `pattern` without its `\b` assertions (see [`protected_spans`]).
+fn without_word_boundaries(pattern: &str) -> String {
+    pattern.replace(r"\b", "")
 }
 
 // ---------------------------------------------------------------- shield
@@ -980,9 +1001,11 @@ fn roman_numerals(text: &str) -> String {
 // ---------------------------------------------------------------- money
 
 /// A signed amount with its currency and an optional scale ("R$ -1,5 mi").
-const AMOUNT_PATTERN: &str = r"(-\s?)?(R\$|US\$|U\$|€|\$)\s?(-\s?)?(\d[\d.,]*\d|\d)(?:\s?(mi|milhão|milhões|milhao|milhoes|bi|bilhão|bilhões|bilhao|bilhoes|tri|trilhão|trilhões|mil)\b)?";
+/// Alternatives go longest first, so the chunker's copy without `\b`
+/// (see [`protected_spans`]) still takes the whole word.
+const AMOUNT_PATTERN: &str = r"(-\s?)?(R\$|US\$|U\$|€|\$)\s?(-\s?)?(\d[\d.,]*\d|\d)(?:\s?(milhões|milhoes|milhão|milhao|bilhões|bilhoes|bilhão|bilhao|trilhões|trilhão|mil|tri|bi|mi)\b)?";
 /// A currency symbol without digits, as in a table header ("R$ mil").
-const BARE_CURRENCY_PATTERN: &str = r"(R\$|US\$|U\$|€)\s?(mil|milhões|milhão|bilhões|bilhão)?\b";
+const BARE_CURRENCY_PATTERN: &str = r"(R\$|US\$|U\$|€)\s?(milhões|milhão|bilhões|bilhão|mil)?\b";
 
 fn money(text: &str) -> String {
     static AMOUNT: Lazy<Regex> = Lazy::new(|| re(AMOUNT_PATTERN));
@@ -1007,6 +1030,17 @@ fn money(text: &str) -> String {
             // "U$1000m²": not an amount, and no later rule reads it apart.
             return Some(protect(&c[0]));
         }
+        // Digits of another script after a separator ("R$ 12.３４５"): the
+        // amount is longer than what the ASCII pattern matched.
+        if glued_to_number(text, amount.end(), amount.end()) {
+            return Some(protect(&c[0]));
+        }
+        // A dictionary term right after the amount that would have been part
+        // of it (its scale, more digits): reading the rest would change the
+        // value, so the whole amount stays as written for the dictionary.
+        if scale.is_none() && shielded_amount_part_after(text, end) {
+            return Some(protect(&c[0]));
+        }
         // "-R$ 10" and "R$ -10" are negative. A dash glued to a word ("a-R$ 5")
         // stays a dash.
         let leading = c.get(1).is_some();
@@ -1025,6 +1059,9 @@ fn money(text: &str) -> String {
     });
     replace_caps(&text, &BARE, |text, c| {
         let m = c.get(0)?;
+        if c.get(2).is_none() && shielded_amount_part_after(text, m.end()) {
+            return Some(protect(&c[0]));
+        }
         // Only a symbol standing alone: "U$€" or "R$abc" is not an amount.
         let glued = |ch: Option<char>| ch.is_some_and(|ch| is_word_char(ch) || "$€".contains(ch));
         if glued(char_before(text, m.start())) || glued(char_after(text, m.end())) {
@@ -1037,6 +1074,42 @@ fn money(text: &str) -> String {
             None => many.to_string(),
         })
     })
+}
+
+/// Whether the word at `at` (after one optional space) is a shielded
+/// dictionary term that an amount would have taken in: a scale ("mil",
+/// "milhões") or something starting with a digit.
+fn shielded_amount_part_after(text: &str, at: usize) -> bool {
+    let rest = text.get(at..).unwrap_or("");
+    let rest = rest
+        .strip_prefix(|c: char| c.is_whitespace())
+        .unwrap_or(rest);
+    let word: String = rest.chars().take_while(|c| c.is_alphanumeric()).collect();
+    if !word.starts_with(SHIELD_OPEN) {
+        return false;
+    }
+    let original = unshield_word(&word);
+    if original == word.to_lowercase() {
+        return false;
+    }
+    let first = original.split_whitespace().next().unwrap_or("");
+    const SCALES: &[&str] = &[
+        "mi",
+        "milhão",
+        "milhões",
+        "milhao",
+        "milhoes",
+        "bi",
+        "bilhão",
+        "bilhões",
+        "bilhao",
+        "bilhoes",
+        "tri",
+        "trilhão",
+        "trilhões",
+        "mil",
+    ];
+    SCALES.contains(&first) || first.starts_with(|c: char| c.is_ascii_digit())
 }
 
 fn currency(symbol: &str) -> (&'static str, &'static str) {
@@ -1116,6 +1189,17 @@ fn money_words(symbol: &str, amount: &str, scale: Option<&str>) -> Option<String
             };
         }
         let int = fitting(&int_raw)?;
+        // Below one unit of the scale the exact value is read: "R$ 0,5 milhão"
+        // is "quinhentos mil reais", not "zero milhões e meio".
+        if int == 0 && !frac.is_empty() {
+            return match scaled_cents(&int_raw, frac, factor) {
+                Some((units, cents)) => whole_amount(symbol, units, cents),
+                None => Some(format!(
+                    "{} {scale_one} de {many}",
+                    number_words(&pt_br_amount, false)?
+                )),
+            };
+        }
         let scale_word = if int == 1 { scale_one } else { scale_many };
         return Some(match frac {
             "" => format!("{} {scale_word} de {many}", cardinal(int, false)),
@@ -1440,15 +1524,15 @@ fn hours(text: &str) -> String {
 
 // ---------------------------------------------------------------- versions
 
+/// A version word and the version after it. Shared with the chunker, which
+/// keeps the two in one chunk.
+const VERSION_PATTERN: &str = r"(?i)\b(?:(?:versão|versao|versões|versoes|version|versions|versión|versiones|release|build|ver\.)\s*v?|v)(\d+(?:[.,]\d+)+)";
+
 /// A version after a version word, in any language ("versão 1.002.003",
 /// "Version 1.250", "release 2.3", "v1.2"), is kept exactly as written: read
 /// as a pt-BR number it would become "um milhão dois mil e três".
 fn versions(text: &str) -> String {
-    static VERSION: Lazy<Regex> = Lazy::new(|| {
-        re(
-            r"(?i)\b(?:(?:versão|versao|versões|versoes|version|versions|versión|versiones|release|build|ver\.)\s*v?|v)(\d+(?:[.,]\d+)+)",
-        )
-    });
+    static VERSION: Lazy<Regex> = Lazy::new(|| re(VERSION_PATTERN));
     replace_caps(text, &VERSION, |text, c| {
         let m = c.get(0)?;
         let number = c.get(1)?;
@@ -1908,6 +1992,10 @@ mod tests {
         ("R$ 3,2 bi", "três vírgula dois bilhões de reais"),
         ("R$ 1,2 milhão", "um vírgula dois milhão de reais"),
         ("R$ 15 mil", "quinze mil reais"),
+        // Below one unit of the scale, the exact value is read.
+        ("R$ 0,5 milhão", "quinhentos mil reais"),
+        ("R$ 0,25 bi", "duzentos e cinquenta milhões de reais"),
+        ("US$ 0,75 mi", "setecentos e cinquenta mil dólares"),
         ("US$ 1", "um dólar"),
         ("US$ 0,99", "noventa e nove centavos de dólar"),
         ("€ 1,50", "um euro e cinquenta centavos"),
@@ -2208,12 +2296,21 @@ mod tests {
     /// ones, amounts too big for any integer.
     #[test]
     fn never_panics_on_reported_inputs() {
+        // A number glued to digits of another script is not read at all.
         for input in [
             "1,١",
             "R$ 1,0١",
             "R$ 1,١",
             "3,٣%",
             "2ª١",
+            "R$ 12.３４５",
+            "R$ 12,３４",
+            "US$ 1.５0",
+            "12.３４５ pessoas",
+        ] {
+            assert_eq!(normalize(input), input, "from {input}");
+        }
+        for input in [
             "R$ 18446744073709551616",
             "R$ 18446744073709552 mil",
             "R$ 99999999999999999999999999999999999999999 mil",

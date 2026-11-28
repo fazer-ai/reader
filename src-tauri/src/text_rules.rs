@@ -152,6 +152,22 @@ mod tests {
         );
     }
 
+    /// A dictionary term inside an amount (here only its scale) keeps the
+    /// whole amount as written: reading the rest would change its value.
+    #[test]
+    fn a_dictionary_term_inside_an_amount_keeps_the_amount_whole() {
+        let rules = TextRules::new(1, vec![rule("mil", "mil")]).normalizing_pt_br(true);
+        assert_eq!(
+            apply_text_rules("Custa R$ 2 mil.", &rules),
+            "Custa R$ 2 mil."
+        );
+        let rules = TextRules::new(1, vec![rule("milhões", "milhões")]).normalizing_pt_br(true);
+        assert_eq!(
+            apply_text_rules("Faturou R$ 2,5 milhões e R$ 3", &rules),
+            "Faturou R$ 2,5 milhões e três reais"
+        );
+    }
+
     /// The normalizer reads the whole chunk, dictionary terms included, so
     /// a term can still decide a reading around it, but it never edits
     /// inside one.

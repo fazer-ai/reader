@@ -1085,11 +1085,15 @@ fn dimensions(text: &str) -> String {
     });
     replace_caps(text, &DIM, |text, c| {
         let m = c.get(0)?;
-        if char_after(text, m.end()).is_some_and(|ch| is_word_char(ch) || ch == '@')
-            || glued_to_number(text, m.start(), c.get(2)?.end())
+        if glued_to_number(text, m.start(), c.get(2)?.end())
             || dotted_token(text, m.start(), m.start())
         {
             return None;
+        }
+        // Glued to a word after it ("4x5°CXIV"): kept whole, so no later
+        // rule reads the numbers apart from what follows.
+        if char_after(text, m.end()).is_some_and(|ch| is_word_char(ch) || ch == '@') {
+            return Some(protect(&c[0]));
         }
         let unit = match c.get(3) {
             Some(u) => format!(" {}", unit_names(u.as_str())?.1),
@@ -1119,8 +1123,21 @@ const MONTHS: [&str; 12] = [
     "dezembro",
 ];
 
-fn date_words(day: u64, month: u64, year: Option<u64>) -> Option<String> {
-    if !(1..=31).contains(&day) || !(1..=12).contains(&month) {
+/// Days in `month` of `year` (Gregorian, so 1900 is not a leap year).
+fn days_in_month(month: u64, year: u64) -> u64 {
+    match month {
+        2 if (year.is_multiple_of(4) && !year.is_multiple_of(100)) || year.is_multiple_of(400) => {
+            29
+        }
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    }
+}
+
+/// A date in words, `None` when the day does not exist in that month.
+fn date_words(day: u64, month: u64, year: u64) -> Option<String> {
+    if !(1..=12).contains(&month) || !(1..=days_in_month(month, year)).contains(&day) {
         return None;
     }
     let day_words = if day == 1 {
@@ -1128,40 +1145,50 @@ fn date_words(day: u64, month: u64, year: Option<u64>) -> Option<String> {
     } else {
         cardinal(day, false)
     };
-    let mut out = format!("{day_words} de {}", MONTHS[(month - 1) as usize]);
-    if let Some(y) = year {
-        out.push_str(&format!(" de {}", cardinal(y, false)));
-    }
-    Some(out)
+    let month_name = MONTHS.get(usize::try_from(month - 1).ok()?)?;
+    Some(format!(
+        "{day_words} de {month_name} de {}",
+        cardinal(year, false)
+    ))
 }
 
-fn month_from_prefix(word: &str) -> Option<u64> {
-    let w = word.to_lowercase();
-    let prefix: String = w.chars().take(3).collect();
-    let index = [
+/// The month a written name or abbreviation stands for: the full name
+/// (with or without the cedilla of "março") or its three-letter form.
+fn month_number(word: &str) -> Option<u64> {
+    const ABBREVIATIONS: [&str; 12] = [
         "jan", "fev", "mar", "abr", "mai", "jun", "jul", "ago", "set", "out", "nov", "dez",
-    ]
-    .iter()
-    .position(|p| *p == prefix)?;
-    // The word is the abbreviation or the month itself.
-    let full = MONTHS[index];
-    (w.len() <= 4 || full.starts_with(&w)).then_some(index as u64 + 1)
+    ];
+    let w = word.to_lowercase();
+    let index = MONTHS
+        .iter()
+        .position(|m| *m == w)
+        .or_else(|| (w == "marco").then_some(2))
+        .or_else(|| ABBREVIATIONS.iter().position(|a| *a == w))?;
+    u64::try_from(index + 1).ok()
 }
 
 fn dates(text: &str) -> String {
     static NUMERIC: Lazy<Regex> = Lazy::new(|| re(r"\b(\d{1,2})/(\d{1,2})/(\d{4})\b"));
     static ISO: Lazy<Regex> = Lazy::new(|| re(r"\b(\d{4})-(\d{2})-(\d{2})\b"));
     static WRITTEN: Lazy<Regex> =
-        Lazy::new(|| re(r"\b(\d{1,2})(?:\s+de)?\s+(\p{L}{3,9})\.?(?:\s+de)?\s+(\d{4})\b"));
+        Lazy::new(|| re(r"\b(\d{1,2})(?:\s+de)?\s+(\p{L}{3,9})(\.)?(?:\s+de)?\s+(\d{4})\b"));
+    // A day the month does not have ("31/02/2026") is not a date to read:
+    // kept whole, so no later rule reads it as numbers.
     let text = replace_caps(text, &NUMERIC, |_, c| {
-        date_words(c[1].parse().ok()?, c[2].parse().ok()?, c[3].parse().ok())
+        date_words(c[1].parse().ok()?, c[2].parse().ok()?, c[3].parse().ok()?)
+            .or_else(|| Some(protect(&c[0])))
     });
     let text = replace_caps(&text, &ISO, |_, c| {
-        date_words(c[3].parse().ok()?, c[2].parse().ok()?, c[1].parse().ok())
+        date_words(c[3].parse().ok()?, c[2].parse().ok()?, c[1].parse().ok()?)
+            .or_else(|| Some(protect(&c[0])))
     });
     replace_caps(&text, &WRITTEN, |_, c| {
-        let month = month_from_prefix(&c[2])?;
-        date_words(c[1].parse().ok()?, month, c[3].parse().ok())
+        let month = month_number(&c[2])?;
+        // "set." is an abbreviation, "setembro." ends the sentence.
+        if c.get(3).is_some() && c[2].chars().count() > 3 {
+            return None;
+        }
+        date_words(c[1].parse().ok()?, month, c[4].parse().ok()?).or_else(|| Some(protect(&c[0])))
     })
 }
 
@@ -1773,6 +1800,21 @@ mod tests {
         ("12 de ago. de 2026", "doze de agosto de dois mil e vinte e seis"),
         ("1 set 2026", "primeiro de setembro de dois mil e vinte e seis"),
         ("2026-08-12", "doze de agosto de dois mil e vinte e seis"),
+        // Only real months, and only days the month has.
+        ("12 mais 2026", "doze mais dois mil e vinte e seis"),
+        ("12 marcas 2026", "doze marcas dois mil e vinte e seis"),
+        ("3 de Março de 2026", "três de março de dois mil e vinte e seis"),
+        ("15 set. 2026", "quinze de setembro de dois mil e vinte e seis"),
+        ("15 sept 2026", "quinze sept dois mil e vinte e seis"),
+        (
+            "29/02/2024",
+            "vinte e nove de fevereiro de dois mil e vinte e quatro",
+        ),
+        ("29/02/2025", "29/02/2025"),
+        ("31/02/2026", "31/02/2026"),
+        ("31/04/2026 e 2026-02-30", "31/04/2026 e 2026-02-30"),
+        ("31 abr 2026", "31 abr 2026"),
+        ("29/02/1900 e 29/02/2000", "29/02/1900 e vinte e nove de fevereiro de dois mil"),
         ("10-20", "dez a vinte"),
         // Ordinals and roman numerals.
         (
@@ -2009,6 +2051,10 @@ mod tests {
             "m²",
             "x",
             "GB",
+            "fev",
+            "março",
+            "29",
+            "02",
             "ago",
             "mais",
             "de",

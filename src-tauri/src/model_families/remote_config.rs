@@ -459,6 +459,13 @@ fn retry_stale_deletions(config: &mut RemoteConfig, store: &dyn SecretStore) -> 
 /// stays in the file so the engine keeps working.
 pub fn load_config(dir: &Path, store: &dyn SecretStore) -> Result<Option<RemoteConfig>, UiError> {
     let Some(mut config) = read_config(dir)? else {
+        // No config left to hold them: the keys of unfinished migrations
+        // are deleted here (best effort, the journal keeps what fails).
+        if let Ok(journal) = read_journal(dir) {
+            if let Err(e) = remove_journal_keys(dir, journal, store) {
+                log::warn!("could not clean up the remote engine key journal: {e:?}");
+            }
+        }
         return Ok(None);
     };
     clear_abandoned_temps(dir);
@@ -815,18 +822,21 @@ pub fn config_for_test(
 /// refuses leaves the disabled config in place and removing again finishes
 /// the job. An unreadable file is removed (its key accounts cannot be known).
 pub fn remove_all(dir: &Path, store: &dyn SecretStore) -> Result<bool, UiError> {
+    // The journal first: its accounts are deleted whatever state the
+    // config is in (missing, unreadable), and it stays until they are.
+    let journal = read_journal(dir).map_err(|e| UiError::new("readFailed").with("detail", e))?;
     let mut config = match read_config(dir) {
         Ok(Some(config)) => config,
-        Ok(None) => return Ok(false),
+        Ok(None) => return remove_journal_keys(dir, journal, store),
         Err(e) => {
             log::warn!("removing an unreadable remote engine config: {e}");
+            remove_journal_keys(dir, journal, store)?;
             return remove_config(dir);
         }
     };
     let current = config.api_key_account.take();
     config.stale_key_accounts.extend(current);
     // Accounts of unfinished migrations go with the others.
-    let journal = read_journal(dir).map_err(|e| UiError::new("readFailed").with("detail", e))?;
     for account in journal {
         if !config.stale_key_accounts.contains(&account) {
             config.stale_key_accounts.push(account);
@@ -845,6 +855,35 @@ pub fn remove_all(dir: &Path, store: &dyn SecretStore) -> Result<bool, UiError> 
         );
     }
     remove_config(dir)
+}
+
+/// Deletes the keys of `journal` when there is no usable config to hold
+/// them. The ones the store refuses stay in the journal (an error), and the
+/// directory goes once empty. `Ok(true)` when there was something to delete.
+fn remove_journal_keys(
+    dir: &Path,
+    mut journal: Vec<String>,
+    store: &dyn SecretStore,
+) -> Result<bool, UiError> {
+    if journal.is_empty() {
+        return Ok(false);
+    }
+    let mut error = None;
+    journal.retain(|account| match store.delete(account) {
+        Ok(()) => false,
+        Err(e) => {
+            log::warn!("could not delete the key of an unfinished migration: {e}");
+            error = Some(e);
+            true
+        }
+    });
+    write_journal(dir, &journal)?;
+    if let Some(e) = error {
+        return Err(UiError::new("keyDeleteFailed").with("detail", e));
+    }
+    // Only succeeds when nothing else lives there.
+    let _ = std::fs::remove_dir(dir);
+    Ok(true)
 }
 
 /// Whether `config.json` exists, is not disabled, parses and passes
@@ -1660,6 +1699,39 @@ pub(crate) mod tests {
         assert_eq!(store.count(), 1);
         assert!(store.keys.borrow().get("stranded").is_none());
         assert!(!journal.exists());
+    }
+
+    #[test]
+    fn removing_a_corrupt_config_keeps_the_journal_until_its_keys_are_deleted() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("remote");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(config_path(&dir), "{ not json").unwrap();
+        write_journal(&dir, &["staged".to_string()]).unwrap();
+        let store = MemoryStore::default();
+        store.set("staged", "sk").unwrap();
+        *store.fail_delete.borrow_mut() = true;
+        let err = remove_all(&dir, &store).unwrap_err();
+        assert_eq!(err.code, "keyDeleteFailed");
+        assert_eq!(read_journal(&dir).unwrap(), ["staged"]);
+        assert_eq!(store.count(), 1);
+        // A later removal finds the journal again.
+        *store.fail_delete.borrow_mut() = false;
+        remove_all(&dir, &store).unwrap();
+        assert_eq!(store.count(), 0);
+        assert!(!dir.exists(), "journal left behind");
+    }
+
+    #[test]
+    fn a_journal_without_a_config_is_cleaned_on_load() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("remote");
+        write_journal(&dir, &["staged".to_string()]).unwrap();
+        let store = MemoryStore::default();
+        store.set("staged", "sk").unwrap();
+        assert!(load_config(&dir, &store).unwrap().is_none());
+        assert_eq!(store.count(), 0);
+        assert!(!dir.exists());
     }
 
     #[test]

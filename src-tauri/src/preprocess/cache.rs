@@ -20,7 +20,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use sha2::{Digest, Sha256};
 
@@ -41,6 +41,11 @@ const MAGIC: &str = "fazer.ai-reader-preprocess-cache";
 const EVICT_TO_PERCENT: u64 = 90;
 /// A temp file older than this was left by a crash: removed on eviction.
 const STALE_TMP_AGE: Duration = Duration::from_secs(60 * 60);
+/// Expired entries are swept on first use and then at most this often,
+/// whatever the cache's size.
+const SWEEP_INTERVAL: Duration = Duration::from_secs(60 * 60);
+/// An entry's header (magic, version, creation time) fits in this.
+const HEADER_BYTES: usize = 128;
 
 /// What identifies a preprocessing result besides the text.
 pub struct KeyParts<'a> {
@@ -99,6 +104,11 @@ pub struct PreprocessCache {
     /// `None` until the first write counts the directory. Writes and
     /// eviction run under this lock.
     approx_bytes: Mutex<Option<u64>>,
+    /// Bumped by every clear: a write whose completion began before it is
+    /// dropped (checked under `approx_bytes`).
+    generation: AtomicU64,
+    /// When expired entries were last swept; `None` until the first use.
+    last_sweep: Mutex<Option<Instant>>,
 }
 
 fn now_secs() -> u64 {
@@ -129,6 +139,39 @@ impl PreprocessCache {
             max_bytes,
             max_age,
             approx_bytes: Mutex::new(None),
+            generation: AtomicU64::new(0),
+            last_sweep: Mutex::new(None),
+        }
+    }
+
+    /// The current generation: pass it to [`PreprocessCache::put_since`]
+    /// for a result computed from now on.
+    pub fn generation(&self) -> u64 {
+        self.generation.load(Ordering::SeqCst)
+    }
+
+    /// Deletes entries created more than `max_age` ago (and unreadable
+    /// ones), if no sweep ran in the last [`SWEEP_INTERVAL`]. Runs on first
+    /// use, so at every app start.
+    pub fn sweep_if_due(&self) {
+        {
+            let mut last = self.last_sweep.lock().unwrap_or_else(|p| p.into_inner());
+            if last.is_some_and(|at| at.elapsed() < SWEEP_INTERVAL) {
+                return;
+            }
+            *last = Some(Instant::now());
+        }
+        self.sweep_expired();
+    }
+
+    fn sweep_expired(&self) {
+        let now = now_secs();
+        for file in self.scan() {
+            let expired = read_created(&file.path)
+                .is_none_or(|created| now.saturating_sub(created) > self.max_age.as_secs());
+            if expired {
+                self.remove_file(&file.path);
+            }
         }
     }
 
@@ -163,17 +206,29 @@ impl PreprocessCache {
     /// Stores `text` under `key`. Best effort: a failure is logged and the
     /// read goes on.
     pub fn put(&self, key: &str, text: &str) {
-        if let Err(e) = self.try_put(key, text) {
+        self.put_since(key, text, self.generation());
+    }
+
+    /// Stores `text` under `key` unless the cache was cleared since
+    /// `generation` (the completion that produced it began before the
+    /// clear).
+    pub fn put_since(&self, key: &str, text: &str, generation: u64) {
+        self.sweep_if_due();
+        if let Err(e) = self.try_put(key, text, generation) {
             log::warn!("Could not write the preprocessing cache: {e}");
         }
     }
 
-    fn try_put(&self, key: &str, text: &str) -> std::io::Result<()> {
+    fn try_put(&self, key: &str, text: &str, generation: u64) -> std::io::Result<()> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let Some(path) = self.entry_path(key) else {
             return Err(std::io::Error::other("invalid cache key"));
         };
         let mut approx = self.approx_bytes.lock().unwrap_or_else(|p| p.into_inner());
+        if self.generation() != generation {
+            log::debug!("Dropped a preprocessing result computed before the cache was cleared");
+            return Ok(());
+        }
         fs::create_dir_all(&self.dir)?;
         let body = format!("{MAGIC}\n{FORMAT_VERSION}\n{}\n{text}", now_secs());
         let tmp = self.dir.join(format!(
@@ -230,22 +285,13 @@ impl PreprocessCache {
             .collect()
     }
 
-    /// Deletes expired entries, stale temp files, then the least recently
-    /// used entries until the cache is under its target size. Returns the
-    /// bytes left. Files another process already removed are skipped.
+    /// Deletes stale temp files, then the least recently used entries (by
+    /// modification time, which a hit touches) until the cache is under its
+    /// target size. Returns the bytes left. Files another process already
+    /// removed are skipped. Expiry is the sweep's job.
     fn evict(&self) -> u64 {
         self.remove_stale_temp_files();
-        let now = SystemTime::now();
         let mut files = self.scan();
-        files.retain(|file| {
-            let expired = now
-                .duration_since(file.modified)
-                .is_ok_and(|age| age > self.max_age);
-            if expired {
-                self.remove_file(&file.path);
-            }
-            !expired
-        });
         files.sort_by_key(|file| file.modified);
         let target = self.max_bytes / 100 * EVICT_TO_PERCENT;
         let mut total: u64 = files.iter().map(|f| f.len).sum();
@@ -286,8 +332,13 @@ impl PreprocessCache {
         }
     }
 
-    /// Current size on disk.
+    /// Current size on disk (after a sweep of expired entries, if due).
     pub fn usage(&self) -> CacheUsage {
+        self.sweep_if_due();
+        self.measure()
+    }
+
+    fn measure(&self) -> CacheUsage {
         let files = self.scan();
         CacheUsage {
             bytes: files.iter().map(|f| f.len).sum(),
@@ -299,6 +350,9 @@ impl PreprocessCache {
     /// zero unless a file could not be removed.
     pub fn clear(&self) -> CacheUsage {
         let mut approx = self.approx_bytes.lock().unwrap_or_else(|p| p.into_inner());
+        // Under the write lock: a completion that began before this point
+        // can no longer write.
+        self.generation.fetch_add(1, Ordering::SeqCst);
         if let Ok(dir) = fs::read_dir(&self.dir) {
             for entry in dir.filter_map(Result::ok) {
                 let path = entry.path();
@@ -310,7 +364,7 @@ impl PreprocessCache {
                 }
             }
         }
-        let left = self.usage();
+        let left = self.measure();
         *approx = Some(left.bytes);
         left
     }
@@ -325,9 +379,29 @@ pub fn shared(app: &tauri::AppHandle) -> Option<Arc<PreprocessCache>> {
         return Some(Arc::clone(cache));
     }
     let dir = app.path().app_data_dir().ok()?.join(CACHE_DIR_NAME);
-    Some(Arc::clone(
-        SHARED.get_or_init(|| Arc::new(PreprocessCache::new(dir))),
-    ))
+    Some(Arc::clone(SHARED.get_or_init(|| {
+        let cache = Arc::new(PreprocessCache::new(dir));
+        let sweeping = Arc::clone(&cache);
+        std::thread::spawn(move || sweeping.sweep_if_due());
+        cache
+    })))
+}
+
+/// Creation time from an entry's header, without reading the whole file.
+fn read_created(path: &Path) -> Option<u64> {
+    use std::io::Read;
+    let mut header = Vec::with_capacity(HEADER_BYTES);
+    fs::File::open(path)
+        .ok()?
+        .take(HEADER_BYTES as u64)
+        .read_to_end(&mut header)
+        .ok()?;
+    let header = String::from_utf8_lossy(&header);
+    let mut lines = header.splitn(4, '\n');
+    if lines.next()? != MAGIC || lines.next()?.parse::<u32>().ok()? != FORMAT_VERSION {
+        return None;
+    }
+    lines.next()?.parse().ok()
 }
 
 /// `(created_at_secs, text)` of an entry file, `None` if it is not one of
@@ -443,6 +517,57 @@ mod tests {
         fs::write(&path, format!("{MAGIC}\n{FORMAT_VERSION}\n{old}\nvelho")).unwrap();
         assert_eq!(cache.get(&key), None);
         assert!(!path.exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn expired_entries_are_swept_even_when_never_read_and_under_the_limit() {
+        let dir = temp_dir("sweep");
+        let cache = PreprocessCache::new(dir.clone());
+        let old_key = cache_key("velho", &parts("p", "m", ORIGIN));
+        let new_key = cache_key("novo", &parts("p", "m", ORIGIN));
+        cache.put(&old_key, "velho");
+        let old_path = cache.entry_path(&old_key).unwrap();
+        let old = now_secs() - 31 * 24 * 60 * 60;
+        fs::write(
+            &old_path,
+            format!("{MAGIC}\n{FORMAT_VERSION}\n{old}\nvelho"),
+        )
+        .unwrap();
+        // Recently used (mtime now), but created 31 days ago.
+        // A fresh instance (an app start) sweeps on first use.
+        let reopened = PreprocessCache::new(dir.clone());
+        reopened.put(&new_key, "novo");
+        assert!(!old_path.exists(), "expired entry swept");
+        assert!(reopened.entry_path(&new_key).unwrap().exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_write_that_began_before_a_clear_is_dropped() {
+        let dir = temp_dir("generation");
+        let cache = PreprocessCache::new(dir.clone());
+        let key = cache_key("texto", &parts("p", "m", ORIGIN));
+        let started = cache.generation();
+        cache.clear();
+        cache.put_since(&key, "reescrito", started);
+        assert_eq!(cache.get(&key), None);
+        cache.put_since(&key, "reescrito", cache.generation());
+        assert_eq!(cache.get(&key).as_deref(), Some("reescrito"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn clear_reports_what_it_could_not_delete() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = temp_dir("partial");
+        let cache = PreprocessCache::new(dir.clone());
+        cache.put(&cache_key("a", &parts("p", "m", ORIGIN)), "a");
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o500)).unwrap();
+        let left = cache.clear();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(left.entries, 1);
         let _ = fs::remove_dir_all(&dir);
     }
 

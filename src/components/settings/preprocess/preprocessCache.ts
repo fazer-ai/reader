@@ -25,7 +25,7 @@ type CacheMessage =
   | { kind: "idle" }
   | { kind: "busy" }
   | ({ kind: "success" } & Message)
-  | ({ kind: "error"; detail: Message } & Message);
+  | ({ kind: "error"; detail?: Message } & Message);
 
 interface PreprocessCacheStore {
   /** `null` until read. */
@@ -80,7 +80,53 @@ export const loadPreprocessCache = (): Promise<void> =>
 export const setPreprocessCacheEnabled = (enabled: boolean): Promise<void> =>
   run(() => commands.setPreprocessCacheEnabled(enabled), `${C}.actionFailed`);
 
-export const clearPreprocessCache = (): Promise<void> =>
-  run(() => commands.clearPreprocessCache(), `${C}.actionFailed`, {
-    key: `${C}.cleared`,
-  });
+/** Matches the backend's error for a clear that left entries behind. */
+const CLEAR_INCOMPLETE =
+  /^preprocessing cache entries could not be deleted: (\d+)$/;
+
+/**
+ * Deletes every stored rewrite. When some entries could not be deleted,
+ * says so (with how many are left) and shows the size that remains.
+ */
+export const clearPreprocessCache = async (): Promise<void> => {
+  usePreprocessCacheStore.setState({ message: { kind: "busy" } });
+  let error: unknown;
+  try {
+    const result = await commands.clearPreprocessCache();
+    if (result.status === "ok") {
+      usePreprocessCacheStore.setState({
+        cache: result.data,
+        message: { kind: "success", key: `${C}.cleared` },
+      });
+      return;
+    }
+    error = result.error;
+  } catch (e) {
+    error = e;
+  }
+  const incomplete = CLEAR_INCOMPLETE.exec(String(error));
+  if (!incomplete) {
+    usePreprocessCacheStore.setState({
+      message: {
+        kind: "error",
+        key: `${C}.actionFailed`,
+        detail: describeBackendError(error),
+      },
+    });
+    return;
+  }
+  const message: CacheMessage = {
+    kind: "error",
+    key: `${C}.clearIncomplete`,
+    params: { count: incomplete[1] },
+  };
+  try {
+    const status = await commands.getPreprocessCacheStatus();
+    usePreprocessCacheStore.setState({
+      ...(status.status === "ok" ? { cache: status.data } : {}),
+      message,
+    });
+  } catch {
+    usePreprocessCacheStore.setState({ message });
+  }
+};

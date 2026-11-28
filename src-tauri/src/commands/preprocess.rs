@@ -274,19 +274,28 @@ pub async fn set_preprocess_cache_enabled(
     .map_err(|e| e.to_string())?
 }
 
-/// Deletes every stored rewrite.
+/// Prefix of the error for a clear that left entries behind; the screen
+/// matches it to show a translated message with the count.
+pub const CLEAR_INCOMPLETE: &str = "preprocessing cache entries could not be deleted:";
+
+fn clear_outcome(left: cache::CacheUsage) -> Result<(), String> {
+    if left.entries == 0 {
+        return Ok(());
+    }
+    warn!(
+        "{} preprocessing cache entries could not be deleted",
+        left.entries
+    );
+    Err(format!("{CLEAR_INCOMPLETE} {}", left.entries))
+}
+
+/// Deletes every stored rewrite. An error when some could not be deleted.
 #[tauri::command]
 #[specta::specta]
 pub async fn clear_preprocess_cache(app: AppHandle) -> Result<PreprocessCacheStatus, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let cache = cache::shared(&app).ok_or("the app data directory is unavailable")?;
-        let left = cache.clear();
-        if left.entries > 0 {
-            warn!(
-                "{} preprocessing cache entries could not be deleted",
-                left.entries
-            );
-        }
+        clear_outcome(cache.clear())?;
         cache_status(&app)
     })
     .await
@@ -313,6 +322,17 @@ mod tests {
             system_prompt: None,
             timeout_ms: 8000,
         }
+    }
+
+    #[test]
+    fn a_clear_that_leaves_entries_is_an_error_with_the_count() {
+        assert_eq!(clear_outcome(cache::CacheUsage::default()), Ok(()));
+        let err = clear_outcome(cache::CacheUsage {
+            bytes: 10,
+            entries: 2,
+        })
+        .unwrap_err();
+        assert_eq!(err, format!("{CLEAR_INCOMPLETE} 2"));
     }
 
     #[test]

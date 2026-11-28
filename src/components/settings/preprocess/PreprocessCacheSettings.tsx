@@ -70,7 +70,9 @@ export const PreprocessCacheSettings: React.FC = () => {
           <p className="text-sm text-red-400 break-words" role="alert">
             {t(message.key, {
               ...message.params,
-              error: t(message.detail.key, message.detail.params),
+              error: message.detail
+                ? t(message.detail.key, message.detail.params)
+                : "",
             })}
           </p>
         )}

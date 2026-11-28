@@ -314,6 +314,7 @@
         "size": "Current size: {{size}}",
         "clear": "Clear cache",
         "cleared": "Cache cleared.",
+        "clearIncomplete": "Some saved passages could not be deleted ({{count}} left). Try again.",
         "loadFailed": "Could not read the cache: {{error}}",
         "actionFailed": "Could not finish: {{error}}"
       },

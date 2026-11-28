@@ -88,4 +88,19 @@ describe("preprocess cache store", () => {
     expect(state.cache).toEqual(status(true, 2048));
     expect(state.message.kind).toBe("error");
   });
+
+  test("a clear that leaves entries says how many and shows what is left", async () => {
+    handlers.clear_preprocess_cache = () => {
+      throw "preprocessing cache entries could not be deleted: 2";
+    };
+    handlers.get_preprocess_cache_status = () => status(true, 4096);
+    await clearPreprocessCache();
+    const state = usePreprocessCacheStore.getState();
+    expect(state.message).toEqual({
+      kind: "error",
+      key: "settings.preprocess.cache.clearIncomplete",
+      params: { count: "2" },
+    });
+    expect(state.cache?.size_bytes).toBe(4096);
+  });
 });

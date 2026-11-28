@@ -48,6 +48,9 @@ pub struct LlmPreprocessor {
     /// Deadline shared by the key lookup and the first completion.
     first_call_deadline: std::sync::Mutex<Option<std::time::Instant>>,
     cache: Option<Arc<PreprocessCache>>,
+    /// Cache generation when each completion began, by cache key: a clear
+    /// in between drops its result instead of storing it.
+    started: std::sync::Mutex<std::collections::HashMap<String, u64>>,
 }
 
 const USERINFO_ERROR: &str =
@@ -179,6 +182,7 @@ impl LlmPreprocessor {
             system_prompt,
             first_call_deadline: std::sync::Mutex::new(None),
             cache: None,
+            started: std::sync::Mutex::new(std::collections::HashMap::new()),
         })
     }
 
@@ -299,7 +303,16 @@ impl TextPreprocessor for LlmPreprocessor {
 
     fn store(&self, text: &str, accepted: &str) {
         if let Some(cache) = &self.cache {
-            cache.put(&self.cache_key(text), accepted);
+            let key = self.cache_key(text);
+            let started = self
+                .started
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .remove(&key);
+            // Unknown start: the completion's age cannot be vouched for.
+            if let Some(generation) = started {
+                cache.put_since(&key, accepted, generation);
+            }
         }
     }
 
@@ -309,6 +322,12 @@ impl TextPreprocessor for LlmPreprocessor {
     fn preprocess(&self, text: &str, cancel: &CancelToken) -> Result<String, String> {
         if cancel.is_cancelled() {
             return Err("cancelled".into());
+        }
+        if let Some(cache) = &self.cache {
+            self.started
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .insert(self.cache_key(text), cache.generation());
         }
         let deadline = self
             .first_call_deadline
@@ -551,6 +570,33 @@ mod tests {
                 "{url} {key:?}"
             );
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_completion_in_flight_during_a_clear_does_not_refill_the_cache() {
+        use crate::preprocess::pipeline::PreprocessOutcome;
+        let dir = cache_dir("inflight");
+        let cache = Arc::new(PreprocessCache::new(dir.clone()));
+        let (base, rx) = fake_server(
+            http("200 OK", "", &completion("Custa dez reais.")),
+            Duration::from_millis(300),
+        );
+        let pre = LlmPreprocessor::from_settings(&settings(&base), None)
+            .unwrap()
+            .with_cache(Arc::clone(&cache));
+        let clearing = {
+            let cache = Arc::clone(&cache);
+            thread::spawn(move || {
+                // The request reached the server: the completion began.
+                rx.recv_timeout(Duration::from_secs(2)).unwrap();
+                cache.clear();
+            })
+        };
+        let prepared = prepare(&pre, "Custa R$ 10,00.");
+        clearing.join().unwrap();
+        assert_eq!(prepared.outcome, PreprocessOutcome::Rewritten);
+        assert_eq!(cache.usage().entries, 0, "cleared cache refilled");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

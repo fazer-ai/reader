@@ -314,6 +314,7 @@
         "size": "Tamanho atual: {{size}}",
         "clear": "Limpar cache",
         "cleared": "Cache limpo.",
+        "clearIncomplete": "Não foi possível apagar todos os trechos guardados (restaram {{count}}). Tente de novo.",
         "loadFailed": "Não foi possível ler o cache: {{error}}",
         "actionFailed": "Não foi possível concluir: {{error}}"
       },

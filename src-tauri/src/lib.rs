@@ -179,6 +179,9 @@ fn initialize_core_logic(
     app_handle.manage(model_manager.clone());
     app_handle.manage(history_manager.clone());
     app_handle.manage(speech_manager);
+    // Opens the preprocessing cache, which sweeps expired entries in the
+    // background.
+    let _ = preprocess::cache::shared(app_handle);
 
     // Note: Shortcuts are NOT initialized here.
     // The frontend is responsible for calling the `initialize_shortcuts` command

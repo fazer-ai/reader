@@ -2,10 +2,12 @@ import React, { useState, useEffect, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { check } from "@tauri-apps/plugin-updater";
 import { relaunch } from "@tauri-apps/plugin-process";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import { listen } from "@tauri-apps/api/event";
 import { ProgressBar } from "../shared";
 import { useSettings } from "../../hooks/useSettings";
-import { UPDATES_ENABLED } from "../../lib/updates";
+import { RELEASES_PAGE_URL, UPDATES_ENABLED } from "../../lib/updates";
+import { commands, type UpdateInstallMode } from "../../bindings";
 
 interface UpdateCheckerProps {
   className?: string;
@@ -19,10 +21,23 @@ const UpdateChecker: React.FC<UpdateCheckerProps> = ({ className = "" }) => {
   const [isInstalling, setIsInstalling] = useState(false);
   const [downloadProgress, setDownloadProgress] = useState(0);
   const [showUpToDate, setShowUpToDate] = useState(false);
+  // A Linux .deb or .rpm cannot install the update itself (see
+  // update_install_mode): it offers the download page instead.
+  const [installMode, setInstallMode] = useState<UpdateInstallMode>("in_app");
+
+  useEffect(() => {
+    commands
+      .updateInstallMode()
+      .then(setInstallMode)
+      .catch((error) => {
+        console.error("Failed to read the update install mode:", error);
+        setInstallMode("manual");
+      });
+  }, []);
 
   const { settings, isLoading } = useSettings();
   const settingsLoaded = !isLoading && settings !== null;
-  // Never with the inherited Parrot feed (see lib/updates).
+  // Off when a build ships without in-app updates (see lib/updates).
   const updateChecksEnabled =
     UPDATES_ENABLED && (settings?.update_checks_enabled ?? false);
 
@@ -98,8 +113,20 @@ const UpdateChecker: React.FC<UpdateCheckerProps> = ({ className = "" }) => {
     checkForUpdates();
   };
 
+  const openReleasePage = async () => {
+    try {
+      await openUrl(RELEASES_PAGE_URL);
+    } catch (error) {
+      console.error("Failed to open the release page:", error);
+    }
+  };
+
   const installUpdate = async () => {
     if (!updateChecksEnabled) return;
+    if (installMode === "manual") {
+      await openReleasePage();
+      return;
+    }
     try {
       setIsInstalling(true);
       setDownloadProgress(0);
@@ -158,7 +185,11 @@ const UpdateChecker: React.FC<UpdateCheckerProps> = ({ className = "" }) => {
     }
     if (isChecking) return t("footer.checkingUpdates");
     if (showUpToDate) return t("footer.upToDate");
-    if (updateAvailable) return t("footer.updateAvailableShort");
+    if (updateAvailable) {
+      return installMode === "manual"
+        ? t("footer.downloadUpdate")
+        : t("footer.updateAvailableShort");
+    }
     return t("footer.checkForUpdates");
   };
 

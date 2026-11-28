@@ -1,5 +1,15 @@
 name: "Build"
 
+# Shared build for the release and the test builds. Signing (Apple, Windows
+# and the updater key) only happens with sign-binaries, which only the
+# release workflow sets. Test builds pass no secrets and run with a read-only
+# token, because they may build code from a pull request. The job takes its
+# token permissions from the calling job.
+#
+# A build that signs (sign-binaries) restores and saves no cache at all: a
+# test build of a pull request dispatched from main could otherwise leave
+# build inputs in main's cache scope for the release to pick up. The release
+# workflow also sets cache-mode: none, which caps this whole workflow.
 on:
   workflow_call:
     inputs:
@@ -19,7 +29,7 @@ on:
       asset-prefix:
         required: false
         type: string
-        default: "parrot"
+        default: "fazer-ai-reader"
       asset-name-pattern:
         required: false
         type: string
@@ -28,6 +38,7 @@ on:
         required: false
         type: boolean
         default: false
+      # Only the release workflow sets this, and only it passes secrets.
       sign-binaries:
         required: false
         type: boolean
@@ -43,12 +54,20 @@ on:
         required: false
         type: boolean
         default: false
+      # A release must ship signed updater artifacts and latest.json, or the
+      # in-app updater of every installed build stops finding updates.
+      require-updater-key:
+        required: false
+        type: boolean
+        default: false
 
 jobs:
   build:
-    permissions:
-      contents: write
     runs-on: ${{ inputs.platform }}
+    # Signing secrets belong in this environment once the plan allows
+    # environments in a private repository (set the RELEASE_ENVIRONMENT
+    # variable to its name). Test builds never use it.
+    environment: ${{ inputs.sign-binaries && vars.RELEASE_ENVIRONMENT || '' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -56,12 +75,17 @@ jobs:
           repository: ${{ inputs.repository }}
           ref: ${{ inputs.ref }}
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Get version from tauri.conf.json
         id: get-version
         shell: bash
         run: |
-          VERSION=$(grep -o '"version": "[^"]*"' src-tauri/tauri.conf.json | cut -d'"' -f4)
+          VERSION=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          if ! node scripts/release/verify-updater.mjs semver "$VERSION"; then
+            echo "::error::tauri.conf.json version is not SemVer"
+            exit 1
+          fi
           echo "Application version from tauri.conf.json: $VERSION"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
@@ -80,6 +104,8 @@ jobs:
       - name: Setup Bun (standard)
         if: ${{ !(contains(inputs.platform, 'windows') && contains(inputs.target, 'aarch64')) }}
         uses: oven-sh/setup-bun@v2
+        with:
+          no-cache: ${{ inputs.sign-binaries }}
 
       # Bun does not fully support Windows ARM64 yet, so we pin the baseline build.
       # See https://github.com/oven-sh/bun/issues/9824 for details.
@@ -87,6 +113,7 @@ jobs:
         if: ${{ contains(inputs.platform, 'windows') && contains(inputs.target, 'aarch64') }}
         uses: oven-sh/setup-bun@v2
         with:
+          no-cache: ${{ inputs.sign-binaries }}
           bun-download-url: "https://github.com/oven-sh/bun/releases/latest/download/bun-windows-x64-baseline.zip"
 
       # Rust 1.100 moved build-script OUT_DIRs to target/<profile>/build/<pkg>/<hash>/out,
@@ -98,6 +125,7 @@ jobs:
           targets: ${{ contains(inputs.platform, 'macos') && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
 
       - name: Rust cache
+        if: ${{ !inputs.sign-binaries }}
         uses: swatinem/rust-cache@v2
         with:
           workspaces: "./src-tauri -> target"
@@ -138,7 +166,7 @@ jobs:
         uses: humbletim/install-vulkan-sdk@v1.2
         with:
           version: 1.4.309.0
-          cache: true
+          cache: ${{ !inputs.sign-binaries }}
 
       # humbletim/install-vulkan-sdk@v1.2 cannot target Windows ARM64 yet.
       # Download prebuilt binaries (Bin) + build headers/libs from source.
@@ -179,11 +207,43 @@ jobs:
         with:
           vulkan-query-version: 1.4.309.0
           vulkan-components: Vulkan-Headers, Vulkan-Loader
-          vulkan-use-cache: true
+          vulkan-use-cache: ${{ !inputs.sign-binaries }}
 
-      - name: Install trusted-signing-cli
+      # Windows signing with Azure Trusted Signing runs only when the secrets
+      # AZURE_CLIENT_ID, AZURE_CLIENT_SECRET, AZURE_TENANT_ID and the variables
+      # AZURE_SIGNING_ENDPOINT, AZURE_SIGNING_ACCOUNT, AZURE_SIGNING_PROFILE
+      # exist. Without them the build goes on unsigned.
+      - name: Configure Windows code signing
         if: contains(inputs.platform, 'windows') && inputs.sign-binaries
-        run: cargo install trusted-signing-cli
+        shell: bash
+        env:
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_SIGNING_ENDPOINT: ${{ vars.AZURE_SIGNING_ENDPOINT }}
+          AZURE_SIGNING_ACCOUNT: ${{ vars.AZURE_SIGNING_ACCOUNT }}
+          AZURE_SIGNING_PROFILE: ${{ vars.AZURE_SIGNING_PROFILE }}
+        run: |
+          if [ -z "$AZURE_CLIENT_ID" ] || [ -z "$AZURE_CLIENT_SECRET" ] || [ -z "$AZURE_TENANT_ID" ] \
+            || [ -z "$AZURE_SIGNING_ENDPOINT" ] || [ -z "$AZURE_SIGNING_ACCOUNT" ] || [ -z "$AZURE_SIGNING_PROFILE" ]; then
+            echo "No Windows signing credentials, building unsigned"
+            exit 0
+          fi
+          cargo install trusted-signing-cli
+          {
+            echo "AZURE_CLIENT_ID=$AZURE_CLIENT_ID"
+            echo "AZURE_CLIENT_SECRET=$AZURE_CLIENT_SECRET"
+            echo "AZURE_TENANT_ID=$AZURE_TENANT_ID"
+          } >> "$GITHUB_ENV"
+          overrides="${RUNNER_TEMP//\\//}/tauri-overrides"
+          mkdir -p "$overrides"
+          node -e '
+            const { AZURE_SIGNING_ENDPOINT: e, AZURE_SIGNING_ACCOUNT: a, AZURE_SIGNING_PROFILE: c } = process.env;
+            const args = ["-e", e, "-a", a, "-c", c, "-d", "fazer.ai reader", "%1"];
+            console.log(JSON.stringify({ bundle: { windows: { signCommand: { cmd: "trusted-signing-cli", args } } } }));
+          ' > "$overrides/windows-signing.json"
+          echo "EXTRA_TAURI_ARGS=${EXTRA_TAURI_ARGS:-} --config $overrides/windows-signing.json" >> "$GITHUB_ENV"
+          echo "Windows code signing configured"
 
       - name: Prepare Vulkan SDK for Ubuntu 24.04
         if: contains(inputs.platform, 'ubuntu-24.04') && !contains(inputs.platform, 'arm')
@@ -199,7 +259,7 @@ jobs:
         uses: jakoch/install-vulkan-sdk-action@v1
         with:
           vulkan_version: 1.4.335.0
-          cache: true
+          cache: ${{ !inputs.sign-binaries }}
 
       - name: Install Vulkan runtime libraries (Ubuntu ARM64)
         if: contains(inputs.platform, 'ubuntu') && contains(inputs.platform, 'arm')
@@ -228,15 +288,21 @@ jobs:
         if: ${{ inputs.target != '' && !contains(inputs.target, 'x86_64-unknown-linux-gnu') && !contains(inputs.target, 'aarch64-unknown-linux-gnu') && !contains(inputs.target, 'x86_64-pc-windows-msvc') }}
         run: rustup target add ${{ inputs.target }}
 
+      # macOS signing runs only when the APPLE_CERTIFICATE secret exists, and
+      # notarization only when APPLE_ID, APPLE_PASSWORD and APPLE_TEAM_ID exist
+      # too. Without them the build goes on unsigned.
       - name: import Apple Developer Certificate
         if: contains(inputs.platform, 'macos') && inputs.sign-binaries
         env:
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
           KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
           if [ -z "$APPLE_CERTIFICATE" ]; then
-            echo "APPLE_CERTIFICATE not set — building unsigned"
+            echo "APPLE_CERTIFICATE not set, building unsigned"
             exit 0
           fi
           # Export to GITHUB_ENV so the Build step inherits them without needing
@@ -244,6 +310,20 @@ jobs:
           # which Tauri misinterprets as "signing requested").
           echo "APPLE_CERTIFICATE=$APPLE_CERTIFICATE" >> "$GITHUB_ENV"
           echo "APPLE_CERTIFICATE_PASSWORD=$APPLE_CERTIFICATE_PASSWORD" >> "$GITHUB_ENV"
+          if [ -n "$APPLE_ID" ] && [ -n "$APPLE_PASSWORD" ] && [ -n "$APPLE_TEAM_ID" ]; then
+            {
+              echo "APPLE_ID=$APPLE_ID"
+              echo "APPLE_PASSWORD=$APPLE_PASSWORD"
+              echo "APPLE_TEAM_ID=$APPLE_TEAM_ID"
+            } >> "$GITHUB_ENV"
+            echo "Notarization configured"
+          else
+            echo "No notarization credentials, the build is signed but not notarized"
+          fi
+          if [ -z "$KEYCHAIN_PASSWORD" ]; then
+            KEYCHAIN_PASSWORD="$(openssl rand -hex 24)"
+            echo "::add-mask::$KEYCHAIN_PASSWORD"
+          fi
           echo "$APPLE_CERTIFICATE" | base64 --decode > certificate.p12
           security create-keychain -p "$KEYCHAIN_PASSWORD" build.keychain
           security default-keychain -s build.keychain
@@ -257,7 +337,7 @@ jobs:
         if: contains(inputs.platform, 'macos') && inputs.sign-binaries
         run: |
           if ! security list-keychains | grep -q "build.keychain"; then
-            echo "No signing certificate — skipping verification, build will use ad-hoc signing"
+            echo "No signing certificate, skipping verification"
             exit 0
           fi
           CERT_INFO=$(security find-identity -v -p codesigning build.keychain | grep "Developer ID Application")
@@ -265,22 +345,34 @@ jobs:
           echo "APPLE_SIGNING_IDENTITY=$CERT_ID" >> "$GITHUB_ENV"
           echo "Certificate imported: $CERT_ID"
 
+      # The secret holds the private key file exactly as `tauri signer
+      # generate` writes it (one base64 line). Without it (always, in a test
+      # build), createUpdaterArtifacts is switched off for this build, since
+      # Tauri refuses to bundle updater artifacts with a public key and no
+      # private key. The release workflow already checked the key against
+      # tauri.conf.json before creating the draft.
       - name: Configure updater signing key
         shell: bash
         env:
-          TAURI_KEY_BASE64: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          TAURI_KEY: ${{ inputs.sign-binaries && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
+          TAURI_KEY_PASSWORD: ${{ inputs.sign-binaries && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
+          REQUIRE_UPDATER_KEY: ${{ inputs.require-updater-key }}
         run: |
-          # The signing key secret is stored as base64 (single line) to avoid
-          # GitHub Actions percent-encoding newlines in multiline secrets.
-          if [ -z "$TAURI_KEY_BASE64" ]; then
-            echo "No updater signing key configured — updater artifacts will not be signed"
+          if [ -z "$TAURI_KEY" ]; then
+            if [ "$REQUIRE_UPDATER_KEY" = "true" ]; then
+              echo "::error::TAURI_SIGNING_PRIVATE_KEY is not set, and a release needs signed updater artifacts"
+              exit 1
+            fi
+            echo "No updater signing key, building without updater artifacts"
+            overrides="${RUNNER_TEMP//\\//}/tauri-overrides"
+            mkdir -p "$overrides"
+            echo '{ "bundle": { "createUpdaterArtifacts": false } }' > "$overrides/no-updater.json"
+            echo "EXTRA_TAURI_ARGS=${EXTRA_TAURI_ARGS:-} --config $overrides/no-updater.json" >> "$GITHUB_ENV"
             exit 0
           fi
-          decoded=$(echo "$TAURI_KEY_BASE64" | base64 -d)
           {
             echo 'TAURI_SIGNING_PRIVATE_KEY<<__TAURI_KEY_END__'
-            echo "$decoded"
+            echo "$TAURI_KEY"
             echo '__TAURI_KEY_END__'
           } >> "$GITHUB_ENV"
           echo "TAURI_SIGNING_PRIVATE_KEY_PASSWORD=$TAURI_KEY_PASSWORD" >> "$GITHUB_ENV"
@@ -290,14 +382,17 @@ jobs:
         id: patch-release-name
         shell: bash
         if: ${{ inputs.release-id != '' && inputs.asset-name-pattern != '' }}
+        env:
+          PLATFORM: ${{ inputs.platform }}
+          ASSET_NAME_PATTERN: ${{ inputs.asset-name-pattern }}
+          ASSET_PREFIX: ${{ inputs.asset-prefix }}
         run: |
-          platform="${{ inputs.platform }}"
-          replacement="$(echo ${platform} | sed -E 's/-latest//')"
-          patched_platform=$(echo '${{ inputs.asset-name-pattern }}' | sed -E "s/\[platform\]/${replacement}/")
-          if [[ -n "${{ inputs.asset-prefix }}" ]]; then
-            patched_platform="${{ inputs.asset-prefix }}_${patched_platform}"
+          replacement="$(echo "$PLATFORM" | sed -E 's/-latest//')"
+          patched_platform=$(echo "$ASSET_NAME_PATTERN" | sed -E "s/\[platform\]/${replacement}/")
+          if [[ -n "$ASSET_PREFIX" ]]; then
+            patched_platform="${ASSET_PREFIX}_${patched_platform}"
           fi
-          echo "platform=${patched_platform}" >> $GITHUB_OUTPUT
+          echo "platform=${patched_platform}" >> "$GITHUB_OUTPUT"
 
       - name: Bundle espeak-ng binary (macOS)
         if: contains(inputs.platform, 'macos')
@@ -384,6 +479,7 @@ jobs:
 
           # Set RPATH so the binary looks next to itself for shared libs
           if command -v patchelf &>/dev/null; then
+            # shellcheck disable=SC2016 # $ORIGIN is for the dynamic linker, not the shell
             patchelf --set-rpath '$ORIGIN' "$DEST/espeak-ng"
             echo "Set RPATH to \$ORIGIN"
           else
@@ -416,22 +512,23 @@ jobs:
           }
           Write-Host "Bundled espeak-ng from: $($bin.FullName)"
 
+      # scripts/ci/tauri-linux.sh repacks the AppImage inside the build step
+      # and needs FUSE for appimagetool.
+      - name: Install FUSE for AppImage processing
+        if: contains(inputs.platform, 'ubuntu')
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y fuse libfuse2
+
       - name: Build with Tauri
         uses: tauri-apps/tauri-action@v0
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          APPLE_ID: ${{ inputs.sign-binaries && secrets.APPLE_ID || '' }}
-          APPLE_ID_PASSWORD: ${{ inputs.sign-binaries && secrets.APPLE_ID_PASSWORD || '' }}
-          APPLE_PASSWORD: ${{ inputs.sign-binaries && secrets.APPLE_PASSWORD || '' }}
-          APPLE_TEAM_ID: ${{ inputs.sign-binaries && secrets.APPLE_TEAM_ID || '' }}
-          AZURE_CLIENT_ID: ${{ inputs.sign-binaries && secrets.AZURE_CLIENT_ID || '' }}
-          AZURE_CLIENT_SECRET: ${{ inputs.sign-binaries && secrets.AZURE_CLIENT_SECRET || '' }}
-          AZURE_TENANT_ID: ${{ inputs.sign-binaries && secrets.AZURE_TENANT_ID || '' }}
-          # APPLE_CERTIFICATE, APPLE_CERTIFICATE_PASSWORD, APPLE_SIGNING_IDENTITY,
-          # TAURI_SIGNING_PRIVATE_KEY, and TAURI_SIGNING_PRIVATE_KEY_PASSWORD are
-          # inherited from GITHUB_ENV (set by earlier steps only when secrets exist).
-          # They must NOT appear here — even an empty string triggers Tauri's signing
-          # codepath, which fails when no real credential is present.
+          # Only a release build uploads, so only it gets the token.
+          GITHUB_TOKEN: ${{ inputs.release-id != '' && secrets.GITHUB_TOKEN || '' }}
+          # The Apple, Azure and updater signing variables are inherited from
+          # GITHUB_ENV, set by earlier steps only when their secrets exist.
+          # They must NOT appear here: even an empty string triggers Tauri's
+          # signing codepath, which fails when no real credential is present.
           WHISPER_NO_AVX: ${{ contains(inputs.platform, 'ubuntu') && !contains(inputs.platform, 'arm') && 'ON' || '' }}
           WHISPER_NO_AVX2: ${{ contains(inputs.platform, 'ubuntu') && !contains(inputs.platform, 'arm') && 'ON' || '' }}
         with:
@@ -439,7 +536,13 @@ jobs:
           releaseName: ${{ inputs.release-id && format('v{0}', steps.get-version.outputs.version) || '' }}
           releaseId: ${{ inputs.release-id }}
           assetNamePattern: ${{ steps.patch-release-name.outputs.platform }}
-          args: ${{ inputs.build-args }}
+          # The matrix jobs would race on one latest.json. The release
+          # workflow makes it once, after every upload (publish-manifest).
+          includeUpdaterJson: false
+          args: ${{ inputs.build-args }} ${{ env.EXTRA_TAURI_ARGS }}
+          # On Linux the AppImage is repacked without libwayland-client.so and
+          # signed again before tauri-action uploads it (see the script).
+          tauriScript: ${{ contains(inputs.platform, 'ubuntu') && 'bash scripts/ci/tauri-linux.sh' || '' }}
 
       - name: Upload artifacts (macOS)
         if: inputs.upload-artifacts && contains(inputs.platform, 'macos')
@@ -450,63 +553,6 @@ jobs:
             src-tauri/target/${{ inputs.target }}/${{ steps.build-profile.outputs.profile }}/bundle/dmg/*.dmg
             src-tauri/target/${{ inputs.target }}/${{ steps.build-profile.outputs.profile }}/bundle/macos/*.app
           retention-days: 30
-
-      - name: Install FUSE for AppImage processing
-        if: contains(inputs.platform, 'ubuntu')
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y fuse libfuse2
-
-      - name: Remove libwayland-client.so from AppImage
-        if: contains(inputs.platform, 'ubuntu')
-        run: |
-          # Find the AppImage file
-          APPIMAGE_PATH=$(find src-tauri/target/${{ steps.build-profile.outputs.profile }}/bundle/appimage -name "*.AppImage" | head -1)
-
-          if [ -n "$APPIMAGE_PATH" ]; then
-            echo "Processing AppImage: $APPIMAGE_PATH"
-
-            # Make AppImage executable
-            chmod +x "$APPIMAGE_PATH"
-
-            # Extract AppImage
-            cd "$(dirname "$APPIMAGE_PATH")"
-            APPIMAGE_NAME=$(basename "$APPIMAGE_PATH")
-
-            # Extract using the AppImage itself
-            "./$APPIMAGE_NAME" --appimage-extract
-
-            # Remove libwayland-client.so files
-            echo "Removing libwayland-client.so files..."
-            find squashfs-root -name "libwayland-client.so*" -type f -delete
-
-            # List what was removed for verification
-            echo "Files remaining in lib directories:"
-            find squashfs-root -name "lib*" -type d | head -5 | while read dir; do
-              echo "Contents of $dir:"
-              ls "$dir" | grep -E "(wayland|fuse)" || echo "  No wayland/fuse libraries found"
-            done
-
-            # Detect architecture and get appropriate appimagetool
-            if [[ "$(uname -m)" == "aarch64" ]]; then
-              APPIMAGETOOL_ARCH="aarch64"
-            else
-              APPIMAGETOOL_ARCH="x86_64"
-            fi
-
-            wget -q "https://github.com/AppImage/AppImageKit/releases/download/continuous/appimagetool-${APPIMAGETOOL_ARCH}.AppImage"
-            chmod +x "appimagetool-${APPIMAGETOOL_ARCH}.AppImage"
-
-            # Repackage AppImage with no-appstream to avoid warnings
-            ARCH="${APPIMAGETOOL_ARCH}" "./appimagetool-${APPIMAGETOOL_ARCH}.AppImage" --no-appstream squashfs-root "$APPIMAGE_NAME"
-
-            # Clean up
-            rm -rf squashfs-root "appimagetool-${APPIMAGETOOL_ARCH}.AppImage"
-
-            echo "libwayland-client.so removed from AppImage successfully"
-          else
-            echo "No AppImage found to process"
-          fi
 
       - name: Upload artifacts (Linux)
         if: inputs.upload-artifacts && contains(inputs.platform, 'ubuntu')

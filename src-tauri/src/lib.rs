@@ -327,6 +327,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
         shortcut::handy_keys::start_handy_keys_recording,
         shortcut::handy_keys::stop_handy_keys_recording,
         trigger_update_check,
+        updates::update_install_mode,
         commands::cancel_operation,
         commands::get_app_dir_path,
         commands::get_app_settings,
@@ -454,7 +455,7 @@ pub fn run() {
         }))
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_process::init())
-        // No updater plugin until fazer.ai reader has its own feed (see `updates`).
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_os::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_macos_permissions::init())

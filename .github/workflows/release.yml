@@ -1,47 +1,159 @@
 name: "Release"
 
+# Builds every platform from the commit this workflow runs on, with the
+# version in tauri.conf.json, and attaches the installers, the signed updater
+# artifacts and latest.json to a draft release for that exact commit.
+# Publishing the draft (not as a prerelease) is what makes
+# releases/latest/download/latest.json, the in-app update feed, point at it.
+#
+# Before the draft exists, the updater key is checked against the public key
+# in tauri.conf.json. After the matrix, one job makes latest.json from the
+# uploaded assets, checks it against them and uploads it. Either failure
+# stops the release.
+#
+# This workflow never publishes. The draft goes out through the "Publish
+# release" workflow, which refuses while the repository is private. See
+# RELEASING.md.
 on: workflow_dispatch
 
+permissions: {}
+
+# Nothing in a release restores or saves a cache: a test build of a pull
+# request dispatched from main can write to main's cache scope.
+cache-mode: none
+
 jobs:
-  create-release:
-    permissions:
-      contents: write
+  prepare:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    # See the environment note in build.yml.
+    environment: ${{ vars.RELEASE_ENVIRONMENT || '' }}
     outputs:
-      release-id: ${{ steps.create-release.outputs.result }}
-      version: ${{ steps.get-version.outputs.version }}
+      version: ${{ steps.meta.outputs.version }}
+      sha: ${{ steps.meta.outputs.sha }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
-      - name: Get version from tauri.conf.json
-        id: get-version
-        shell: bash
+      - name: Read and validate the version
+        id: meta
         run: |
-          VERSION=$(grep -o '"version": "[^"]*"' src-tauri/tauri.conf.json | cut -d'"' -f4)
-          echo "Application version from tauri.conf.json: $VERSION"
+          VERSION=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          if ! node scripts/release/verify-updater.mjs semver "$VERSION"; then
+            echo "::error::tauri.conf.json version is not SemVer"
+            exit 1
+          fi
+          SHA="$(git rev-parse HEAD)"
+          echo "Releasing v$VERSION from $SHA"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+
+      - name: Refuse a tag that points at another commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: v${{ steps.meta.outputs.version }}
+          SHA: ${{ steps.meta.outputs.sha }}
+        run: |
+          ref_json="$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$TAG" \
+            --jq '.[] | select(.ref == "refs/tags/" + env.TAG) | .object')"
+          if [ -z "$ref_json" ]; then
+            echo "$TAG does not exist yet"
+            exit 0
+          fi
+          type="$(jq -r .type <<< "$ref_json")"
+          target="$(jq -r .sha <<< "$ref_json")"
+          if [ "$type" = "tag" ]; then
+            target="$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$target" --jq .object.sha)"
+          fi
+          if [ "$target" != "$SHA" ]; then
+            echo "::error::$TAG already exists and points at $target, not at $SHA"
+            exit 1
+          fi
+          echo "$TAG already points at $SHA"
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      # Tauri CLI 2.9.1 signs with a mismatched key and only warns, so a key
+      # from another app would produce a feed installed builds reject.
+      - name: Check the updater key against tauri.conf.json
+        env:
+          TAURI_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          if [ -z "$TAURI_PRIVATE_KEY" ]; then
+            echo "::error::TAURI_SIGNING_PRIVATE_KEY is not set, and a release needs signed updater artifacts"
+            exit 1
+          fi
+          probe="$RUNNER_TEMP/updater-key-probe.txt"
+          echo "updater key probe for $GITHUB_SHA" > "$probe"
+          bun tauri signer sign "$probe" > /dev/null
+          node scripts/release/verify-updater.mjs file "$probe" "$probe.sig"
+
+  create-release:
+    needs: prepare
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      release-id: ${{ steps.create-release.outputs.result }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+          persist-credentials: false
 
       - name: Create Draft Release
         id: create-release
         uses: actions/github-script@v7
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          SHA: ${{ needs.prepare.outputs.sha }}
         with:
           script: |
+            const { VERSION, SHA, GITHUB_WORKSPACE } = process.env;
+            const { isSemver } = await import(
+              `${GITHUB_WORKSPACE}/scripts/release/verify-updater.mjs`
+            );
+            if (!isSemver(VERSION)) {
+              throw new Error(`not a SemVer version: ${VERSION}`);
+            }
+            if (!/^[0-9a-f]{40}$/.test(SHA)) {
+              throw new Error(`not a commit SHA: ${SHA}`);
+            }
+            const tag = `v${VERSION}`;
+            const releases = await github.paginate(github.rest.repos.listReleases, {
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              per_page: 100,
+            });
+            const existing = releases.find((release) => release.tag_name === tag);
+            if (existing) {
+              throw new Error(`a release for ${tag} already exists: ${existing.html_url}`);
+            }
             const { data } = await github.rest.repos.createRelease({
               owner: context.repo.owner,
               repo: context.repo.repo,
-              tag_name: `v${{ steps.get-version.outputs.version }}`,
-              name: `v${{ steps.get-version.outputs.version }}`,
+              tag_name: tag,
+              name: tag,
+              target_commitish: SHA,
               draft: true,
               prerelease: false,
-              generate_release_notes: true
-            })
-            return data.id
+              generate_release_notes: true,
+            });
+            return data.id;
 
   publish-tauri:
+    needs: [prepare, create-release]
     permissions:
       contents: write
-    needs: create-release
     strategy:
       fail-fast: false
       matrix:
@@ -67,8 +179,110 @@ jobs:
       platform: ${{ matrix.platform }}
       target: ${{ matrix.target }}
       build-args: ${{ matrix.args }}
+      ref: ${{ needs.prepare.outputs.sha }}
       sign-binaries: true
-      asset-prefix: "parrot"
+      require-updater-key: true
+      asset-prefix: "fazer-ai-reader"
       upload-artifacts: false
       release-id: ${{ needs.create-release.outputs.release-id }}
     secrets: inherit
+
+  # The only job that writes latest.json: every expected platform must have
+  # exactly one installer with a signature, and every signature must verify
+  # against the asset as uploaded to this draft. A rerun after an upload whose
+  # read-back failed finds the manifest already there: it verifies it the
+  # same way and succeeds when it matches the assets, instead of refusing.
+  publish-manifest:
+    needs: [prepare, create-release, publish-tauri]
+    runs-on: ubuntu-latest
+    permissions:
+      # Draft releases and their assets are only visible with write access.
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+          persist-credentials: false
+
+      - name: Make latest.json from the uploaded assets
+        id: make
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_ID: ${{ needs.create-release.outputs.release-id }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          if ! [[ "$RELEASE_ID" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error::not a release id: $RELEASE_ID"
+            exit 1
+          fi
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID/assets" \
+            --jq '.[] | [.id, .name] | @tsv' > release-assets.tsv
+          mkdir -p release-assets
+          while IFS=$'\t' read -r id name; do
+            case "$name" in
+              */* | "" | . | ..) echo "::error::unexpected asset name: $name"; exit 1 ;;
+            esac
+            if [[ "$name" == *.sig || "$name" == latest.json ]]; then
+              gh api -H "Accept: application/octet-stream" \
+                "repos/$GITHUB_REPOSITORY/releases/assets/$id" > "release-assets/$name"
+            fi
+          done < release-assets.tsv
+          grep -vx latest.json <(cut -f2 release-assets.tsv) > release-asset-names.txt || true
+          if [ -f release-assets/latest.json ]; then
+            # Regenerate with the existing pub_date so the bytes compare.
+            pub_date="$(node -p 'require("./release-assets/latest.json").pub_date')"
+            node scripts/release/verify-updater.mjs make release-asset-names.txt release-assets \
+              "$VERSION" "$GITHUB_REPOSITORY" "$pub_date" > latest.json
+            if ! cmp -s latest.json release-assets/latest.json; then
+              echo "::error::the draft's latest.json does not match its assets; delete it from the draft and rerun this job"
+              diff release-assets/latest.json latest.json || true
+              exit 1
+            fi
+            echo "existing=true" >> "$GITHUB_OUTPUT"
+            echo "The draft already has this latest.json, checking it against the installers"
+          else
+            node scripts/release/verify-updater.mjs make release-asset-names.txt release-assets \
+              "$VERSION" "$GITHUB_REPOSITORY" > latest.json
+            echo "existing=false" >> "$GITHUB_OUTPUT"
+          fi
+          cat latest.json
+
+      - name: Download the installers latest.json points at
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          node -e '
+            const feed = require("./latest.json");
+            for (const entry of Object.values(feed.platforms)) {
+              console.log(decodeURIComponent(entry.url.split("/").pop()));
+            }
+          ' > feed-assets.txt
+          while IFS= read -r name; do
+            id="$(awk -F'\t' -v name="$name" '$2 == name { print $1 }' release-assets.tsv)"
+            if [ -z "$id" ]; then
+              echo "::error::release asset $name not found"
+              exit 1
+            fi
+            gh api -H "Accept: application/octet-stream" \
+              "repos/$GITHUB_REPOSITORY/releases/assets/$id" > "release-assets/$name"
+          done < feed-assets.txt
+
+      - name: Verify latest.json against the uploaded installers
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: node scripts/release/verify-updater.mjs feed latest.json release-assets "$VERSION" "$GITHUB_REPOSITORY"
+
+      - name: Upload latest.json
+        if: steps.make.outputs.existing == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_ID: ${{ needs.create-release.outputs.release-id }}
+        run: |
+          id="$(gh api -X POST -H "Content-Type: application/json" --input latest.json \
+            "https://uploads.github.com/repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID/assets?name=latest.json" \
+            --jq .id)"
+          gh api -H "Accept: application/octet-stream" \
+            "repos/$GITHUB_REPOSITORY/releases/assets/$id" > latest.uploaded.json
+          cmp latest.json latest.uploaded.json
+          echo "latest.json uploaded to the draft"

@@ -129,7 +129,7 @@ pub fn update_tray_menu(app: &AppHandle, locale: Option<&str>) {
         &separator_2,
         &settings_i,
     ];
-    // No update feed of our own yet (see `updates`).
+    // Off when a build ships without in-app updates (see `updates`).
     if crate::updates::ENABLED {
         items.push(&check_updates_i);
     }

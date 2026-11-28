@@ -32,6 +32,21 @@ pub fn add_pronunciation_rule(
     })
 }
 
+/// Whether `term` is already covered by one of `rules` (the ones on the
+/// settings screen) other than `editing_id`, with the same canonical keys a
+/// save checks: the screen validates through this instead of its own copy
+/// of the Unicode rules.
+#[tauri::command]
+#[specta::specta]
+pub fn pronunciation_term_is_duplicate(
+    rules: Vec<PronunciationRule>,
+    term: String,
+    case_sensitive: bool,
+    editing_id: Option<String>,
+) -> bool {
+    pronunciation::is_duplicate(&rules, &term, case_sensitive, editing_id.as_deref())
+}
+
 /// Change the term, replacement and case option of a rule. The enabled flag
 /// is left as it is: use `set_pronunciation_rule_enabled` for that.
 #[tauri::command]

@@ -601,6 +601,15 @@ async previewPronunciation(text: string, rules: PronunciationRule[]) : Promise<R
 }
 },
 /**
+ * Whether `term` is already covered by one of `rules` (the ones on the
+ * settings screen) other than `editing_id`, with the same canonical keys a
+ * save checks: the screen validates through this instead of its own copy
+ * of the Unicode rules.
+ */
+async pronunciationTermIsDuplicate(rules: PronunciationRule[], term: string, caseSensitive: boolean, editingId: string | null) : Promise<boolean> {
+    return await TAURI_INVOKE("pronunciation_term_is_duplicate", { rules, term, caseSensitive, editingId });
+},
+/**
  * Resizes the overlay window to match the frontend's rendered content height.
  */
 async resizeOverlay(contentHeight: number) : Promise<void> {

@@ -370,6 +370,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
         commands::pronunciation::set_pronunciation_rule_enabled,
         commands::pronunciation::remove_pronunciation_rule,
         commands::pronunciation::preview_pronunciation,
+        commands::pronunciation::pronunciation_term_is_duplicate,
         commands::resize_overlay,
         commands::audio::get_available_output_devices,
         commands::audio::set_selected_output_device,

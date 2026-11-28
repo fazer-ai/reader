@@ -75,7 +75,23 @@ async function mockPronunciation(page: Page) {
         return null;
       },
       preview_pronunciation: () => null,
+      // The backend's canonical keys, reduced to what these tests need:
+      // whitespace runs as one space, case ignored. With `__holdChecks`,
+      // each answer waits for `__answerCheck(i)`.
+      pronunciation_term_is_duplicate: ({ rules, term, editingId }) => {
+        const key = (t: string) => t.trim().replace(/\s+/g, " ").toLowerCase();
+        const answer = rules.some(
+          (r: any) => r.id !== editingId && key(r.term) === key(term),
+        );
+        if (!w.__holdChecks) return answer;
+        return new Promise((resolve) =>
+          w.__heldChecks.push(() => resolve(answer)),
+        );
+      },
     };
+    w.__holdChecks = false;
+    w.__heldChecks = [];
+    w.__answerCheck = (i: number) => w.__heldChecks[i]();
     const base = w.__TAURI_INTERNALS__.invoke;
     w.__TAURI_INTERNALS__.invoke = async (cmd: string, args: any) => {
       if (!(cmd in handlers)) return base(cmd, args);
@@ -154,6 +170,42 @@ test.describe("Pronunciation dictionary", () => {
     ]);
     expect(calls[1].args).toEqual({ id: "a", enabled: false });
     expect(calls[0].args).not.toHaveProperty("input.enabled");
+  });
+
+  test("the screen works without Intl.Segmenter (WebKit before Safari 14.1)", async ({
+    page,
+  }) => {
+    await page.addInitScript(() => {
+      delete (Intl as any).Segmenter;
+    });
+    await openPronunciation(page);
+    await termInput(page).fill("a    b");
+    await expect(
+      page.getByText("There is already a rule for this word."),
+    ).toBeVisible();
+  });
+
+  test("only the newest duplicate check counts", async ({ page }) => {
+    await openPronunciation(page);
+    await page.evaluate(() => ((window as any).__holdChecks = true));
+    await termInput(page).fill("a b");
+    await page.waitForFunction(() => (window as any).__heldChecks.length >= 1);
+    await termInput(page).fill("a b c");
+    await page.waitForFunction(() => (window as any).__heldChecks.length >= 2);
+    // The newer check ("a b c": free) answers first, the older one ("a b":
+    // taken) last.
+    const held = await page.evaluate(() => (window as any).__heldChecks.length);
+    await page.evaluate(
+      (last) => (window as any).__answerCheck(last),
+      held - 1,
+    );
+    for (let i = 0; i < held - 1; i++)
+      await page.evaluate((i) => (window as any).__answerCheck(i), i);
+    await page.waitForTimeout(100);
+    await expect(
+      page.getByText("There is already a rule for this word."),
+    ).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Add" })).toBeEnabled();
   });
 
   test("whitespace-padded terms count as duplicates", async ({ page }) => {

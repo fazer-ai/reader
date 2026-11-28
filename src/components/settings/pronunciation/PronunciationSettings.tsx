@@ -10,13 +10,16 @@ import {
 import { Button } from "../../ui/Button";
 import { Input } from "../../ui/Input";
 import { SettingsGroup } from "../../ui/SettingsGroup";
-import { isDuplicate, trimTerm } from "@/lib/utils/pronunciationTerms";
+import { trimTerm } from "@/lib/utils/pronunciationTerms";
 
 interface Draft {
   term: string;
   replacement: string;
   caseSensitive: boolean;
 }
+
+/** Pause after the last keystroke before asking whether a term is taken. */
+const DUPLICATE_CHECK_DELAY_MS = 150;
 
 const EMPTY_DRAFT: Draft = { term: "", replacement: "", caseSensitive: false };
 
@@ -72,8 +75,42 @@ export const PronunciationSettings: React.FC = () => {
   }, [loadRules]);
 
   const trimmedTerm = trimTerm(draft.term);
-  const duplicate = trimmedTerm !== "" && isDuplicate(rules, draft, editingId);
-  const canSave = trimmedTerm !== "" && !duplicate && !saving;
+  // Whether the term is taken is asked to the backend, which owns the
+  // Unicode rules (graphemes, normalization, case folding): shortly after
+  // the last keystroke, and only the newest answer counts. Save waits for
+  // the answer about what is on screen.
+  const checkKey = JSON.stringify([
+    trimmedTerm,
+    draft.caseSensitive,
+    editingId,
+    rules.map((r) => [r.id, r.term, r.case_sensitive]),
+  ]);
+  const [check, setCheck] = useState<{ key: string; duplicate: boolean }>();
+  const checkSeq = useRef(0);
+  useEffect(() => {
+    const seq = ++checkSeq.current;
+    if (trimmedTerm === "") return;
+    const timer = setTimeout(async () => {
+      let duplicate = false;
+      try {
+        duplicate = await commands.pronunciationTermIsDuplicate(
+          rules,
+          draft.term,
+          draft.caseSensitive,
+          editingId,
+        );
+      } catch (error) {
+        // The save checks again and reports a duplicate.
+        console.error("Failed to check the pronunciation term:", error);
+      }
+      if (seq === checkSeq.current) setCheck({ key: checkKey, duplicate });
+    }, DUPLICATE_CHECK_DELAY_MS);
+    return () => clearTimeout(timer);
+    // checkKey covers every input of the check.
+  }, [checkKey]);
+  const checked = check?.key === checkKey;
+  const duplicate = trimmedTerm !== "" && checked && check.duplicate;
+  const canSave = trimmedTerm !== "" && checked && !duplicate && !saving;
 
   // Every mutation runs after the previous one has finished, so a save, a
   // switch and a removal never interleave or act on stale data.

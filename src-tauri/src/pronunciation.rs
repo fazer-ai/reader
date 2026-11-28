@@ -202,6 +202,28 @@ pub fn remove_rule(rules: &mut Vec<PronunciationRule>, id: &str) -> Result<(), S
     Ok(())
 }
 
+/// Whether a rule other than `except_id` already covers `term`: the same
+/// canonical term, or the same one ignoring case when either rule ignores
+/// case. The settings screen asks this too, so both use the same keys.
+pub fn is_duplicate(
+    rules: &[PronunciationRule],
+    term: &str,
+    case_sensitive: bool,
+    except_id: Option<&str>,
+) -> bool {
+    let exact = TermKey::new(term, true).units;
+    if exact.is_empty() {
+        return false;
+    }
+    let folded = TermKey::new(term, false).units;
+    rules.iter().any(|other| {
+        Some(other.id.as_str()) != except_id
+            && (TermKey::new(&other.term, true).units == exact
+                || ((!other.case_sensitive || !case_sensitive)
+                    && TermKey::new(&other.term, false).units == folded))
+    })
+}
+
 /// Build the rule `id` from `input`, rejecting a blank term or a term that
 /// another rule (any rule but `id`) already covers.
 fn validated_rule(
@@ -214,15 +236,7 @@ fn validated_rule(
     if term.is_empty() {
         return Err("The term cannot be empty".to_string());
     }
-    let exact = TermKey::new(&term, true).units;
-    let folded = TermKey::new(&term, false).units;
-    let duplicate = rules.iter().any(|other| {
-        other.id != id
-            && (TermKey::new(&other.term, true).units == exact
-                || ((!other.case_sensitive || !input.case_sensitive)
-                    && TermKey::new(&other.term, false).units == folded))
-    });
-    if duplicate {
+    if is_duplicate(rules, &term, input.case_sensitive, Some(&id)) {
         return Err(format!("A rule for \"{term}\" already exists"));
     }
     Ok(PronunciationRule {
@@ -632,20 +646,56 @@ mod tests {
     }
 
     #[test]
-    fn term_keys_match_the_table_shared_with_the_settings_screen() {
-        let table: serde_json::Value = serde_json::from_str(include_str!(
-            "../../tests/unit/fixtures/pronunciation-term-keys.json"
-        ))
-        .unwrap();
-        for case in table["cases"].as_array().unwrap() {
-            let term = case["term"].as_str().unwrap();
-            let case_sensitive = case["case_sensitive"].as_bool().unwrap();
-            let key: String = TermKey::new(term, case_sensitive)
+    fn term_keys_follow_the_canonical_form() {
+        // (term, case-sensitive, key). The settings screen asks the backend
+        // (`is_duplicate`), so this table is the only definition.
+        let cases = [
+            ("A B", true, "A B"),
+            ("a \u{301}b", true, "a \u{301}b"),
+            ("a  \u{301}b", true, "a  \u{301}b"),
+            ("  Cafe\u{301}\t\tnoir ", false, "caf\u{e9} noir"),
+            ("Don\u{2019}t", false, "don't"),
+            ("\u{201c}Quoted\u{201d}", true, "\"Quoted\""),
+            ("wait\u{2026}", true, "wait..."),
+            ("A\u{feff}B", true, "A\u{feff}B"),
+            ("\u{85} A\u{3000}", true, "A"),
+            ("A\u{a0}\u{2003}B", false, "a b"),
+            ("\u{3a3}\u{391}\u{3a3}", false, "\u{3c3}\u{3b1}\u{3c3}"),
+            ("GitHub", false, "github"),
+            ("GitHub", true, "GitHub"),
+            ("\u{2600}\u{fe0f}", true, "\u{2600}\u{fe0f}"),
+        ];
+        for (term, case_sensitive, key) in cases {
+            let got: String = TermKey::new(term, case_sensitive)
                 .units
                 .into_iter()
                 .collect();
-            assert_eq!(key, case["key"].as_str().unwrap(), "{term:?}");
+            assert_eq!(got, key, "{term:?}");
         }
+    }
+
+    #[test]
+    fn duplicates_use_the_canonical_keys() {
+        let rules = [cs_rule("a \u{301}b", "1")];
+        // A space a combining mark attaches to is not collapsed.
+        assert!(!is_duplicate(&rules, "a  \u{301}b", true, None));
+        assert!(is_duplicate(&rules, "a \u{301}b", true, None));
+        // The rule being edited does not count, a blank term never does.
+        assert!(!is_duplicate(
+            &rules,
+            "a \u{301}b",
+            true,
+            Some("a \u{301}b")
+        ));
+        assert!(!is_duplicate(&rules, "  ", true, None));
+        let rules = [rule("GitHub", "1")];
+        assert!(is_duplicate(&rules, " github ", true, None));
+        assert!(!is_duplicate(
+            &[cs_rule("GitHub", "1")],
+            "github",
+            true,
+            None
+        ));
     }
 
     #[test]

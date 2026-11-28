@@ -57,7 +57,7 @@ pub fn validate_settings(
     settings: &LlmPreprocessSettings,
     has_api_key: bool,
 ) -> Result<(), String> {
-    if crate::settings::url_has_userinfo(settings.base_url.trim()) {
+    if crate::settings::url_has_userinfo(&settings.base_url) {
         return Err(USERINFO_ERROR.into());
     }
     if !settings.enabled {
@@ -92,7 +92,10 @@ pub fn resolve_api_key(
 /// requests' logs). The key goes in the keychain instead.
 fn preprocess_endpoint(base_url: &str, has_api_key: bool) -> Result<reqwest::Url, String> {
     let url = validate_endpoint(base_url, has_api_key.then_some("key"))?;
-    if !url.username().is_empty() || url.password().is_some() {
+    if !url.username().is_empty()
+        || url.password().is_some()
+        || crate::settings::url_has_userinfo(base_url)
+    {
         return Err(USERINFO_ERROR.into());
     }
     Ok(url)
@@ -536,6 +539,11 @@ mod tests {
             "https://user:pw@llm.example.com/v1",
             "https://user@llm.example.com/v1",
             "user:pw@llm.example.com/v1",
+            "https:///a:b@h/v1",
+            "https:\\\\a:b@h/v1",
+            "HTTPS://a@h/v1",
+            "a:b@h/v1",
+            " https://a:b@h/v1 ",
         ] {
             let mut off = settings(url);
             off.enabled = false;

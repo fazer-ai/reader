@@ -15,6 +15,8 @@ export interface PreprocessFormState {
   /** `null` uses the built-in default prompt. */
   systemPrompt: string | null;
   timeoutMs: string;
+  /** Extra request fields as JSON text, empty for none. */
+  extraParams: string;
 }
 
 /**
@@ -37,6 +39,7 @@ export const formFromSettings = (
   model: settings.model ?? "",
   systemPrompt: settings.system_prompt ?? null,
   timeoutMs: String(settings.timeout_ms ?? DEFAULT_TIMEOUT_MS),
+  extraParams: settings.extra_params ?? "",
 });
 
 /** The URL when it parses as http or https, else `null`. */
@@ -233,6 +236,62 @@ export const validateTimeout = (value: string): Message | null => {
   return null;
 };
 
+/** Values `reasoning_effort` takes (mirrors REASONING_EFFORTS in llm.rs). */
+const REASONING_EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh"];
+
+const numberIn = (value: unknown, min: number, max: number): boolean =>
+  typeof value === "number" && value >= min && value <= max;
+
+/**
+ * The sampling options a person may set, each with its value check
+ * (mirrors `check_extra_param` in llm.rs). Retention, logprobs, tools, the
+ * token budget and the request's own fields stay under the app's control.
+ */
+const EXTRA_PARAMS: Record<string, (value: unknown) => boolean> = {
+  reasoning_effort: (v) =>
+    typeof v === "string" && REASONING_EFFORTS.includes(v),
+  top_p: (v) => numberIn(v, 0, 1),
+  min_p: (v) => numberIn(v, 0, 1),
+  presence_penalty: (v) => numberIn(v, -2, 2),
+  frequency_penalty: (v) => numberIn(v, -2, 2),
+  repetition_penalty: (v) => numberIn(v, 0, 10) && v !== 0,
+  top_k: (v) => Number.isInteger(v) && (v as number) >= 1,
+  seed: (v) => Number.isInteger(v),
+};
+
+/** The options allowed in the extra parameters, for the hint. */
+export const ALLOWED_EXTRA_PARAMS = Object.keys(EXTRA_PARAMS);
+
+/** Empty, or a JSON object of allowed options with valid values. */
+export const validateExtraParams = (value: string): Message | null => {
+  if (value.trim() === "") return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(value);
+  } catch {
+    return { key: `${P}.errors.invalidExtraParams` };
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    return { key: `${P}.errors.invalidExtraParams` };
+  }
+  for (const [field, fieldValue] of Object.entries(parsed)) {
+    const check = EXTRA_PARAMS[field];
+    if (!check) {
+      return {
+        key: `${P}.errors.extraParamNotAllowed`,
+        params: { key: field },
+      };
+    }
+    if (!check(fieldValue)) {
+      return {
+        key: `${P}.errors.extraParamInvalidValue`,
+        params: { key: field },
+      };
+    }
+  }
+  return null;
+};
+
 const isLoopbackHost = (hostname: string): boolean => {
   const host = hostname.replace(/^\[|\]$/g, "").toLowerCase();
   return (
@@ -323,7 +382,9 @@ export const validateForm = (
       return { key: `${P}.errors.insecureKey` };
     }
   }
-  return validateTimeout(form.timeoutMs);
+  return (
+    validateTimeout(form.timeoutMs) ?? validateExtraParams(form.extraParams)
+  );
 };
 
 export const toSettings = (
@@ -338,6 +399,7 @@ export const toSettings = (
       ? null
       : form.systemPrompt,
   timeout_ms: Number(form.timeoutMs.trim()),
+  extra_params: form.extraParams.trim(),
 });
 
 /**
@@ -382,11 +444,33 @@ export const describeBackendError = (error: unknown): Message => {
   ) {
     return { key: `${P}.errors.invalidUrl` };
   }
+  if (raw === "extra_params must be a JSON object") {
+    return { key: `${P}.errors.invalidExtraParams` };
+  }
+  const notAllowed = /^extra_params: (.*) is not allowed$/s.exec(raw);
+  if (notAllowed) {
+    return {
+      key: `${P}.errors.extraParamNotAllowed`,
+      params: { key: notAllowed[1] },
+    };
+  }
+  const invalidValue = /^extra_params: invalid value for (.*)$/s.exec(raw);
+  if (invalidValue) {
+    return {
+      key: `${P}.errors.extraParamInvalidValue`,
+      params: { key: invalidValue[1] },
+    };
+  }
   if (raw.startsWith("refusing to send api_key over plain http")) {
     return { key: `${P}.errors.insecureKey` };
   }
   if (raw.startsWith("The system keychain did not answer in time.")) {
     return { key: `${P}.errors.keychainTimeout` };
+  }
+  if (
+    raw.startsWith("Another save is still waiting for the system keychain.")
+  ) {
+    return { key: `${P}.errors.saveExpired` };
   }
   for (const [pattern, name] of KEYCHAIN_ERRORS) {
     const match = pattern.exec(raw);

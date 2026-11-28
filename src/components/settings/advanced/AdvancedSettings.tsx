@@ -10,6 +10,7 @@ import { HistoryLimit } from "../HistoryLimit";
 import { HistoryRetentionPeriodSelector } from "../HistoryRetentionPeriod";
 import { TtsSpeed } from "../TtsSpeed";
 import { ShortenFirstChunk } from "../ShortenFirstChunk";
+import { ContinueWithSelection } from "../ContinueWithSelection";
 import { KeyboardImplementationSelector } from "../KeyboardImplementationSelector";
 
 export const AdvancedSettings: React.FC = () => {
@@ -32,6 +33,7 @@ export const AdvancedSettings: React.FC = () => {
       <SettingsGroup title={t("settings.advanced.groups.speech")}>
         <TtsSpeed descriptionMode="tooltip" grouped={true} />
         <ShortenFirstChunk descriptionMode="tooltip" grouped={true} />
+        <ContinueWithSelection descriptionMode="tooltip" grouped={true} />
       </SettingsGroup>
 
       <SettingsGroup title={t("settings.advanced.groups.history")}>

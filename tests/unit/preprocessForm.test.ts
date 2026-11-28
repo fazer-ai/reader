@@ -22,6 +22,7 @@ import {
   confirmKeyOrigin,
   removeKey,
   undoRemove,
+  validateExtraParams,
   validateForm,
   validateTimeout,
 } from "../../src/components/settings/preprocess/preprocessForm";
@@ -38,6 +39,7 @@ const form = (
   model: "qwen3:4b",
   systemPrompt: null,
   timeoutMs: "8000",
+  extraParams: "",
   ...overrides,
 });
 
@@ -56,6 +58,7 @@ describe("formFromSettings", () => {
       model: "",
       systemPrompt: null,
       timeoutMs: "8000",
+      extraParams: "",
     });
   });
 
@@ -452,6 +455,7 @@ describe("toSettings", () => {
           model: " qwen3 ",
           systemPrompt: "  keep my spacing  ",
           timeoutMs: " 1500 ",
+          extraParams: ' {"reasoning_effort": "none"} ',
         }),
       ),
     ).toEqual({
@@ -460,6 +464,54 @@ describe("toSettings", () => {
       model: "qwen3",
       system_prompt: "  keep my spacing  ",
       timeout_ms: 1500,
+      extra_params: '{"reasoning_effort": "none"}',
+    });
+  });
+});
+
+describe("extra parameters", () => {
+  test("empty or a JSON object of allowed sampling options", () => {
+    expect(validateExtraParams("")).toBeNull();
+    expect(validateExtraParams('{"reasoning_effort": "none"}')).toBeNull();
+    expect(
+      validateExtraParams('{"top_p": 0.9, "seed": 7, "top_k": 40}'),
+    ).toBeNull();
+    for (const bad of ["{", "[1]", "null", '"x"', "3"]) {
+      expect(validateExtraParams(bad)?.key).toBe(
+        "settings.preprocess.errors.invalidExtraParams",
+      );
+    }
+    for (const field of [
+      "store",
+      "metadata",
+      "logprobs",
+      "max_completion_tokens",
+      "tools",
+      "n",
+      "stream",
+      "model",
+    ]) {
+      expect(validateExtraParams(`{"${field}": 1}`)).toEqual({
+        key: "settings.preprocess.errors.extraParamNotAllowed",
+        params: { key: field },
+      });
+    }
+    expect(validateExtraParams('{"reasoning_effort": "bogus"}')).toEqual({
+      key: "settings.preprocess.errors.extraParamInvalidValue",
+      params: { key: "reasoning_effort" },
+    });
+  });
+
+  test("the form refuses invalid extra parameters", () => {
+    expect(
+      validateForm(form({ extraParams: "nope" }), null, key("keep"))?.key,
+    ).toBe("settings.preprocess.errors.invalidExtraParams");
+    expect(describeBackendError("extra_params must be a JSON object").key).toBe(
+      "settings.preprocess.errors.invalidExtraParams",
+    );
+    expect(describeBackendError("extra_params: store is not allowed")).toEqual({
+      key: "settings.preprocess.errors.extraParamNotAllowed",
+      params: { key: "store" },
     });
   });
 });
@@ -525,6 +577,11 @@ describe("backend errors", () => {
         "The system keychain did not answer in time. The change is saved if it answers later; open these settings again to check.",
       ),
     ).toEqual({ key: "settings.preprocess.errors.keychainTimeout" });
+    expect(
+      describeBackendError(
+        "Another save is still waiting for the system keychain. Nothing was changed: try again.",
+      ),
+    ).toEqual({ key: "settings.preprocess.errors.saveExpired" });
   });
 
   test("anything else is shown as it came, never dropped", () => {

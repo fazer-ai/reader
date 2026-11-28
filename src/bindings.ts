@@ -192,6 +192,14 @@ async changeTtsShortenFirstChunkSetting(enabled: boolean) : Promise<Result<null,
     else return { status: "error", error: e  as any };
 }
 },
+async changeTtsContinueWithSelectionSetting(enabled: boolean) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("change_tts_continue_with_selection_setting", { enabled }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 /**
  * Start key recording mode
  */
@@ -470,7 +478,7 @@ async setPreprocessCacheEnabled(enabled: boolean) : Promise<Result<PreprocessCac
 }
 },
 /**
- * Deletes every stored rewrite.
+ * Deletes every stored rewrite. An error when some could not be deleted.
  */
 async clearPreprocessCache() : Promise<Result<PreprocessCacheStatus, string>> {
     try {
@@ -702,7 +710,12 @@ async isLaptop() : Promise<Result<boolean, string>> {
 
 /** user-defined types **/
 
-export type AppSettings = { bindings: Partial<{ [key in string]: ShortcutBinding }>; audio_feedback: boolean; audio_feedback_volume?: number; sound_theme?: SoundTheme; start_hidden?: boolean; autostart_enabled?: boolean; update_checks_enabled?: boolean; selected_model?: string; selected_output_device?: string | null; selected_language?: string; selected_kokoro_voice?: string | null; show_close_button?: boolean; overlay_position?: OverlayPosition; debug_mode?: boolean; log_level?: LogLevel; model_unload_timeout?: ModelUnloadTimeout; history_limit?: number; history_retention_period?: HistoryRetentionPeriod; app_language?: string; keyboard_implementation?: KeyboardImplementation; show_tray_icon?: boolean; tts_speed?: number; tts_shorten_first_chunk?: boolean; llm_preprocess?: LlmPreprocessSettings; 
+export type AppSettings = { bindings: Partial<{ [key in string]: ShortcutBinding }>; audio_feedback: boolean; audio_feedback_volume?: number; sound_theme?: SoundTheme; start_hidden?: boolean; autostart_enabled?: boolean; update_checks_enabled?: boolean; selected_model?: string; selected_output_device?: string | null; selected_language?: string; selected_kokoro_voice?: string | null; show_close_button?: boolean; overlay_position?: OverlayPosition; debug_mode?: boolean; log_level?: LogLevel; model_unload_timeout?: ModelUnloadTimeout; history_limit?: number; history_retention_period?: HistoryRetentionPeriod; app_language?: string; keyboard_implementation?: KeyboardImplementation; show_tray_icon?: boolean; tts_speed?: number; tts_shorten_first_chunk?: boolean; 
+/**
+ * When the last chunk of a read starts, go on with the text selected
+ * meanwhile (read cleanly, never through the clipboard).
+ */
+tts_continue_with_selection?: boolean; llm_preprocess?: LlmPreprocessSettings; 
 /**
  * Keep LLM preprocessing results on disk, so reading the same text
  * again does not call the LLM (see `preprocess::cache`).
@@ -754,7 +767,13 @@ system_prompt: string | null;
 /**
  * Per-chunk budget; past it the chunk is read from its original text.
  */
-timeout_ms: number }
+timeout_ms: number; 
+/**
+ * Extra request fields as a JSON object (e.g.
+ * `{"reasoning_effort": "none"}`), empty for none. Sampling options
+ * only (see `preprocess::llm::check_extra_param`).
+ */
+extra_params: string }
 export type LlmPreprocessStatus = { settings: LlmPreprocessSettings; 
 /**
  * Whether an API key is stored in the system keychain for the

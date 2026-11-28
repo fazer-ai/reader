@@ -131,20 +131,26 @@ pub async fn set_llm_preprocess_settings(
     settings: LlmPreprocessSettings,
     api_key: Option<String>,
 ) -> Result<(), String> {
+    let deadline = Instant::now() + KEYCHAIN_DEADLINE;
     let save = tauri::async_runtime::spawn_blocking(move || {
         save_settings(
             &LLM_PREPROCESS_REVISION,
             &PREPROCESS_WRITE_LOCK,
             || peek_settings(&app).llm_preprocess.base_url,
             |settings| update_settings(&app, |s| s.llm_preprocess = settings),
-            settings,
-            api_key.as_deref(),
+            SaveRequest {
+                settings,
+                api_key: api_key.as_deref(),
+                deadline,
+            },
             secrets::backend(),
         )
     });
-    // The worker cannot be interrupted while the keychain waits on a
-    // prompt; it finishes (or refuses) the save on its own.
-    match tokio::time::timeout(KEYCHAIN_DEADLINE, save).await {
+    // The worker gives up by itself while queued or before touching the
+    // keychain once the deadline passed. Only a keychain call already in
+    // flight cannot be interrupted: it finishes (or refuses) the save on
+    // its own. The extra second lets a worker that gave up say so.
+    match tokio::time::timeout(KEYCHAIN_DEADLINE + Duration::from_secs(1), save).await {
         Ok(joined) => joined.map_err(|e| e.to_string())?,
         Err(_) => Err(
             "The system keychain did not answer in time. The change is saved if it \
@@ -152,6 +158,14 @@ pub async fn set_llm_preprocess_settings(
                 .into(),
         ),
     }
+}
+
+/// One preprocessing save: the new settings, the key change (see
+/// [`set_llm_preprocess_settings`]) and when the command stops waiting.
+struct SaveRequest<'a> {
+    settings: LlmPreprocessSettings,
+    api_key: Option<&'a str>,
+    deadline: Instant,
 }
 
 /// Applies the key change to the keychain, then publishes the settings,
@@ -164,26 +178,65 @@ fn save_settings(
     serial: &Mutex<()>,
     previous_base_url: impl FnOnce() -> String,
     publish: impl FnOnce(LlmPreprocessSettings),
-    settings: LlmPreprocessSettings,
-    api_key: Option<&str>,
+    request: SaveRequest<'_>,
     secrets: &dyn SecretBackend,
 ) -> Result<(), String> {
-    let _serial = serial.lock().unwrap_or_else(|p| p.into_inner());
+    let SaveRequest {
+        settings,
+        api_key,
+        deadline,
+    } = request;
+    // Waits for an earlier save only until `deadline`: past it, the command
+    // already answered, and a save that then went through would change the
+    // settings behind the person's back.
+    let _serial = loop {
+        match serial.try_lock() {
+            Ok(guard) => break guard,
+            Err(std::sync::TryLockError::Poisoned(p)) => break p.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => {
+                if Instant::now() >= deadline {
+                    return Err(SAVE_EXPIRED.into());
+                }
+                std::thread::sleep(POLL);
+            }
+        }
+    };
+    let expired = || Instant::now() >= deadline;
+    if expired() {
+        return Err(SAVE_EXPIRED.into());
+    }
     // A read in progress pairs config and key only if no write started or
     // finished meanwhile (checked without the settings lock).
     let _revision = revision.begin_write();
-    apply_api_key_change(&settings, &previous_base_url(), api_key, secrets)?;
+    apply_api_key_change_until(&settings, &previous_base_url(), api_key, secrets, &expired)?;
     publish(settings);
     Ok(())
 }
 
+/// A save that waited past its deadline, before changing anything.
+const SAVE_EXPIRED: &str = "Another save is still waiting for the system keychain. Nothing was \
+     changed: try again.";
+
 /// Validates `settings` against the key that will be in effect and applies
 /// the key change to the keychain (see [`save_settings`]).
+#[cfg(test)]
 fn apply_api_key_change(
     settings: &LlmPreprocessSettings,
     previous_base_url: &str,
     api_key: Option<&str>,
     secrets: &dyn SecretBackend,
+) -> Result<(), String> {
+    apply_api_key_change_until(settings, previous_base_url, api_key, secrets, &|| false)
+}
+
+/// [`apply_api_key_change`] that gives up, before any keychain mutation,
+/// once `expired` turns true (the keychain read may have taken that long).
+fn apply_api_key_change_until(
+    settings: &LlmPreprocessSettings,
+    previous_base_url: &str,
+    api_key: Option<&str>,
+    secrets: &dyn SecretBackend,
+    expired: &dyn Fn() -> bool,
 ) -> Result<(), String> {
     let account = llm_preprocess_key_account(&settings.base_url);
     let has_api_key = match (api_key, &account) {
@@ -195,6 +248,9 @@ fn apply_api_key_change(
             .is_some_and(|k| !k.is_empty()),
     };
     validate_settings(settings, has_api_key)?;
+    if expired() {
+        return Err(SAVE_EXPIRED.into());
+    }
     match (api_key, &account) {
         (None, _) | (Some(""), None) => {}
         (Some(_), None) => {
@@ -323,6 +379,7 @@ mod tests {
             model: "qwen3".into(),
             system_prompt: None,
             timeout_ms: 8000,
+            extra_params: String::new(),
         }
     }
 
@@ -516,8 +573,11 @@ mod tests {
             &serial,
             || A.to_string(),
             |s| published = Some(s),
-            settings(B),
-            Some("sk-b"),
+            SaveRequest {
+                settings: settings(B),
+                api_key: Some("sk-b"),
+                deadline: Instant::now() + Duration::from_secs(5),
+            },
             &backend,
         )
         .unwrap();
@@ -531,11 +591,48 @@ mod tests {
             &serial,
             || A.to_string(),
             |s| published = Some(s),
-            settings(A),
-            Some("sk"),
+            SaveRequest {
+                settings: settings(A),
+                api_key: Some("sk"),
+                deadline: Instant::now() + Duration::from_secs(5),
+            },
             &FailingBackend,
         )
         .is_err());
         assert!(published.is_none());
+    }
+
+    /// An earlier save is stuck in the keychain, holding the save lock, and
+    /// the command of a second save already returned its timeout. When the
+    /// lock frees up after the second save's deadline, it must give up
+    /// without touching the keychain or the settings.
+    #[test]
+    fn a_save_queued_past_its_deadline_gives_up_without_touching_anything() {
+        let serial = leak(Mutex::new(()));
+        let revision = leak(ConfigRevision::new());
+        let secrets = leak(MemoryBackend::with(&account(A), "sk-a"));
+        let published = leak(Mutex::new(None));
+        let held = serial.lock().unwrap();
+        let worker = std::thread::spawn(move || {
+            save_settings(
+                revision,
+                serial,
+                || A.to_string(),
+                |s| *published.lock().unwrap() = Some(s),
+                SaveRequest {
+                    settings: settings(B),
+                    api_key: Some("sk-b"),
+                    deadline: Instant::now() + Duration::from_millis(50),
+                },
+                secrets,
+            )
+        });
+        std::thread::sleep(Duration::from_millis(200));
+        drop(held);
+        let result = worker.join().unwrap();
+        assert!(result.is_err(), "the late save went through");
+        assert!(published.lock().unwrap().is_none());
+        assert_eq!(secrets.value(&account(A)).as_deref(), Some("sk-a"));
+        assert!(secrets.value(&account(B)).is_none());
     }
 }

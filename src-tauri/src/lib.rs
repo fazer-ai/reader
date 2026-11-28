@@ -19,6 +19,7 @@ mod text_normalization;
 mod text_rules;
 mod tray;
 mod tray_i18n;
+mod updates;
 mod utils;
 
 use cli::CliArgs;
@@ -226,7 +227,7 @@ fn initialize_core_logic(
             }
             "check_updates" => {
                 let settings = settings::get_settings(app);
-                if settings.update_checks_enabled {
+                if updates::ENABLED && settings.update_checks_enabled {
                     show_main_window(app);
                     let _ = app.emit("check-for-updates", ());
                 }
@@ -289,7 +290,7 @@ fn initialize_core_logic(
 #[specta::specta]
 fn trigger_update_check(app: AppHandle) -> Result<(), String> {
     let settings = settings::get_settings(&app);
-    if !settings.update_checks_enabled {
+    if !updates::ENABLED || !settings.update_checks_enabled {
         return Ok(());
     }
     app.emit("check-for-updates", ())
@@ -322,6 +323,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
         shortcut::change_show_tray_icon_setting,
         shortcut::change_tts_speed_setting,
         shortcut::change_tts_shorten_first_chunk_setting,
+        shortcut::change_tts_continue_with_selection_setting,
         shortcut::handy_keys::start_handy_keys_recording,
         shortcut::handy_keys::stop_handy_keys_recording,
         trigger_update_check,
@@ -451,7 +453,7 @@ pub fn run() {
         }))
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_process::init())
-        .plugin(tauri_plugin_updater::Builder::new().build())
+        // No updater plugin until fazer.ai reader has its own feed (see `updates`).
         .plugin(tauri_plugin_os::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_macos_permissions::init())
@@ -532,7 +534,8 @@ pub fn run() {
         .expect("error while running tauri application");
 }
 
-#[cfg(test)]
+// Same gate as `export_bindings`, so release-profile tests compile.
+#[cfg(all(test, debug_assertions))]
 mod bindings_tests {
     /// Regenerates `src/bindings.ts` without launching the app:
     /// `cargo test --lib export_bindings -- --ignored`.

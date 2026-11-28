@@ -87,6 +87,8 @@ const settingUpdaters: {
   tts_speed: (value) => commands.changeTtsSpeedSetting(value as number),
   tts_shorten_first_chunk: (value) =>
     commands.changeTtsShortenFirstChunkSetting(value as boolean),
+  tts_continue_with_selection: (value) =>
+    commands.changeTtsContinueWithSelectionSetting(value as boolean),
   show_close_button: (value) =>
     commands.changeShowCloseButtonSetting(value as boolean),
 };

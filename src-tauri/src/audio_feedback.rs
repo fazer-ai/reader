@@ -46,12 +46,7 @@ pub fn play_test_sound(app: &AppHandle, sound_type: SoundType) {
     }
 }
 
-/// Play a sound cue if audio feedback is enabled in settings.
-pub fn play_sound(app: &AppHandle, sound_type: SoundType) {
-    play_sound_while(app, sound_type, &|| true);
-}
-
-/// Like [`play_sound`], but cut short (polled every [`CUE_POLL`]) once
+/// Plays a sound cue if audio feedback is enabled in settings, cut short (polled every [`CUE_POLL`]) once
 /// `keep_going` turns false: a read's start cue stops with the read.
 pub fn play_sound_while(app: &AppHandle, sound_type: SoundType, keep_going: &dyn Fn() -> bool) {
     let settings = settings::get_settings(app);

@@ -301,6 +301,8 @@
       "defaultPromptFailed": "Não foi possível carregar o prompt padrão. Deixe o campo vazio para continuar usando o padrão.",
       "timeout": "Tempo limite (ms)",
       "timeoutHint": "De {{min}} a {{max}}. Passado esse tempo, o trecho é lido como está.",
+      "extraParams": "Campos extras da requisição (JSON)",
+      "extraParamsHint": "Avançado. Objeto JSON opcional com opções de amostragem para um modelo específico, por exemplo {\"reasoning_effort\": \"none\"}. Permitidos: {{keys}}.",
       "saved": "Configurações salvas.",
       "loadFailed": "Não foi possível carregar as configurações salvas: {{error}}",
       "saveFailed": "Não foi possível salvar: {{error}}",
@@ -329,12 +331,16 @@
         "keychainRemove": "Não foi possível remover a chave do chaveiro do sistema. Detalhe: {{detail}}",
         "keychainRead": "Não foi possível ler a chave do chaveiro do sistema. Detalhe: {{detail}}",
         "keychainTimeout": "O chaveiro do sistema não respondeu a tempo. Se ele responder depois, a mudança é salva: abra esta tela de novo para conferir.",
+        "saveExpired": "Um salvamento anterior ainda espera o chaveiro do sistema, então nada mudou. Tente de novo.",
         "keyOriginChanged": "A chave salva só vale para {{origin}}. Digite uma nova chave para este servidor ou escolha ficar sem chave.",
         "keyNeedsUrl": "Informe uma URL base válida antes da chave de API. A chave fica vinculada a esse servidor.",
         "urlCredentials": "A URL base não pode ter usuário nem senha. Coloque a chave no campo de chave de API.",
         "typedKeyOriginChanged": "A chave digitada era para {{origin}}. Digite de novo ou confirme o uso com o servidor atual antes de salvar.",
         "typedKeyBeforeUrl": "Você digitou a chave antes de informar uma URL base válida. Confirme o uso da chave com o servidor atual antes de salvar.",
-        "unknown": "{{detail}}"
+        "unknown": "{{detail}}",
+        "invalidExtraParams": "Os campos extras precisam ser um objeto JSON válido.",
+        "extraParamNotAllowed": "\"{{key}}\" não pode ser definido aqui. As opções permitidas estão abaixo do campo.",
+        "extraParamInvalidValue": "O valor de \"{{key}}\" não é válido."
       }
     },
     "sound": {
@@ -368,6 +374,11 @@
       "shortenFirstChunk": {
         "title": "Resposta inicial rápida",
         "description": "Sintetiza um primeiro trecho mais curto para a fala começar antes, depois usa trechos maiores."
+      },
+      "continueWithSelection": {
+        "title": "Continuar com a nova seleção",
+        "description": "Selecione outro texto durante a leitura. Ao começar o último trecho, o app verifica a seleção e lê o novo texto em seguida.",
+        "unavailable": "Ainda não disponível no Windows, porque lá o app não consegue ler a seleção sem usar a área de transferência."
       },
       "startHidden": {
         "label": "Iniciar oculto",
@@ -555,6 +566,7 @@
     "speaking": "Falando...",
     "processing": "Processando...",
     "reading": "Lendo:",
-    "close": "Fechar"
+    "close": "Fechar",
+    "continuing": "A seguir: texto selecionado"
   }
 }

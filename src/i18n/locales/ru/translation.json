@@ -301,6 +301,8 @@
       "defaultPromptFailed": "The default prompt could not be loaded. Leave this empty to keep using it.",
       "timeout": "Timeout (ms)",
       "timeoutHint": "From {{min}} to {{max}}. Past this, the passage is read as it is.",
+      "extraParams": "Extra request fields (JSON)",
+      "extraParamsHint": "Advanced. Optional JSON object with sampling options for a specific model, for example {\"reasoning_effort\": \"none\"}. Allowed: {{keys}}.",
       "saved": "Settings saved.",
       "loadFailed": "Could not load the saved settings: {{error}}",
       "saveFailed": "Could not save: {{error}}",
@@ -329,12 +331,16 @@
         "keychainRemove": "Could not remove the key from the system keychain. Detail: {{detail}}",
         "keychainRead": "Could not read the key from the system keychain. Detail: {{detail}}",
         "keychainTimeout": "The system keychain did not answer in time. If it answers later, the change is saved: open this screen again to check.",
+        "saveExpired": "An earlier save is still waiting for the system keychain, so nothing was changed. Try again.",
         "keyOriginChanged": "The saved key only works with {{origin}}. Type a new key for this server or choose to go without one.",
         "keyNeedsUrl": "Enter a valid base URL before the API key. The key is tied to that server.",
         "urlCredentials": "The base URL must not contain a user name or password. Put the key in the API key field.",
         "typedKeyOriginChanged": "The key you typed was meant for {{origin}}. Type it again or confirm it for the current server before saving.",
         "typedKeyBeforeUrl": "You typed the key before entering a valid base URL. Confirm the key for the current server before saving.",
-        "unknown": "{{detail}}"
+        "unknown": "{{detail}}",
+        "invalidExtraParams": "Extra request fields must be a valid JSON object.",
+        "extraParamNotAllowed": "\"{{key}}\" cannot be set here. The allowed options are listed below the field.",
+        "extraParamInvalidValue": "The value of \"{{key}}\" is not valid."
       }
     },
     "sound": {
@@ -368,6 +374,11 @@
       "shortenFirstChunk": {
         "title": "Fast First Response",
         "description": "Synthesize a shorter first chunk for faster time-to-speech, then use longer chunks."
+      },
+      "continueWithSelection": {
+        "title": "Continue with a new selection",
+        "description": "Select other text while reading. When the last part starts, the app checks the selection and reads the new text next.",
+        "unavailable": "Not available on Windows yet: the app cannot read the selection there without the clipboard."
       },
       "startHidden": {
         "label": "Запускать скрыто",
@@ -555,6 +566,7 @@
     "speaking": "Speaking...",
     "processing": "Обработка...",
     "reading": "Reading:",
-    "close": "Close"
+    "close": "Close",
+    "continuing": "Up next: selected text"
   }
 }

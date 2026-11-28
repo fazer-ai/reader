@@ -29,6 +29,7 @@ const saved = {
   model: "qwen3",
   system_prompt: null,
   timeout_ms: 8000,
+  extra_params: "",
 };
 
 const deferred = <T>() => {

@@ -219,6 +219,10 @@ pub struct LlmPreprocessSettings {
     pub system_prompt: Option<String>,
     /// Per-chunk budget; past it the chunk is read from its original text.
     pub timeout_ms: u64,
+    /// Extra request fields as a JSON object (e.g.
+    /// `{"reasoning_effort": "none"}`), empty for none. Sampling options
+    /// only (see `preprocess::llm::check_extra_param`).
+    pub extra_params: String,
 }
 
 impl Default for LlmPreprocessSettings {
@@ -229,6 +233,7 @@ impl Default for LlmPreprocessSettings {
             model: String::new(),
             system_prompt: None,
             timeout_ms: 8000,
+            extra_params: String::new(),
         }
     }
 }
@@ -261,6 +266,10 @@ impl std::fmt::Debug for LlmPreprocessSettings {
                     .map(|p| format!("<{} chars>", p.chars().count())),
             )
             .field("timeout_ms", &self.timeout_ms)
+            .field(
+                "extra_params",
+                &format!("<{} chars>", self.extra_params.chars().count()),
+            )
             .finish()
     }
 }
@@ -532,6 +541,10 @@ pub struct AppSettings {
     pub tts_speed: f32,
     #[serde(default = "default_tts_shorten_first_chunk")]
     pub tts_shorten_first_chunk: bool,
+    /// When the last chunk of a read starts, go on with the text selected
+    /// meanwhile (read cleanly, never through the clipboard).
+    #[serde(default = "default_tts_continue_with_selection")]
+    pub tts_continue_with_selection: bool,
     #[serde(default)]
     pub llm_preprocess: LlmPreprocessSettings,
     /// Keep LLM preprocessing results on disk, so reading the same text
@@ -617,6 +630,10 @@ fn default_tts_shorten_first_chunk() -> bool {
     true
 }
 
+fn default_tts_continue_with_selection() -> bool {
+    true
+}
+
 pub const SETTINGS_STORE_PATH: &str = "settings_store.json";
 
 pub fn get_default_settings() -> AppSettings {
@@ -679,6 +696,7 @@ pub fn get_default_settings() -> AppSettings {
         show_tray_icon: default_show_tray_icon(),
         tts_speed: default_tts_speed(),
         tts_shorten_first_chunk: default_tts_shorten_first_chunk(),
+        tts_continue_with_selection: default_tts_continue_with_selection(),
         llm_preprocess: LlmPreprocessSettings::default(),
         preprocess_cache_enabled: default_preprocess_cache_enabled(),
         show_close_button: default_show_close_button(),
@@ -951,6 +969,7 @@ mod tests {
             parsed.tts_shorten_first_chunk,
             defaults.tts_shorten_first_chunk
         );
+        assert!(parsed.tts_continue_with_selection);
         assert_eq!(parsed.history_limit, defaults.history_limit);
     }
 

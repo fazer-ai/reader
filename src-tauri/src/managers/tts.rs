@@ -17,6 +17,7 @@ use tauri::{AppHandle, Emitter, Manager};
 
 use crate::audio_feedback;
 use crate::managers::chunk_timing::{format_chunk_playback, format_chunk_timing, ChunkTiming};
+use crate::managers::continuation::{self, SelectionSource};
 use crate::managers::engine_slot::{CheckedOut, Checkout, EngineSlot, LoadWait};
 use crate::managers::history::HistoryManager;
 use crate::managers::model::{EngineType, ModelManager};
@@ -663,6 +664,7 @@ impl TTSManager {
 
         let slot = Arc::clone(&self.slot);
         let read_cancel = self.read_cancel_token(request_id);
+        let read_cancel_slot = Arc::clone(&self.read_cancel);
         let requests = Arc::clone(&self.requests);
         let generation = Arc::clone(&self.generation);
         let active_request = Arc::clone(&self.active_request);
@@ -786,11 +788,6 @@ impl TTSManager {
             } else {
                 normalize_text_for_tts(&text)
             };
-            let text_rules = Arc::new(TextRules::new(
-                request_id,
-                preview_rules
-                    .unwrap_or_else(|| crate::settings::get_pronunciation_rules(&app_handle)),
-            ));
 
             debug!(
                 "Prepared {} input chars into {} chars for TTS",
@@ -813,7 +810,15 @@ impl TTSManager {
             } else {
                 BUFFERED_CHUNK_LIMITS
             };
-            let chunks = split_text_with_limits(&normalized_text, shorten_first_chunk, limits);
+            let (chunks, chunk_source) = prepare_segment(
+                &app_handle,
+                request_id,
+                &normalized_text,
+                shorten_first_chunk,
+                limits,
+                &read_cancel,
+                preview_rules,
+            );
             if chunks.is_empty() {
                 let message = "No readable text found for TTS.";
                 error!("{}", message);
@@ -829,24 +834,18 @@ impl TTSManager {
                 return;
             }
 
-            // Start preprocessing right away, so the first (short) chunk is
-            // rewritten while the audio output opens. The pipeline stays at
-            // most one chunk ahead of synthesis, and the read's cancel token
-            // (cancelled by stop and switch, and when this thread ends)
-            // aborts a request in flight. Without a preprocessor, chunks are
-            // prepared inline.
-            let chunks = Arc::new(chunks);
-            let preprocessor = if is_preview {
-                None
+            let selection_source: Arc<dyn SelectionSource> =
+                Arc::new(crate::actions::PlatformSelection::new(&app_handle));
+            // What is selected as the read begins: only a selection made
+            // since then is continued with.
+            let baseline = if !is_preview
+                && crate::actions::clean_selection_supported()
+                && tts_settings.tts_continue_with_selection
+            {
+                continuation::Baseline::capture(&selection_source, normalize_text_for_tts)
             } else {
-                build_preprocessor(&app_handle, &read_cancel)
+                continuation::Baseline::unknown()
             };
-            let mut chunk_source = ChunkSource::new(
-                Arc::clone(&chunks),
-                preprocessor,
-                text_rules,
-                read_cancel.clone(),
-            );
 
             let _stream = match open_output_stream(&app_handle) {
                 Ok(s) => s,
@@ -898,9 +897,8 @@ impl TTSManager {
                 return;
             }
 
-            let total_chunks = chunks.len();
             let total_chars: usize = chunks.iter().map(|c| c.len()).sum();
-            let shared_style_index = estimate_kokoro_style_index(chunks.as_ref());
+            let style_index = estimate_kokoro_style_index(chunks.as_ref());
             let resolved_language: Option<String> = if tts_settings.selected_language == "auto" {
                 tauri_plugin_os::locale().map(|l| l.replace('_', "-"))
             } else {
@@ -913,539 +911,46 @@ impl TTSManager {
                 selected_voice_override,
                 &available_voices,
             );
-            let mut total_synth_secs = 0.0_f32;
-            let mut started_playback = false;
-            let mut total_audio_seconds = 0.0_f32;
             debug!(
                 "TTS split into {} chunks ({} chars) (style_index={}, voice={})",
-                total_chunks, total_chars, shared_style_index, selected_voice
+                chunks.len(),
+                total_chars,
+                style_index,
+                selected_voice
             );
 
-            // The read's audio on its way to the player and the history:
-            // one sample rate, crossfades, the audio budget, how much the
-            // player has consumed, and the history file written as it goes.
-            let mut output = ReadOutput::new(
-                Arc::clone(&shared_sink),
-                app_handle
-                    .try_state::<Arc<HistoryManager>>()
-                    .map(|h| Arc::clone(h.inner())),
-                Some({
-                    let requests = Arc::clone(&requests);
-                    let slot = Arc::clone(&slot);
-                    Box::new(move |sink, played, rate, samples| {
-                        enqueue_if_current(
-                            &requests,
-                            request_id,
-                            &slot,
-                            read_generation,
-                            sink,
-                            played,
-                            rate,
-                            samples,
-                        )
-                    })
-                }),
-            );
-            let played = output.played();
-            // Tells the overlay text updater when each chunk's audio starts
-            // reaching the player, and how long it is once it is all there.
-            let (chunk_audio_tx, chunk_audio_rx) = mpsc::channel::<ChunkAudio>();
-            let mut chunk_audio_rx = Some(chunk_audio_rx);
-            // Starts playback, once: enters Speaking (only while this read
-            // owns the request, so a stop in between wins), shows the
-            // overlay, plays the start sound and spawns the overlay text
-            // updater. `false` when the read was stopped (cleaned up here).
-            let mut start_playback =
-                |chunk_index: usize, buffered_seconds: f32, synth_secs: f32| -> bool {
-                    if !request_is_active(&generation, &active_request, request_id) {
-                        shared_sink.stop();
-                        clear_active_request_if_owned(&active_request, request_id);
-                        clear_sink_if_owned_by_request(&current_sink, request_id);
-                        return false;
-                    }
-                    // `chunk_index` is the first chunk with audio (one
-                    // without any never starts playback): its text is the
-                    // one the overlay updater counts as shown.
-                    let entered = requests
-                        .with_owned(request_id, || {
-                            lifecycle_state
-                                .store(TtsLifecycleState::Speaking as u8, Ordering::SeqCst);
-                            show_speaking_overlay(&app_handle, chunks.get(chunk_index).cloned());
-                        })
-                        .is_some();
-                    if !entered {
-                        shared_sink.stop();
-                        clear_sink_if_owned_by_request(&current_sink, request_id);
-                        return false;
-                    }
-                    crate::shortcut::register_play_pause_shortcut(&app_handle);
-                    // The start cue plays on its own thread, then playback
-                    // starts: this runs inside the synthesis callback (with
-                    // the dispatch permit held), which must never wait on
-                    // audio output. The cue stops with the read.
-                    {
-                        let app = app_handle.clone();
-                        let current_sink = Arc::clone(&current_sink);
-                        let lifecycle = Arc::clone(&lifecycle_state);
-                        let generation = Arc::clone(&generation);
-                        let active_request = Arc::clone(&active_request);
-                        thread::spawn(move || {
-                            audio_feedback::play_sound_while(
-                                &app,
-                                audio_feedback::SoundType::Start,
-                                &|| request_is_active(&generation, &active_request, request_id),
-                            );
-                            if end_start_cue(&current_sink, &lifecycle, request_id) {
-                                info!(
-                                    "{}",
-                                    format_chunk_playback(
-                                        chunk_index,
-                                        total_chunks,
-                                        started_at.elapsed().as_millis() as u64,
-                                        0,
-                                    )
-                                );
-                            }
-                        });
-                    }
-                    // Shows each later chunk's text when it starts playing
-                    // (pausing with playback) and logs when that happens.
-                    if let Some(rx) = chunk_audio_rx.take() {
-                        let overlay_chunks = Arc::clone(&chunks);
-                        let overlay_lifecycle = Arc::clone(&lifecycle_state);
-                        let overlay_generation = Arc::clone(&generation);
-                        let overlay_app = app_handle.clone();
-                        let overlay_played = Arc::clone(&played);
-                        thread::spawn(move || {
-                            overlay_text_updater(
-                                OverlayFeed {
-                                    rx,
-                                    played: overlay_played,
-                                },
-                                &overlay_chunks,
-                                &overlay_lifecycle,
-                                &overlay_generation,
-                                request_id,
-                                &overlay_app,
-                                started_at,
-                            );
-                        });
-                    }
-                    info!(
-                        "TTS playback started in {}ms (buffered={:.2}s, rtf={:.2}, chunks={}/{})",
-                        started_at.elapsed().as_millis(),
-                        buffered_seconds,
-                        synth_secs / buffered_seconds.max(0.001),
-                        chunk_index + 1,
-                        total_chunks,
-                    );
-                    true
-                };
-
-            for chunk_index in 0..total_chunks {
-                if !request_is_active(&generation, &active_request, request_id) {
-                    shared_sink.stop();
-                    clear_active_request_if_owned(&active_request, request_id);
-                    clear_sink_if_owned_by_request(&current_sink, request_id);
-                    return;
-                }
-
-                let Some(prepared) = chunk_source.next_chunk(PREPARED_CHUNK_POLL_INTERVAL, || {
-                    request_is_active(&generation, &active_request, request_id)
-                }) else {
-                    if !request_is_active(&generation, &active_request, request_id) {
-                        shared_sink.stop();
-                        clear_active_request_if_owned(&active_request, request_id);
-                        clear_sink_if_owned_by_request(&current_sink, request_id);
-                        return;
-                    }
-                    // Not expected: a dead worker falls back to inline chunks.
-                    error!(
-                        "Preprocessing pipeline ended early at chunk {}/{}",
-                        chunk_index + 1,
-                        total_chunks
-                    );
-                    break;
-                };
-                debug_assert_eq!(prepared.index, chunk_index);
-                if let PreprocessOutcome::FellBack(reason) = &prepared.outcome {
-                    warn!(
-                        "LLM preprocessing of chunk {}/{} failed ({}); reading its original text",
-                        chunk_index + 1,
-                        total_chunks,
-                        reason
-                    );
-                }
-
-                // Backpressure: the next chunk waits while plenty of audio
-                // is queued (a paused read stops synthesizing), outside the
-                // dispatch gate so a model switch is never held up.
-                while started_playback && output.queued_ahead_secs() > MAX_QUEUED_AHEAD_SECS {
-                    if !request_is_active(&generation, &active_request, request_id) {
-                        shared_sink.stop();
-                        clear_active_request_if_owned(&active_request, request_id);
-                        clear_sink_if_owned_by_request(&current_sink, request_id);
-                        return;
-                    }
-                    thread::sleep(BACKPRESSURE_POLL);
-                }
-
-                let synth_start = Instant::now();
-
-                // Take the engine out of its slot so the lock is released
-                // during the (potentially long) synthesize() call. This lets
-                // new requests acquire the engine immediately after cancel.
-                let mut checked_out = match take_engine_for_active_request(
-                    &slot,
+            play_read(
+                ReadContext {
+                    slot,
+                    requests,
+                    generation,
+                    active_request,
+                    lifecycle_state,
+                    current_sink,
+                    read_cancel: read_cancel_slot,
+                    request_id,
                     read_generation,
-                    &generation,
-                    &active_request,
-                    request_id,
-                ) {
-                    EngineTake::Ready(c) => c,
-                    EngineTake::Cancelled => {
-                        clear_active_request_if_owned(&active_request, request_id);
-                        clear_sink_if_owned_by_request(&current_sink, request_id);
-                        return;
-                    }
-                    EngineTake::Stale => {
-                        fail_read_on_stale_engine(
-                            &shared_sink,
-                            &requests,
-                            request_id,
-                            &lifecycle_state,
-                            &current_sink,
-                            &app_handle,
-                        );
-                        return;
-                    }
-                };
-
-                if !request_is_active(&generation, &active_request, request_id) {
-                    slot.give_back(checked_out);
-                    shared_sink.stop();
-                    clear_active_request_if_owned(&active_request, request_id);
-                    clear_sink_if_owned_by_request(&current_sink, request_id);
-                    return;
-                }
-                // Final check, holding the dispatch gate until the synthesis
-                // returns: a model switch (which takes the gate's write side)
-                // waits for this chunk, and once it returns no chunk can start
-                // on the previous engine.
-                let Some(dispatch_permit) = slot.dispatch(checked_out.generation) else {
-                    slot.give_back(checked_out);
-                    fail_read_on_stale_engine(
-                        &shared_sink,
-                        &requests,
-                        request_id,
-                        &lifecycle_state,
-                        &current_sink,
-                        &app_handle,
-                    );
-                    return;
-                };
-                // A stop that landed while waiting for the gate (a switch
-                // stops first): do not send this chunk.
-                if !request_is_active(&generation, &active_request, request_id) {
-                    drop(dispatch_permit);
-                    slot.give_back(checked_out);
-                    shared_sink.stop();
-                    clear_active_request_if_owned(&active_request, request_id);
-                    clear_sink_if_owned_by_request(&current_sink, request_id);
-                    return;
-                }
-
-                // Synthesize WITHOUT holding the slot lock. Audio goes to
-                // the player as the engine hands it over. Playback starts
-                // once STREAM_START_BUFFER_SECS of audio is queued (or the
-                // first chunk ends), so a streamed chunk does not underrun
-                // right away.
-                let stopped = Cell::new(false);
-                let over_budget = Cell::new(false);
-                let refused = Cell::new(false);
-                let mut first_audio_ms: Option<u64> = None;
-                let mut chunk_received_samples = 0usize;
-                let mut chunk_rate = 0u32;
-                output.begin_chunk();
-                let gauge = output.gauge();
-                let synth_result = {
-                    let mut on_audio = |samples: Vec<f32>, rate: u32| {
-                        if stopped.get()
-                            || over_budget.get()
-                            || refused.get()
-                            || samples.is_empty()
-                            || rate == 0
-                        {
-                            return;
-                        }
-                        if first_audio_ms.is_none() {
-                            first_audio_ms = Some(synth_start.elapsed().as_millis() as u64);
-                            let _ = chunk_audio_tx
-                                .send(ChunkAudio::Started(chunk_index, output.appended()));
-                        }
-                        chunk_rate = rate;
-                        chunk_received_samples += samples.len();
-                        // Before each block: room in the player. A streamed
-                        // body already waited for it, asynchronously (see
-                        // `has_room`), so this only waits for a large piece
-                        // handed over whole (a WAV body, a local engine).
-                        let mut room = || loop {
-                            // Playback starts as soon as enough is queued,
-                            // even in the middle of a large piece, so the
-                            // queue limit below always has a consumer.
-                            if !started_playback && gauge.queued_secs() >= STREAM_START_BUFFER_SECS
-                            {
-                                let synth_secs =
-                                    total_synth_secs + synth_start.elapsed().as_secs_f32();
-                                if !start_playback(chunk_index, gauge.queued_secs(), synth_secs) {
-                                    stopped.set(true);
-                                    return false;
-                                }
-                                started_playback = true;
-                            }
-                            if !gauge.over(MAX_QUEUED_AHEAD_IN_PUSH_SECS) {
-                                return true;
-                            }
-                            if !request_is_active(&generation, &active_request, request_id) {
-                                return false;
-                            }
-                            thread::sleep(BACKPRESSURE_POLL);
-                        };
-                        match output.push(&samples, rate, &mut room) {
-                            Ok(()) => {}
-                            Err(PushStop::OverBudget) => {
-                                over_budget.set(true);
-                                return;
-                            }
-                            // Stopped, starting playback found the read
-                            // stopped (`stopped` is set, cleaned up there),
-                            // or the player refused the audio (handled once
-                            // the synthesis returns).
-                            Err(PushStop::Cancelled) => {
-                                refused.set(output.refused().is_some());
-                                return;
-                            }
-                        }
-                        if !started_playback && output.queued_secs() >= STREAM_START_BUFFER_SECS {
-                            let synth_secs = total_synth_secs + synth_start.elapsed().as_secs_f32();
-                            if start_playback(chunk_index, output.queued_secs(), synth_secs) {
-                                started_playback = true;
-                            } else {
-                                stopped.set(true);
-                            }
-                        }
-                    };
-                    let keep_going = || {
-                        !stopped.get()
-                            && !over_budget.get()
-                            && !refused.get()
-                            && request_is_active(&generation, &active_request, request_id)
-                    };
-                    // A streaming engine waits (asynchronously, within its
-                    // deadline) before reading more of the body while the
-                    // player is this far ahead.
-                    let has_room = || !gauge.over(MAX_QUEUED_AHEAD_IN_CHUNK_SECS);
-                    let control = StreamControl {
-                        keep_going: &keep_going,
-                        has_room: &has_room,
-                    };
-                    checked_out
-                        .engine_mut()
-                        .synthesize_streaming(
-                            &prepared.text,
-                            &selected_voice,
-                            shared_style_index,
-                            tts_speed,
-                            &mut on_audio,
-                            &control,
-                        )
-                        .map_err(|e| format!("TTS synthesis failed: {}", e))
-                };
-                drop(dispatch_permit);
-
-                // Put the engine back, unless the model was switched or
-                // unloaded while this chunk was being synthesized.
-                let chunk_model_id = checked_out.model_id.clone();
-                if !slot.give_back(checked_out) {
-                    info!(
-                        "Dropped the {} engine: the model was switched or unloaded mid-synthesis",
-                        chunk_model_id
-                    );
-                }
-
-                let synth_elapsed_secs = synth_start.elapsed().as_secs_f32();
-
-                // Starting playback found the read stopped, and cleaned up.
-                if stopped.get() {
-                    return;
-                }
-                if let Some(refusal) = output.refused() {
-                    end_refused_read(
-                        refusal,
-                        &shared_sink,
-                        &requests,
-                        request_id,
-                        &lifecycle_state,
-                        &active_request,
-                        &current_sink,
-                        &app_handle,
-                    );
-                    return;
-                }
-                if !request_is_active(&generation, &active_request, request_id) {
-                    shared_sink.stop();
-                    clear_active_request_if_owned(&active_request, request_id);
-                    clear_sink_if_owned_by_request(&current_sink, request_id);
-                    return;
-                }
-
-                if let Err(err) = synth_result.as_ref() {
-                    if !over_budget.get() {
-                        error!("{}", err);
-                        if set_idle_and_cleanup_for_request(
-                            &requests,
-                            request_id,
-                            &lifecycle_state,
-                            &current_sink,
-                            &app_handle,
-                        ) {
-                            let _ = app_handle.emit("tts-error", err.clone());
-                        }
-                        return;
-                    }
-                }
-
-                total_synth_secs += synth_elapsed_secs;
-
-                let Some(first_audio_ms) = first_audio_ms else {
-                    // No audio for this chunk.
-                    continue;
-                };
-                // The start of a chunk shorter than the crossfade.
-                output.finish_chunk();
-                if let Some(refusal) = output.refused() {
-                    end_refused_read(
-                        refusal,
-                        &shared_sink,
-                        &requests,
-                        request_id,
-                        &lifecycle_state,
-                        &active_request,
-                        &current_sink,
-                        &app_handle,
-                    );
-                    return;
-                }
-                let chunk_audio_seconds = chunk_received_samples as f32 / chunk_rate.max(1) as f32;
-                total_audio_seconds += chunk_audio_seconds;
-                // Where this chunk's audio ends in the player's stream (the
-                // crossfade moves samples between chunks): the overlay text
-                // updater follows the samples the player consumes.
-                let _ = chunk_audio_tx.send(ChunkAudio::Finished(chunk_index, output.appended()));
-                let timing_line = format_chunk_timing(&ChunkTiming {
-                    index: chunk_index,
-                    total: total_chunks,
-                    preprocess_ms: prepared.preprocess_ms,
-                    outcome: &prepared.outcome,
-                    synth_ms: (synth_elapsed_secs * 1000.0) as u64,
-                    first_audio_ms: streaming.then_some(first_audio_ms),
-                    audio_secs: chunk_audio_seconds,
-                    queued_at_ms: started_at.elapsed().as_millis() as u64,
-                });
-
-                if !started_playback {
-                    if !start_playback(chunk_index, output.queued_secs(), total_synth_secs) {
-                        return;
-                    }
-                    started_playback = true;
-                }
-                // Logged after playback starts: a slow log write must not
-                // delay the first audio.
-                info!("{}", timing_line);
-
-                debug!(
-                    "TTS chunk {}/{} rtf={:.2}",
-                    chunk_index + 1,
-                    total_chunks,
-                    synth_elapsed_secs / chunk_audio_seconds.max(0.001),
-                );
-
-                if over_budget.get() {
-                    warn!(
-                        "The read reached {:.0} minutes of audio: the rest of the text is not read",
-                        MAX_READ_AUDIO_SECS / 60.0
-                    );
-                    break;
-                }
-            }
-
-            // Drop the sender so the overlay updater thread knows no more chunks are coming.
-            drop(chunk_audio_tx);
-
-            // Flush any held-back crossfade tail from the final chunk
-            output.flush();
-
-            if !started_playback {
-                let message = "TTS generated empty audio output.";
-                error!("{}", message);
-                if set_idle_and_cleanup_for_request(
-                    &requests,
-                    request_id,
-                    &lifecycle_state,
-                    &current_sink,
-                    &app_handle,
-                ) {
-                    let _ = app_handle.emit("tts-error", message);
-                }
-                return;
-            }
-
-            while !shared_sink.empty() {
-                if generation.load(Ordering::SeqCst) != request_id
-                    || active_request.load(Ordering::SeqCst) != request_id
-                {
-                    shared_sink.stop();
-                    clear_active_request_if_owned(&active_request, request_id);
-                    clear_sink_if_owned_by_request(&current_sink, request_id);
-                    return;
-                }
-                thread::sleep(Duration::from_millis(10));
-            }
-
-            // End of the read: clearing the request and hiding the overlay
-            // happen as one step under the request lock, so a read that
-            // starts right after keeps its overlay.
-            let finished = requests
-                .finish(request_id, || {
-                    lifecycle_state.store(TtsLifecycleState::Idle as u8, Ordering::SeqCst);
-                    clear_sink_if_owned_by_request(&current_sink, request_id);
-                    hide_speaking_overlay(&app_handle);
-                })
-                .is_some();
-            if finished {
-                crate::shortcut::unregister_play_pause_shortcut(&app_handle);
-                audio_feedback::play_sound(&app_handle, audio_feedback::SoundType::Stop);
-                info!(
-                    "TTS playback finished in {}ms ({:.2}s audio)",
-                    started_at.elapsed().as_millis(),
-                    total_audio_seconds
-                );
-
-                // Save to history: the audio was written to disk as it played.
-                if let Some(spool) = output.take_spool() {
-                    let history_manager = app_handle.state::<Arc<HistoryManager>>();
-                    if let Err(e) = history_manager.save_spooled(spool, text.clone()) {
-                        error!("Failed to save TTS history entry: {}", e);
-                    }
-                }
-
-                if let Some(manager) = app_handle.try_state::<Arc<TTSManager>>() {
-                    manager.unload_immediately_after(request_id);
-                }
-            } else {
-                clear_active_request_if_owned(&active_request, request_id);
-                clear_sink_if_owned_by_request(&current_sink, request_id);
-            }
+                    read_model_id,
+                    sink: shared_sink,
+                    started_at,
+                    streaming,
+                    limits,
+                    speed: tts_speed,
+                    voice: selected_voice,
+                    style_index,
+                    shorten_first_chunk,
+                    is_preview,
+                    selection: selection_source,
+                    baseline,
+                },
+                Segment {
+                    text,
+                    normalized: normalized_text,
+                    chunks,
+                    source: chunk_source,
+                },
+                Arc::new(app_handle.clone()),
+            );
         });
     }
 
@@ -1476,6 +981,922 @@ impl TTSManager {
         }
     }
 }
+
+/// What a read needs from the app around it: the overlay, events, the
+/// shortcut, sound cues, settings and history. The app handle in the app,
+/// a fake in tests.
+trait ReadHost: Send + Sync {
+    fn emit_error(&self, message: &str);
+    fn show_speaking(&self, text: Option<String>);
+    fn hide_overlay(&self);
+    fn emit_overlay_text(&self, text: &str);
+    /// `true`: a continuation was found ("Up next"), `false`: it started
+    /// playing, or was given up.
+    fn emit_continuation(&self, pending: bool);
+    fn register_play_pause(&self);
+    fn unregister_play_pause(&self);
+    fn play_cue(&self, sound: audio_feedback::SoundType, keep_going: &dyn Fn() -> bool);
+    /// Whether continuing with the selection is on (and possible here).
+    fn continue_with_selection(&self) -> bool;
+    fn selected_model_id(&self) -> String;
+    /// A continuation's chunks and their source, prepared like a read's.
+    fn prepare_segment(
+        &self,
+        request_id: u64,
+        normalized: &str,
+        shorten_first_chunk: bool,
+        limits: ChunkLimits,
+        cancel: &CancelToken,
+    ) -> (Arc<Vec<String>>, ChunkSource);
+    fn history(&self) -> Option<Arc<HistoryManager>>;
+    fn unload_after(&self, request_id: u64);
+}
+
+impl ReadHost for AppHandle {
+    fn emit_error(&self, message: &str) {
+        let _ = self.emit("tts-error", message);
+    }
+
+    fn show_speaking(&self, text: Option<String>) {
+        show_speaking_overlay(self, text);
+    }
+
+    fn hide_overlay(&self) {
+        hide_speaking_overlay(self);
+    }
+
+    fn emit_overlay_text(&self, text: &str) {
+        let _ = self.emit("overlay-text", text);
+    }
+
+    fn emit_continuation(&self, pending: bool) {
+        let _ = self.emit("tts-continuation", pending);
+    }
+
+    fn register_play_pause(&self) {
+        crate::shortcut::register_play_pause_shortcut(self);
+    }
+
+    fn unregister_play_pause(&self) {
+        crate::shortcut::unregister_play_pause_shortcut(self);
+    }
+
+    fn play_cue(&self, sound: audio_feedback::SoundType, keep_going: &dyn Fn() -> bool) {
+        audio_feedback::play_sound_while(self, sound, keep_going);
+    }
+
+    fn continue_with_selection(&self) -> bool {
+        crate::actions::clean_selection_supported()
+            && get_settings(self).tts_continue_with_selection
+    }
+
+    fn selected_model_id(&self) -> String {
+        selected_model_id(self)
+    }
+
+    fn prepare_segment(
+        &self,
+        request_id: u64,
+        normalized: &str,
+        shorten_first_chunk: bool,
+        limits: ChunkLimits,
+        cancel: &CancelToken,
+    ) -> (Arc<Vec<String>>, ChunkSource) {
+        prepare_segment(
+            self,
+            request_id,
+            normalized,
+            shorten_first_chunk,
+            limits,
+            cancel,
+            None,
+        )
+    }
+
+    fn history(&self) -> Option<Arc<HistoryManager>> {
+        self.try_state::<Arc<HistoryManager>>()
+            .map(|h| Arc::clone(h.inner()))
+    }
+
+    fn unload_after(&self, request_id: u64) {
+        if let Some(manager) = self.try_state::<Arc<TTSManager>>() {
+            manager.unload_immediately_after(request_id);
+        }
+    }
+}
+
+/// A read's chunks and their source (dictionary, chunking with `limits`,
+/// LLM preprocessing and its local cache per the settings), for the text a
+/// read starts with and for each continuation. `normalized` is already
+/// normalized. A preview brings its own rules and skips the preprocessing.
+fn prepare_segment(
+    app_handle: &AppHandle,
+    request_id: u64,
+    normalized: &str,
+    shorten_first_chunk: bool,
+    limits: ChunkLimits,
+    cancel: &CancelToken,
+    preview_rules: Option<Vec<crate::pronunciation::PronunciationRule>>,
+) -> (Arc<Vec<String>>, ChunkSource) {
+    let is_preview = preview_rules.is_some();
+    let text_rules = Arc::new(TextRules::new(
+        request_id,
+        preview_rules.unwrap_or_else(|| crate::settings::get_pronunciation_rules(app_handle)),
+    ));
+    let chunks = Arc::new(split_text_with_limits(
+        normalized,
+        shorten_first_chunk,
+        limits,
+        text_rules.dictionary(),
+    ));
+    // Start preprocessing right away, so the first (short) chunk is
+    // rewritten while the audio output opens. The pipeline stays at most
+    // one chunk ahead of synthesis, and the cancel token (cancelled by stop
+    // and switch, and when the read ends) aborts a request in flight.
+    // Without a preprocessor, chunks are prepared inline.
+    let preprocessor = if is_preview || chunks.is_empty() {
+        None
+    } else {
+        build_preprocessor(app_handle, cancel)
+    };
+    let source = ChunkSource::new(
+        Arc::clone(&chunks),
+        preprocessor,
+        text_rules,
+        cancel.clone(),
+    );
+    (chunks, source)
+}
+
+/// One text of a read: the one it started with, or a continuation.
+struct Segment {
+    text: String,
+    normalized: String,
+    chunks: Arc<Vec<String>>,
+    source: ChunkSource,
+}
+
+/// Everything a read shares with the manager, and what it settled on
+/// before its first chunk.
+struct ReadContext {
+    slot: Arc<EngineSlot<TtsEngine>>,
+    requests: Arc<RequestState>,
+    generation: Arc<AtomicU64>,
+    active_request: Arc<AtomicU64>,
+    lifecycle_state: Arc<AtomicU8>,
+    current_sink: Arc<Mutex<Option<ActiveSink>>>,
+    read_cancel: Arc<Mutex<Option<(u64, CancelToken)>>>,
+    request_id: u64,
+    read_generation: u64,
+    read_model_id: String,
+    sink: Arc<Player>,
+    started_at: Instant,
+    streaming: bool,
+    limits: ChunkLimits,
+    speed: f32,
+    voice: String,
+    style_index: usize,
+    shorten_first_chunk: bool,
+    is_preview: bool,
+    selection: Arc<dyn SelectionSource>,
+    baseline: continuation::Baseline,
+}
+
+/// A chunk's text for the overlay, with where it belongs.
+#[derive(Debug, Clone)]
+struct OverlayChunk {
+    text: String,
+    /// 0 for the text the read started with, then one per continuation.
+    segment: usize,
+    index: usize,
+    total: usize,
+}
+
+type OverlayTexts = Arc<Mutex<Vec<OverlayChunk>>>;
+
+fn overlay_chunks(chunks: &[String], segment: usize) -> Vec<OverlayChunk> {
+    chunks
+        .iter()
+        .enumerate()
+        .map(|(index, text)| OverlayChunk {
+            text: text.clone(),
+            segment,
+            index,
+            total: chunks.len(),
+        })
+        .collect()
+}
+
+/// The end of a segment as [`continuation::end_segment`] sees it: the
+/// player's queue, and whether the last chunk's first sample was played
+/// (counted by [`Counted`], the same count the overlay and the queue limit
+/// follow).
+struct SegmentQueue<'a> {
+    sink: &'a Player,
+    played: &'a AtomicU64,
+    last_chunk_start: Option<u64>,
+}
+
+impl continuation::PlaybackQueue for SegmentQueue<'_> {
+    fn queued(&self) -> usize {
+        self.sink.len()
+    }
+
+    fn last_started(&self) -> bool {
+        self.last_chunk_start
+            .is_none_or(|start| self.played.load(Ordering::SeqCst) > start)
+    }
+}
+
+/// Plays a read: synthesizes its chunks into the player (streaming when the
+/// engine does), starts playback, and once the last chunk of a text plays,
+/// goes on with the text selected meanwhile (see `continuation`). Ends the
+/// read: history, cleanup and the immediate unload.
+fn play_read(ctx: ReadContext, first: Segment, host: Arc<dyn ReadHost>) {
+    let ReadContext {
+        slot,
+        requests,
+        generation,
+        active_request,
+        lifecycle_state,
+        current_sink,
+        read_cancel,
+        request_id,
+        read_generation,
+        read_model_id,
+        sink: shared_sink,
+        started_at,
+        streaming,
+        limits,
+        speed: tts_speed,
+        voice: selected_voice,
+        style_index,
+        shorten_first_chunk,
+        is_preview,
+        selection,
+        mut baseline,
+    } = ctx;
+    let host_arc = host;
+    let host: &dyn ReadHost = host_arc.as_ref();
+    let Segment {
+        mut text,
+        mut normalized,
+        mut chunks,
+        source: mut chunk_source,
+    } = first;
+    let mut shared_style_index = style_index;
+    let mut total_chunks = chunks.len();
+    let mut total_synth_secs = 0.0_f32;
+    let mut started_playback = false;
+    let mut total_audio_seconds = 0.0_f32;
+    let overlay_texts: OverlayTexts = Arc::new(Mutex::new(overlay_chunks(&chunks, 0)));
+    // Index of the current segment's first chunk among all the read's.
+    let mut chunk_base = 0usize;
+    let mut segment_number = 0usize;
+
+    // The read's audio on its way to the player and the history: one
+    // sample rate, crossfades, the audio budget, how much the player has
+    // consumed, and the history file written as it goes.
+    let mut output = ReadOutput::new(
+        Arc::clone(&shared_sink),
+        host.history(),
+        Some({
+            let requests = Arc::clone(&requests);
+            let slot = Arc::clone(&slot);
+            Box::new(move |sink, played, rate, samples| {
+                enqueue_if_current(
+                    &requests,
+                    request_id,
+                    &slot,
+                    read_generation,
+                    sink,
+                    played,
+                    rate,
+                    samples,
+                )
+            })
+        }),
+    );
+    let played = output.played();
+    // Tells the overlay text updater when each chunk's audio starts
+    // reaching the player, and how long it is once it is all there.
+    let (chunk_audio_tx, chunk_audio_rx) = mpsc::channel::<ChunkAudio>();
+    let mut chunk_audio_rx = Some(chunk_audio_rx);
+    // Starts playback, once: enters Speaking (only while this read owns
+    // the request, so a stop in between wins), shows the overlay, plays the
+    // start sound and spawns the overlay text updater. `false` when the
+    // read was stopped (cleaned up here).
+    let mut start_playback =
+        |chunk_index: usize, total_chunks: usize, buffered_seconds: f32, synth_secs: f32| -> bool {
+            if !request_is_active(&generation, &active_request, request_id) {
+                shared_sink.stop();
+                clear_active_request_if_owned(&active_request, request_id);
+                clear_sink_if_owned_by_request(&current_sink, request_id);
+                return false;
+            }
+            // `chunk_index` is the first chunk with audio (one without any
+            // never starts playback, and a text without audio is never
+            // continued): its text is the one the overlay updater counts as
+            // shown.
+            let first_text = overlay_texts
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .get(chunk_index)
+                .map(|c| c.text.clone());
+            let entered = requests
+                .with_owned(request_id, || {
+                    lifecycle_state.store(TtsLifecycleState::Speaking as u8, Ordering::SeqCst);
+                    host.show_speaking(first_text);
+                })
+                .is_some();
+            if !entered {
+                shared_sink.stop();
+                clear_sink_if_owned_by_request(&current_sink, request_id);
+                return false;
+            }
+            host.register_play_pause();
+            // The start cue plays on its own thread, then playback starts: this
+            // runs inside the synthesis callback (with the dispatch permit
+            // held), which must never wait on audio output. The cue stops with
+            // the read.
+            {
+                let host = Arc::clone(&host_arc);
+                let current_sink = Arc::clone(&current_sink);
+                let lifecycle = Arc::clone(&lifecycle_state);
+                let generation = Arc::clone(&generation);
+                let active_request = Arc::clone(&active_request);
+                thread::spawn(move || {
+                    host.play_cue(audio_feedback::SoundType::Start, &|| {
+                        request_is_active(&generation, &active_request, request_id)
+                    });
+                    if end_start_cue(&current_sink, &lifecycle, request_id) {
+                        info!(
+                            "{}",
+                            format_chunk_playback(
+                                chunk_index,
+                                total_chunks,
+                                started_at.elapsed().as_millis() as u64,
+                                0,
+                            )
+                        );
+                    }
+                });
+            }
+            // Shows each later chunk's text when it starts playing (pausing
+            // with playback) and logs when that happens.
+            if let Some(rx) = chunk_audio_rx.take() {
+                let overlay_texts = Arc::clone(&overlay_texts);
+                let overlay_lifecycle = Arc::clone(&lifecycle_state);
+                let overlay_generation = Arc::clone(&generation);
+                let overlay_host = Arc::clone(&host_arc);
+                let overlay_played = Arc::clone(&played);
+                thread::spawn(move || {
+                    overlay_text_updater(
+                        OverlayFeed {
+                            rx,
+                            played: overlay_played,
+                        },
+                        &overlay_texts,
+                        &overlay_lifecycle,
+                        &overlay_generation,
+                        request_id,
+                        overlay_host.as_ref(),
+                        started_at,
+                    );
+                });
+            }
+            info!(
+                "TTS playback started in {}ms (buffered={:.2}s, rtf={:.2}, chunks={}/{})",
+                started_at.elapsed().as_millis(),
+                buffered_seconds,
+                synth_secs / buffered_seconds.max(0.001),
+                chunk_index + 1,
+                total_chunks,
+            );
+            true
+        };
+
+    // One pass per text: the one the read started with, then each
+    // continuation.
+    loop {
+        let mut budget_hit = false;
+        // Where the segment's last chunk with audio starts in the stream.
+        let mut last_chunk_start: Option<u64> = None;
+        for chunk_index in 0..total_chunks {
+            if !request_is_active(&generation, &active_request, request_id) {
+                shared_sink.stop();
+                clear_active_request_if_owned(&active_request, request_id);
+                clear_sink_if_owned_by_request(&current_sink, request_id);
+                return;
+            }
+
+            let Some(prepared) = chunk_source.next_chunk(PREPARED_CHUNK_POLL_INTERVAL, || {
+                request_is_active(&generation, &active_request, request_id)
+            }) else {
+                if !request_is_active(&generation, &active_request, request_id) {
+                    shared_sink.stop();
+                    clear_active_request_if_owned(&active_request, request_id);
+                    clear_sink_if_owned_by_request(&current_sink, request_id);
+                    return;
+                }
+                // Not expected: a dead worker falls back to inline chunks.
+                error!(
+                    "Preprocessing pipeline ended early at chunk {}/{}",
+                    chunk_index + 1,
+                    total_chunks
+                );
+                break;
+            };
+            debug_assert_eq!(prepared.index, chunk_index);
+            if let PreprocessOutcome::FellBack(reason) = &prepared.outcome {
+                warn!(
+                    "LLM preprocessing of chunk {}/{} failed ({}); reading its original text",
+                    chunk_index + 1,
+                    total_chunks,
+                    reason
+                );
+            }
+
+            // Backpressure: the next chunk waits while plenty of audio
+            // is queued (a paused read stops synthesizing), outside the
+            // dispatch gate so a model switch is never held up.
+            while started_playback && output.queued_ahead_secs() > MAX_QUEUED_AHEAD_SECS {
+                if !request_is_active(&generation, &active_request, request_id) {
+                    shared_sink.stop();
+                    clear_active_request_if_owned(&active_request, request_id);
+                    clear_sink_if_owned_by_request(&current_sink, request_id);
+                    return;
+                }
+                thread::sleep(BACKPRESSURE_POLL);
+            }
+
+            let synth_start = Instant::now();
+
+            // Take the engine out of its slot so the lock is released
+            // during the (potentially long) synthesize() call. This lets
+            // new requests acquire the engine immediately after cancel.
+            let mut checked_out = match take_engine_for_active_request(
+                &slot,
+                read_generation,
+                &generation,
+                &active_request,
+                request_id,
+            ) {
+                EngineTake::Ready(c) => c,
+                EngineTake::Cancelled => {
+                    clear_active_request_if_owned(&active_request, request_id);
+                    clear_sink_if_owned_by_request(&current_sink, request_id);
+                    return;
+                }
+                EngineTake::Stale => {
+                    fail_read_on_stale_engine(
+                        &shared_sink,
+                        &requests,
+                        request_id,
+                        &lifecycle_state,
+                        &current_sink,
+                        host,
+                    );
+                    return;
+                }
+            };
+
+            if !request_is_active(&generation, &active_request, request_id) {
+                slot.give_back(checked_out);
+                shared_sink.stop();
+                clear_active_request_if_owned(&active_request, request_id);
+                clear_sink_if_owned_by_request(&current_sink, request_id);
+                return;
+            }
+            // Final check, holding the dispatch gate until the synthesis
+            // returns: a model switch (which takes the gate's write side)
+            // waits for this chunk, and once it returns no chunk can start
+            // on the previous engine.
+            let Some(dispatch_permit) = slot.dispatch(checked_out.generation) else {
+                slot.give_back(checked_out);
+                fail_read_on_stale_engine(
+                    &shared_sink,
+                    &requests,
+                    request_id,
+                    &lifecycle_state,
+                    &current_sink,
+                    host,
+                );
+                return;
+            };
+            // A stop that landed while waiting for the gate (a switch
+            // stops first): do not send this chunk.
+            if !request_is_active(&generation, &active_request, request_id) {
+                drop(dispatch_permit);
+                slot.give_back(checked_out);
+                shared_sink.stop();
+                clear_active_request_if_owned(&active_request, request_id);
+                clear_sink_if_owned_by_request(&current_sink, request_id);
+                return;
+            }
+
+            // Synthesize WITHOUT holding the slot lock. Audio goes to
+            // the player as the engine hands it over. Playback starts
+            // once STREAM_START_BUFFER_SECS of audio is queued (or the
+            // first chunk ends), so a streamed chunk does not underrun
+            // right away.
+            let stopped = Cell::new(false);
+            let over_budget = Cell::new(false);
+            let refused = Cell::new(false);
+            let mut first_audio_ms: Option<u64> = None;
+            let mut chunk_received_samples = 0usize;
+            let mut chunk_rate = 0u32;
+            output.begin_chunk();
+            let gauge = output.gauge();
+            let synth_result = {
+                let mut on_audio = |samples: Vec<f32>, rate: u32| {
+                    if stopped.get()
+                        || over_budget.get()
+                        || refused.get()
+                        || samples.is_empty()
+                        || rate == 0
+                    {
+                        return;
+                    }
+                    if first_audio_ms.is_none() {
+                        first_audio_ms = Some(synth_start.elapsed().as_millis() as u64);
+                        last_chunk_start = Some(output.appended());
+                        let _ = chunk_audio_tx.send(ChunkAudio::Started(
+                            chunk_base + chunk_index,
+                            output.appended(),
+                        ));
+                    }
+                    chunk_rate = rate;
+                    chunk_received_samples += samples.len();
+                    // Before each block: room in the player. A streamed
+                    // body already waited for it, asynchronously (see
+                    // `has_room`), so this only waits for a large piece
+                    // handed over whole (a WAV body, a local engine).
+                    let mut room = || loop {
+                        // Playback starts as soon as enough is queued,
+                        // even in the middle of a large piece, so the
+                        // queue limit below always has a consumer.
+                        if !started_playback && gauge.queued_secs() >= STREAM_START_BUFFER_SECS {
+                            let synth_secs = total_synth_secs + synth_start.elapsed().as_secs_f32();
+                            if !start_playback(
+                                chunk_index,
+                                total_chunks,
+                                gauge.queued_secs(),
+                                synth_secs,
+                            ) {
+                                stopped.set(true);
+                                return false;
+                            }
+                            started_playback = true;
+                        }
+                        if !gauge.over(MAX_QUEUED_AHEAD_IN_PUSH_SECS) {
+                            return true;
+                        }
+                        if !request_is_active(&generation, &active_request, request_id) {
+                            return false;
+                        }
+                        thread::sleep(BACKPRESSURE_POLL);
+                    };
+                    match output.push(&samples, rate, &mut room) {
+                        Ok(()) => {}
+                        Err(PushStop::OverBudget) => {
+                            over_budget.set(true);
+                            return;
+                        }
+                        // Stopped, starting playback found the read
+                        // stopped (`stopped` is set, cleaned up there),
+                        // or the player refused the audio (handled once
+                        // the synthesis returns).
+                        Err(PushStop::Cancelled) => {
+                            refused.set(output.refused().is_some());
+                            return;
+                        }
+                    }
+                    if !started_playback && output.queued_secs() >= STREAM_START_BUFFER_SECS {
+                        let synth_secs = total_synth_secs + synth_start.elapsed().as_secs_f32();
+                        if start_playback(
+                            chunk_index,
+                            total_chunks,
+                            output.queued_secs(),
+                            synth_secs,
+                        ) {
+                            started_playback = true;
+                        } else {
+                            stopped.set(true);
+                        }
+                    }
+                };
+                let keep_going = || {
+                    !stopped.get()
+                        && !over_budget.get()
+                        && !refused.get()
+                        && request_is_active(&generation, &active_request, request_id)
+                };
+                // A streaming engine waits (asynchronously, within its
+                // deadline) before reading more of the body while the
+                // player is this far ahead.
+                let has_room = || !gauge.over(MAX_QUEUED_AHEAD_IN_CHUNK_SECS);
+                let control = StreamControl {
+                    keep_going: &keep_going,
+                    has_room: &has_room,
+                };
+                checked_out
+                    .engine_mut()
+                    .synthesize_streaming(
+                        &prepared.text,
+                        &selected_voice,
+                        shared_style_index,
+                        tts_speed,
+                        &mut on_audio,
+                        &control,
+                    )
+                    .map_err(|e| format!("TTS synthesis failed: {}", e))
+            };
+            drop(dispatch_permit);
+
+            // Put the engine back, unless the model was switched or
+            // unloaded while this chunk was being synthesized.
+            let chunk_model_id = checked_out.model_id.clone();
+            if !slot.give_back(checked_out) {
+                info!(
+                    "Dropped the {} engine: the model was switched or unloaded mid-synthesis",
+                    chunk_model_id
+                );
+            }
+
+            let synth_elapsed_secs = synth_start.elapsed().as_secs_f32();
+
+            // Starting playback found the read stopped, and cleaned up.
+            if stopped.get() {
+                return;
+            }
+            if let Some(refusal) = output.refused() {
+                end_refused_read(
+                    refusal,
+                    &shared_sink,
+                    &requests,
+                    request_id,
+                    &lifecycle_state,
+                    &active_request,
+                    &current_sink,
+                    host,
+                );
+                return;
+            }
+            if !request_is_active(&generation, &active_request, request_id) {
+                shared_sink.stop();
+                clear_active_request_if_owned(&active_request, request_id);
+                clear_sink_if_owned_by_request(&current_sink, request_id);
+                return;
+            }
+
+            if let Err(err) = synth_result.as_ref() {
+                if !over_budget.get() {
+                    error!("{}", err);
+                    if set_idle_and_cleanup_for_request(
+                        &requests,
+                        request_id,
+                        &lifecycle_state,
+                        &current_sink,
+                        host,
+                    ) {
+                        host.emit_error(err);
+                    }
+                    return;
+                }
+            }
+
+            total_synth_secs += synth_elapsed_secs;
+
+            let Some(first_audio_ms) = first_audio_ms else {
+                // No audio for this chunk.
+                continue;
+            };
+            // The start of a chunk shorter than the crossfade.
+            output.finish_chunk();
+            if let Some(refusal) = output.refused() {
+                end_refused_read(
+                    refusal,
+                    &shared_sink,
+                    &requests,
+                    request_id,
+                    &lifecycle_state,
+                    &active_request,
+                    &current_sink,
+                    host,
+                );
+                return;
+            }
+            let chunk_audio_seconds = chunk_received_samples as f32 / chunk_rate.max(1) as f32;
+            total_audio_seconds += chunk_audio_seconds;
+            // Where this chunk's audio ends in the player's stream (the
+            // crossfade moves samples between chunks): the overlay text
+            // updater follows the samples the player consumes.
+            let _ = chunk_audio_tx.send(ChunkAudio::Finished(
+                chunk_base + chunk_index,
+                output.appended(),
+            ));
+            let timing_line = format_chunk_timing(&ChunkTiming {
+                index: chunk_index,
+                total: total_chunks,
+                preprocess_ms: prepared.preprocess_ms,
+                outcome: &prepared.outcome,
+                synth_ms: (synth_elapsed_secs * 1000.0) as u64,
+                first_audio_ms: streaming.then_some(first_audio_ms),
+                audio_secs: chunk_audio_seconds,
+                queued_at_ms: started_at.elapsed().as_millis() as u64,
+            });
+
+            if !started_playback {
+                if !start_playback(
+                    chunk_index,
+                    total_chunks,
+                    output.queued_secs(),
+                    total_synth_secs,
+                ) {
+                    return;
+                }
+                started_playback = true;
+            }
+            // Logged after playback starts: a slow log write must not
+            // delay the first audio.
+            info!("{}", timing_line);
+
+            debug!(
+                "TTS chunk {}/{} rtf={:.2}",
+                chunk_index + 1,
+                total_chunks,
+                synth_elapsed_secs / chunk_audio_seconds.max(0.001),
+            );
+
+            if over_budget.get() {
+                warn!(
+                    "The read reached {:.0} minutes of audio: the rest of the text is not read",
+                    MAX_READ_AUDIO_SECS / 60.0
+                );
+                budget_hit = true;
+                break;
+            }
+        }
+
+        if budget_hit || !started_playback {
+            break;
+        }
+        // Every chunk of this text is queued. Once the last one plays, the read
+        // may go on with the text selected meanwhile.
+        let is_active = || request_is_active(&generation, &active_request, request_id);
+        let end = continuation::end_segment(
+            &SegmentQueue {
+                sink: &shared_sink,
+                played: &played,
+                last_chunk_start,
+            },
+            || {
+                !is_preview
+                && host.continue_with_selection()
+                // Never on into another engine: a switch stops the read,
+                // this covers an unload.
+                && slot.is_current(read_generation)
+                && read_model_id == host.selected_model_id()
+            },
+            continuation::Lookup {
+                source: &selection,
+                current_normalized: &normalized,
+                baseline: baseline.get(),
+                normalize: &normalize_text_for_tts,
+                deadline: continuation::SELECTION_READ_DEADLINE,
+            },
+            || output.flush(),
+            &is_active,
+            CONTINUATION_POLL,
+        );
+        let next = match end {
+            continuation::SegmentEnd::Finished => break,
+            continuation::SegmentEnd::Cancelled => {
+                shared_sink.stop();
+                clear_active_request_if_owned(&active_request, request_id);
+                clear_sink_if_owned_by_request(&current_sink, request_id);
+                return;
+            }
+            continuation::SegmentEnd::Continue(next) => next,
+        };
+        let Some(next_cancel) = continuation::renew_read_token(&requests, &read_cancel, request_id)
+        else {
+            shared_sink.stop();
+            clear_sink_if_owned_by_request(&current_sink, request_id);
+            return;
+        };
+        info!(
+            "Continuing read {} with the new selection ({} chars)",
+            request_id,
+            next.text.len()
+        );
+        host.emit_continuation(true);
+        // The finished text goes to history as its own entry, off this thread:
+        // writing it must not delay the next text's first chunk.
+        let finished_text = std::mem::replace(&mut text, next.text);
+        if let (Some(spool), Some(history)) = (output.take_spool(), host.history()) {
+            thread::spawn(move || {
+                if let Err(e) = history.save_spooled(spool, finished_text) {
+                    error!("Failed to save TTS history entry: {}", e);
+                }
+            });
+        }
+        baseline = continuation::Baseline::known(next.normalized.clone());
+        normalized = next.normalized;
+        let (next_chunks, next_source) = host.prepare_segment(
+            request_id,
+            &normalized,
+            shorten_first_chunk,
+            limits,
+            &next_cancel,
+        );
+        if next_chunks.is_empty() {
+            // Not expected: the text was checked non-empty.
+            host.emit_continuation(false);
+            output.flush();
+            break;
+        }
+        chunk_base += total_chunks;
+        segment_number += 1;
+        overlay_texts
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .extend(overlay_chunks(&next_chunks, segment_number));
+        chunks = next_chunks;
+        chunk_source = next_source;
+        total_chunks = chunks.len();
+        shared_style_index = estimate_kokoro_style_index(chunks.as_ref());
+        // Each text gets the read's audio budget.
+        output.begin_segment();
+    }
+
+    // Drop the sender so the overlay updater thread knows no more chunks are coming.
+    drop(chunk_audio_tx);
+
+    // Flush any held-back crossfade tail from the final chunk
+    output.flush();
+
+    if !started_playback {
+        let message = "TTS generated empty audio output.";
+        error!("{}", message);
+        if set_idle_and_cleanup_for_request(
+            &requests,
+            request_id,
+            &lifecycle_state,
+            &current_sink,
+            host,
+        ) {
+            host.emit_error(message);
+        }
+        return;
+    }
+
+    while !shared_sink.empty() {
+        if !request_is_active(&generation, &active_request, request_id) {
+            shared_sink.stop();
+            clear_active_request_if_owned(&active_request, request_id);
+            clear_sink_if_owned_by_request(&current_sink, request_id);
+            return;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+
+    // End of the read: clearing the request and hiding the overlay happen as
+    // one step under the request lock, so a read that starts right after
+    // keeps its overlay.
+    let finished = requests
+        .finish(request_id, || {
+            lifecycle_state.store(TtsLifecycleState::Idle as u8, Ordering::SeqCst);
+            clear_sink_if_owned_by_request(&current_sink, request_id);
+            host.hide_overlay();
+        })
+        .is_some();
+    if finished {
+        host.unregister_play_pause();
+        host.play_cue(audio_feedback::SoundType::Stop, &|| true);
+        info!(
+            "TTS playback finished in {}ms ({:.2}s audio)",
+            started_at.elapsed().as_millis(),
+            total_audio_seconds
+        );
+
+        // Save to history: the audio was written to disk as it played.
+        if let (Some(spool), Some(history)) = (output.take_spool(), host.history()) {
+            if let Err(e) = history.save_spooled(spool, text) {
+                error!("Failed to save TTS history entry: {}", e);
+            }
+        }
+
+        host.unload_after(request_id);
+    } else {
+        clear_active_request_if_owned(&active_request, request_id);
+        clear_sink_if_owned_by_request(&current_sink, request_id);
+    }
+}
+
+/// How often the end of a text checks on the player.
+const CONTINUATION_POLL: Duration = Duration::from_millis(10);
 
 /// What the synthesis loop tells the overlay text updater about a chunk,
 /// with positions in the read's stream of samples sent to the player.
@@ -1539,11 +1960,11 @@ fn player_starved(entries: &[OverlayEntry], played: u64) -> bool {
 /// A pause or an underrun stops the player's count, and the overlay with it.
 fn overlay_text_updater(
     feed: OverlayFeed,
-    chunks: &[String],
+    texts: &Mutex<Vec<OverlayChunk>>,
     lifecycle_state: &AtomicU8,
     generation: &AtomicU64,
     request_id: u64,
-    app_handle: &AppHandle,
+    host: &dyn ReadHost,
     read_started_at: Instant,
 ) {
     const TICK: Duration = Duration::from_millis(25);
@@ -1554,6 +1975,9 @@ fn overlay_text_updater(
     let mut shown: usize = 0;
     let mut starved_since: Option<Instant> = None;
     let mut disconnected = false;
+    // The text being read: a continuation's starts with its first chunk's
+    // audio, and the "Up next" label goes away then.
+    let mut shown_segment = 0usize;
 
     loop {
         if generation.load(Ordering::SeqCst) != request_id {
@@ -1577,10 +2001,19 @@ fn overlay_text_updater(
         if let Some(playing) = playing_entry(&entries, consumed) {
             if playing > shown {
                 shown = playing;
-                let chunk_idx = entries[playing].index;
-                if let Some(text) = chunks.get(chunk_idx) {
-                    let _ = app_handle.emit("overlay-text", text.as_str());
+                let chunk = texts
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .get(entries[playing].index)
+                    .cloned();
+                let Some(chunk) = chunk else {
+                    continue;
+                };
+                if chunk.segment != shown_segment {
+                    shown_segment = chunk.segment;
+                    host.emit_continuation(false);
                 }
+                host.emit_overlay_text(&chunk.text);
                 let gap_ms = starved_since
                     .take()
                     .map(|since| since.elapsed().as_millis() as u64)
@@ -1588,8 +2021,8 @@ fn overlay_text_updater(
                 info!(
                     "{}",
                     format_chunk_playback(
-                        chunk_idx,
-                        chunks.len(),
+                        chunk.index,
+                        chunk.total,
                         read_started_at.elapsed().as_millis() as u64,
                         gap_ms,
                     )
@@ -1941,6 +2374,11 @@ impl ReadOutput {
                 refused: None,
             },
         }
+    }
+
+    /// A continuation begins: it gets the read's whole audio budget.
+    fn begin_segment(&mut self) {
+        self.prep.received_secs = 0.0;
     }
 
     /// Why audio stopped being queued (the read was stopped, or its engine
@@ -2317,7 +2755,7 @@ fn end_refused_read(
     lifecycle_state: &Arc<AtomicU8>,
     active_request: &Arc<AtomicU64>,
     current_sink: &Arc<Mutex<Option<ActiveSink>>>,
-    app_handle: &AppHandle,
+    host: &dyn ReadHost,
 ) {
     match refusal {
         Enqueue::Appended => {}
@@ -2332,7 +2770,7 @@ fn end_refused_read(
             request_id,
             lifecycle_state,
             current_sink,
-            app_handle,
+            host,
         ),
     }
 }
@@ -2343,19 +2781,13 @@ fn fail_read_on_stale_engine(
     request_id: u64,
     lifecycle_state: &Arc<AtomicU8>,
     current_sink: &Arc<Mutex<Option<ActiveSink>>>,
-    app_handle: &AppHandle,
+    host: &dyn ReadHost,
 ) {
     sink.stop();
     let message = "The speech model was unloaded or switched. Press the shortcut again.";
     warn!("{}", message);
-    if set_idle_and_cleanup_for_request(
-        requests,
-        request_id,
-        lifecycle_state,
-        current_sink,
-        app_handle,
-    ) {
-        let _ = app_handle.emit("tts-error", message);
+    if set_idle_and_cleanup_for_request(requests, request_id, lifecycle_state, current_sink, host) {
+        host.emit_error(message);
     }
 }
 
@@ -2368,13 +2800,13 @@ fn set_idle_and_cleanup_for_request(
     request_id: u64,
     lifecycle_state: &Arc<AtomicU8>,
     current_sink: &Arc<Mutex<Option<ActiveSink>>>,
-    app_handle: &AppHandle,
+    host: &dyn ReadHost,
 ) -> bool {
     let owned = requests
         .finish(request_id, || {
             lifecycle_state.store(TtsLifecycleState::Idle as u8, Ordering::SeqCst);
             clear_sink_if_owned_by_request(current_sink, request_id);
-            hide_speaking_overlay(app_handle);
+            host.hide_overlay();
         })
         .is_some();
     if !owned {
@@ -2733,25 +3165,177 @@ fn push_ramped_chunk(
 
 #[cfg(test)]
 fn split_text_for_playback(text: &str, shorten_first_chunk: bool) -> Vec<String> {
-    split_text_with_limits(text, shorten_first_chunk, BUFFERED_CHUNK_LIMITS)
+    split_text_with_limits(text, shorten_first_chunk, BUFFERED_CHUNK_LIMITS, &[])
 }
 
+/// Splits `text` into the chunks of a read with `limits`, never inside a
+/// term of the pronunciation dictionary (`protected`) or a dotted token.
 fn split_text_with_limits(
     text: &str,
     shorten_first_chunk: bool,
     limits: ChunkLimits,
+    protected: &[crate::pronunciation::PronunciationRule],
 ) -> Vec<String> {
     let normalized = normalize_text_whitespace(text);
     if normalized.is_empty() {
         return vec![];
     }
+    // The splitters only cut at punctuation and spaces, so those characters
+    // are masked inside protected spans and restored in each chunk.
+    let Some((masked, spans)) = mask_protected_spans(&normalized, protected) else {
+        return split_normalized(&normalized, shorten_first_chunk, limits, &Protected::NONE);
+    };
+    let guard = Protected {
+        text: &masked,
+        spans: &spans,
+    };
+    split_normalized(&masked, shorten_first_chunk, limits, &guard)
+        .into_iter()
+        .map(|chunk| unmask(&chunk))
+        .collect()
+}
 
-    let sentences = split_into_sentences(&normalized);
+/// Stand-ins for the characters a splitter may cut at, from the Unicode
+/// private use area. Same order as [`MASK_TARGETS`].
+const MASK_BASE: u32 = 0xE000;
+const MASK_TARGETS: [char; 11] = ['.', ',', ';', ':', '!', '?', '…', ')', ']', ' ', '-'];
+
+/// `text` with the cut points inside protected spans replaced by stand-ins:
+/// the terms of the dictionary rules, and the inner dots of dotted tokens
+/// (`fazer.ai`, `U.S.A.`, `3.5`, `e.g.`). `None` when there is nothing to
+/// protect, or when the text already holds a stand-in character.
+fn mask_protected_spans(
+    text: &str,
+    rules: &[crate::pronunciation::PronunciationRule],
+) -> Option<(String, Vec<(usize, usize)>)> {
+    if text.chars().any(|c| unmask_char(c) != c) {
+        return None;
+    }
+    let mut protect = vec![false; text.len()];
+    // Whole spans no cut may fall inside, in `text`'s offsets.
+    let mut spans = crate::pronunciation::match_spans(text, rules);
+    for (start, end) in &spans {
+        protect[*start..*end].iter_mut().for_each(|p| *p = true);
+    }
+    // A dot between two letters or digits is part of a token, never the
+    // end of a sentence.
+    let chars: Vec<(usize, char)> = text.char_indices().collect();
+    for window in chars.windows(3) {
+        let [(_, before), (idx, '.'), (_, after)] = window else {
+            continue;
+        };
+        if before.is_alphanumeric() && after.is_alphanumeric() {
+            protect[*idx] = true;
+            spans.push((*idx - before.len_utf8(), *idx + 1 + after.len_utf8()));
+        }
+    }
+    if spans.is_empty() {
+        return None;
+    }
+    // Offsets move: a stand-in takes three bytes where '.' took one.
+    let mut masked = String::with_capacity(text.len() + 8);
+    let mut offset = vec![0usize; text.len() + 1];
+    for (idx, ch) in text.char_indices() {
+        offset[idx] = masked.len();
+        match MASK_TARGETS.iter().position(|t| *t == ch) {
+            Some(slot) if protect[idx] => {
+                masked.push(char::from_u32(MASK_BASE + slot as u32).unwrap_or(ch))
+            }
+            _ => masked.push(ch),
+        }
+    }
+    offset[text.len()] = masked.len();
+    let spans = merge_overlapping_spans(spans)
+        .into_iter()
+        .map(|(start, end)| (offset[start], offset[end]))
+        .collect();
+    Some((masked, spans))
+}
+
+/// Overlapping spans joined into one (`1.2` and `2.3` of `1.2.3`), so a cut
+/// moved past a span never lands inside the next one.
+fn merge_overlapping_spans(mut spans: Vec<(usize, usize)>) -> Vec<(usize, usize)> {
+    spans.sort_unstable();
+    let mut merged: Vec<(usize, usize)> = Vec::with_capacity(spans.len());
+    for (start, end) in spans {
+        match merged.last_mut() {
+            Some((_, last_end)) if start < *last_end => *last_end = (*last_end).max(end),
+            _ => merged.push((start, end)),
+        }
+    }
+    merged
+}
+
+/// Byte spans of the text being split that no cut may fall strictly
+/// inside. Splitters work on slices of that text and locate them by
+/// address.
+struct Protected<'a> {
+    text: &'a str,
+    spans: &'a [(usize, usize)],
+}
+
+impl Protected<'_> {
+    const NONE: Protected<'static> = Protected {
+        text: "",
+        spans: &[],
+    };
+
+    /// Offset of `slice` in the protected text, if it is a slice of it.
+    fn base(&self, slice: &str) -> Option<usize> {
+        let start = (slice.as_ptr() as usize).checked_sub(self.text.as_ptr() as usize)?;
+        (start + slice.len() <= self.text.len()).then_some(start)
+    }
+
+    /// Whether cutting `slice` at `idx` falls inside a protected span.
+    fn cuts(&self, slice: &str, idx: usize) -> bool {
+        let Some(base) = self.base(slice) else {
+            return false;
+        };
+        let at = base + idx;
+        self.spans
+            .iter()
+            .any(|(start, end)| *start < at && at < *end)
+    }
+
+    /// `idx` moved to the end of the protected span it falls inside.
+    fn past(&self, slice: &str, idx: usize) -> usize {
+        let Some(base) = self.base(slice) else {
+            return idx;
+        };
+        let at = base + idx;
+        self.spans
+            .iter()
+            .find(|(start, end)| *start < at && at < *end)
+            .map_or(idx, |(_, end)| (end - base).min(slice.len()))
+    }
+}
+
+fn unmask_char(ch: char) -> char {
+    let code = ch as u32;
+    if (MASK_BASE..MASK_BASE + MASK_TARGETS.len() as u32).contains(&code) {
+        MASK_TARGETS[(code - MASK_BASE) as usize]
+    } else {
+        ch
+    }
+}
+
+fn unmask(text: &str) -> String {
+    text.chars().map(unmask_char).collect()
+}
+
+fn split_normalized(
+    normalized: &str,
+    shorten_first_chunk: bool,
+    limits: ChunkLimits,
+    protected: &Protected<'_>,
+) -> Vec<String> {
+    let sentences = split_into_sentences(normalized);
     let mut chunks: Vec<String> = Vec::new();
     let mut current_chunk = String::new();
 
     for sentence in sentences {
-        let sentence_parts = split_long_segment(sentence, limits.target, limits.hard_limit);
+        let sentence_parts =
+            split_long_segment(sentence, limits.target, limits.hard_limit, protected);
 
         for part in sentence_parts {
             if current_chunk.is_empty() {
@@ -2781,7 +3365,7 @@ fn split_text_with_limits(
     push_ramped_chunk(&mut chunks, &current_chunk, shorten_first_chunk, limits);
 
     if chunks.is_empty() {
-        vec![normalized]
+        vec![normalized.to_string()]
     } else {
         chunks
     }
@@ -2920,7 +3504,12 @@ fn split_into_sentences(text: &str) -> Vec<&str> {
     }
 }
 
-fn split_long_segment(segment: &str, target: usize, hard_limit: usize) -> Vec<&str> {
+fn split_long_segment<'t>(
+    segment: &'t str,
+    target: usize,
+    hard_limit: usize,
+    protected: &Protected<'_>,
+) -> Vec<&'t str> {
     if segment.len() <= hard_limit {
         return vec![segment];
     }
@@ -2934,7 +3523,7 @@ fn split_long_segment(segment: &str, target: usize, hard_limit: usize) -> Vec<&s
             break;
         }
 
-        let boundary = find_split_index(remaining, target, hard_limit);
+        let boundary = find_split_index_guarded(remaining, target, hard_limit, protected);
         let piece = remaining[..boundary].trim();
         if !piece.is_empty() {
             parts.push(piece);
@@ -2945,7 +3534,21 @@ fn split_long_segment(segment: &str, target: usize, hard_limit: usize) -> Vec<&s
     parts
 }
 
+#[cfg(test)]
 fn find_split_index(text: &str, target: usize, hard_limit: usize) -> usize {
+    find_split_index_guarded(text, target, hard_limit, &Protected::NONE)
+}
+
+/// Where to cut a long segment: the last sentence end, clause end or space
+/// before `hard_limit` (from `target / 2` on), else the hard limit itself.
+/// No cut falls inside a protected span: candidates inside one are skipped
+/// and the hard cut moves to its end.
+fn find_split_index_guarded(
+    text: &str,
+    target: usize,
+    hard_limit: usize,
+    protected: &Protected<'_>,
+) -> usize {
     let mut last_sentence = None;
     let mut last_clause = None;
     let mut last_space = None;
@@ -2955,6 +3558,9 @@ fn find_split_index(text: &str, target: usize, hard_limit: usize) -> usize {
             break;
         }
         let ch_len = ch.len_utf8();
+        if protected.cuts(text, idx) || protected.cuts(text, idx + ch_len) {
+            continue;
+        }
         let is_numeric_punctuation = is_punctuation_between_ascii_digits(text, idx, ch_len);
         if ch.is_whitespace() {
             last_space = Some(idx);
@@ -2984,6 +3590,7 @@ fn find_split_index(text: &str, target: usize, hard_limit: usize) -> usize {
         .map(|(idx, _)| idx)
         .unwrap_or(text.len());
 
+    let fallback = protected.past(text, fallback);
     adjust_split_index_for_numeric_connector(text, fallback)
 }
 
@@ -3089,6 +3696,84 @@ mod tests {
     use std::sync::Arc;
     use std::thread;
     use std::time::Duration;
+
+    fn dictionary_rule(term: &str) -> crate::pronunciation::PronunciationRule {
+        crate::pronunciation::PronunciationRule {
+            id: term.into(),
+            term: term.into(),
+            replacement: "x".into(),
+            case_sensitive: false,
+            enabled: true,
+        }
+    }
+
+    /// The chunker must not cut inside a dictionary term or a dotted token
+    /// (domain, acronym, decimal), or the dictionary never sees the term
+    /// whole. Each token is tried at every offset around the first chunk's
+    /// target, where the clause splitter looks for a boundary.
+    #[test]
+    fn chunks_keep_dictionary_terms_and_dotted_tokens_whole() {
+        let rules = [dictionary_rule("Dr. Silva"), dictionary_rule("fazer.ai")];
+        for token in ["fazer.ai", "U.S.A", "3.5", "e.g", "Dr. Silva"] {
+            for pad in 20..110 {
+                let text = format!(
+                    "{} {token} {}",
+                    "palavra ".repeat(pad / 8) + &"a".repeat(pad % 8),
+                    "e depois mais texto para ler em voz alta, com calma. ".repeat(6)
+                );
+                for shorten in [true, false] {
+                    let chunks =
+                        split_text_with_limits(&text, shorten, BUFFERED_CHUNK_LIMITS, &rules);
+                    assert!(
+                        chunks.iter().any(|c| c.contains(token)),
+                        "{token:?} split at pad {pad}: {chunks:?}"
+                    );
+                    assert_eq!(words(&chunks.join(" ")), words(&text));
+                }
+            }
+        }
+    }
+
+    /// A long segment with no earlier break is cut at the hard limit. With
+    /// the dot of `2.0`, or a dictionary term, right at that byte, the cut
+    /// must move past the protected span instead of splitting it.
+    #[test]
+    fn hard_limit_cut_moves_past_a_protected_span() {
+        let rules = [dictionary_rule("C++Builder")];
+        let decimal = format!("{}2.0{}", "a".repeat(319), "b".repeat(60));
+        assert_eq!(decimal.find('.'), Some(320));
+        let term = format!("{}-C++Builder-{}", "a".repeat(317), "b".repeat(60));
+        assert_eq!(term.find('C'), Some(318));
+        for (text, token) in [(&decimal, "2.0"), (&term, "C++Builder")] {
+            for shorten in [true, false] {
+                let chunks = split_text_with_limits(text, shorten, BUFFERED_CHUNK_LIMITS, &rules);
+                assert!(
+                    chunks.iter().any(|c| c.contains(token)),
+                    "{token:?} split: {chunks:?}"
+                );
+                assert_eq!(chunks.concat(), *text);
+            }
+        }
+    }
+
+    /// Dotted tokens with several dots (`1.2.3`) give overlapping spans
+    /// (`1.2` and `2.3`). With the first dot at the hard limit, the cut must
+    /// clear the whole token, not stop at the end of the first span.
+    #[test]
+    fn hard_limit_cut_clears_overlapping_protected_spans() {
+        for token in ["1.2.3", "a.b.c.d", "1.2.3.4.5"] {
+            let text = format!("{}{token}{}", "x".repeat(319), "b".repeat(60));
+            assert_eq!(text.find('.'), Some(320));
+            for shorten in [true, false] {
+                let chunks = split_text_with_limits(&text, shorten, BUFFERED_CHUNK_LIMITS, &[]);
+                assert!(
+                    chunks.iter().any(|c| c.contains(token)),
+                    "{token:?} split: {chunks:?}"
+                );
+                assert_eq!(chunks.concat(), text);
+            }
+        }
+    }
 
     #[test]
     fn keeps_sentence_boundaries_for_short_text() {
@@ -3608,8 +4293,8 @@ mod tests {
     #[test]
     fn streaming_keeps_the_ramp_then_takes_whole_sentences() {
         let text = prose();
-        let streaming = split_text_with_limits(&text, true, STREAMING_CHUNK_LIMITS);
-        let buffered = split_text_with_limits(&text, true, BUFFERED_CHUNK_LIMITS);
+        let streaming = split_text_with_limits(&text, true, STREAMING_CHUNK_LIMITS, &[]);
+        let buffered = split_text_with_limits(&text, true, BUFFERED_CHUNK_LIMITS, &[]);
         assert_eq!(words(&streaming.join(" ")), words(&text));
         // Same short first chunk.
         assert_eq!(streaming[0], buffered[0]);
@@ -3644,18 +4329,18 @@ mod tests {
         // chars are two chunks with the buffered limits, one when streaming.
         let pair = format!("{} {}", sentence(1, 170), sentence(2, 170));
         assert_eq!(
-            split_text_with_limits(&pair, false, BUFFERED_CHUNK_LIMITS).len(),
+            split_text_with_limits(&pair, false, BUFFERED_CHUNK_LIMITS, &[]).len(),
             2
         );
         assert_eq!(
-            split_text_with_limits(&pair, false, STREAMING_CHUNK_LIMITS),
+            split_text_with_limits(&pair, false, STREAMING_CHUNK_LIMITS, &[]),
             vec![pair.clone()]
         );
         // A 400-char sentence: cut by the buffered limits, whole when streaming.
         let long = sentence(3, 400);
-        assert!(split_text_with_limits(&long, false, BUFFERED_CHUNK_LIMITS).len() > 1);
+        assert!(split_text_with_limits(&long, false, BUFFERED_CHUNK_LIMITS, &[]).len() > 1);
         assert_eq!(
-            split_text_with_limits(&long, false, STREAMING_CHUNK_LIMITS),
+            split_text_with_limits(&long, false, STREAMING_CHUNK_LIMITS, &[]),
             vec![long.clone()]
         );
     }
@@ -3665,7 +4350,8 @@ mod tests {
         let long_sentence = "palavra ".repeat(300);
         let text = format!("{long_sentence}. Uma frase curta no fim.");
         for shorten_first_chunk in [true, false] {
-            let chunks = split_text_with_limits(&text, shorten_first_chunk, STREAMING_CHUNK_LIMITS);
+            let chunks =
+                split_text_with_limits(&text, shorten_first_chunk, STREAMING_CHUNK_LIMITS, &[]);
             assert_eq!(words(&chunks.join(" ")), words(&text));
             for chunk in chunks {
                 assert!(
@@ -3846,6 +4532,9 @@ Finally, the third paragraph closes the test. If you can hear this sentence, pla
         (slot, slot_generation)
     }
 
+    /// A chunk is queued only while its read owns the request and its
+    /// engine is current: never on a stopped player (rodio's append would
+    /// resume it) nor with audio of an unloaded engine.
     #[test]
     fn audio_is_queued_only_for_the_owning_read_and_current_engine() {
         let (slot, read_generation) = loaded_slot();

@@ -215,12 +215,26 @@ const RESERVED_FIELDS: &[&str] = &["model", "input", "voice", "response_format",
 /// that refuses them.
 const REMOVABLE_FIELDS: &[&str] = &["instructions", "instruct", "streaming_interval", "speed"];
 
-/// Servers (base URL and model) that answered a PCM request with another
-/// format or refused it: for the rest of the session they get WAV.
+/// Servers that answered a read's PCM request with another format or
+/// refused it: for the rest of the session they get WAV. Keyed by the
+/// endpoint actually called, the model and a hash of the key (one tenant
+/// of a gateway may stream PCM and another not). Only reads write here,
+/// never the settings test of an unsaved config.
 static PCM_UNSUPPORTED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 
 fn format_memory_key(config: &RemoteConfig) -> String {
-    format!("{}\n{}", config.base_url.trim(), config.model.trim())
+    use sha2::{Digest, Sha256};
+    let credential = config
+        .api_key
+        .as_deref()
+        .filter(|k| !k.is_empty())
+        .map(|key| format!("{:x}", Sha256::digest(key.as_bytes())))
+        .unwrap_or_default();
+    format!(
+        "{}\n{}\n{credential}",
+        endpoint_url(&config.base_url, &["audio", "speech"]),
+        config.model.trim()
+    )
 }
 
 fn pcm_known_unsupported(config: &RemoteConfig) -> bool {
@@ -350,16 +364,18 @@ fn body_kind(content_type: Option<&str>) -> BodyKind {
 /// for it and the server supports it, else fetching a whole WAV. A PCM
 /// request the server refuses or answers in another format is retried as
 /// WAV, and the server is remembered (see [`PCM_UNSUPPORTED`]).
+#[allow(clippy::too_many_arguments)]
 async fn fetch_audio<F: FnMut(Vec<f32>, u32) + ?Sized, H: Fn() -> bool + ?Sized>(
     client: &reqwest::Client,
     config: &RemoteConfig,
     text: &str,
     speed: f32,
+    try_pcm: bool,
     max_bytes: u64,
     on_audio: &mut F,
     has_room: &H,
 ) -> Result<Fetched, FetchError> {
-    if !streams_pcm(config) {
+    if !try_pcm {
         return fetch_once(
             client,
             config,
@@ -612,7 +628,8 @@ async fn bounded<T, K: Fn() -> bool + ?Sized>(
 
 /// Synthesize `text` once with `config` (not necessarily saved), for the
 /// settings screen, through the same path as a read (PCM with its WAV
-/// fallback). One deadline covers the whole request, body included; when it
+/// fallback). It neither reads nor writes what reads learned about PCM
+/// support. One deadline covers the whole request, body included; when it
 /// passes, the request is dropped and its connection closed.
 pub async fn test_synthesis(config: &RemoteConfig, text: &str) -> Result<SynthesisResult, UiError> {
     let url = validate(config)?;
@@ -632,6 +649,9 @@ pub async fn test_synthesis(config: &RemoteConfig, text: &str) -> Result<Synthes
                 config,
                 text,
                 1.0,
+                // The config as typed, whatever reads learned about the
+                // saved one.
+                config.response_format == AudioFormat::Pcm,
                 MAX_TEST_RESPONSE_BYTES,
                 &mut collect,
                 &|| true,
@@ -648,15 +668,13 @@ pub async fn test_synthesis(config: &RemoteConfig, text: &str) -> Result<Synthes
             sample_rate,
         }),
         // Decoding up to 64 MiB is CPU work: keep it off the async workers.
-        Fetched::Wav { bytes, from_pcm } => {
-            let decoded = tauri::async_runtime::spawn_blocking(move || decode_wav(&bytes))
+        // A WAV that came back for PCM is not remembered: the config under
+        // test may not be the saved one.
+        Fetched::Wav { bytes, .. } => {
+            tauri::async_runtime::spawn_blocking(move || decode_wav(&bytes))
                 .await
                 .map_err(|e| UiError::new("internal").with("detail", e))?
-                .map_err(|e| UiError::new("badAudio").with("detail", e))?;
-            if from_pcm {
-                remember_pcm_unsupported(config);
-            }
-            Ok(decoded)
+                .map_err(|e| UiError::new("badAudio").with("detail", e))
         }
     }
 }
@@ -724,6 +742,7 @@ impl SpeechEngine for RemoteEngine {
                 &self.config,
                 text,
                 speed,
+                streams_pcm(&self.config),
                 self.max_response_bytes,
                 on_audio,
                 control.has_room,
@@ -1681,6 +1700,47 @@ mod tests {
         result.unwrap();
         assert_eq!(pieces.iter().map(|p| p.1.len()).sum::<usize>(), 2400);
         assert!(!engine.streams());
+    }
+
+    #[test]
+    fn the_wav_fallback_is_kept_per_endpoint_model_and_key() {
+        let (url, _served) = scripted_server(vec![Scripted::ok(
+            "audio/wav",
+            vec![(Duration::ZERO, silence_wav())],
+        )]);
+        let keyed = |key: Option<&str>, model: &str| {
+            let mut c = config(&url, key);
+            c.model = model.into();
+            c.timeout_secs = 10;
+            RemoteEngine::new(c, None).unwrap()
+        };
+        let mut tenant_a = keyed(Some("a"), "m");
+        stream_with(&mut tenant_a, &|| true).0.unwrap();
+        assert!(!tenant_a.streams());
+        assert!(
+            !keyed(Some("a"), "m").streams(),
+            "same server, model and key"
+        );
+        assert!(keyed(Some("b"), "m").streams(), "another key");
+        assert!(keyed(None, "m").streams(), "no key");
+        assert!(keyed(Some("a"), "other").streams(), "another model");
+        // The same server through another path is another endpoint.
+        let mut c = config(&format!("{url}/gateway"), Some("a"));
+        c.model = "m".into();
+        assert!(RemoteEngine::new(c, None).unwrap().streams());
+    }
+
+    #[test]
+    fn the_settings_test_never_changes_what_reads_use() {
+        let (url, _served) = scripted_server(vec![Scripted::ok(
+            "audio/wav",
+            vec![(Duration::ZERO, silence_wav())],
+        )]);
+        let mut c = config(&url, Some("k"));
+        c.timeout_secs = 10;
+        let result = run(test_synthesis(&c, "Olá.")).expect("decoded");
+        assert_eq!(result.samples.len(), 2400);
+        assert!(RemoteEngine::new(c, None).unwrap().streams());
     }
 
     #[test]

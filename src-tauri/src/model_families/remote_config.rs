@@ -467,7 +467,26 @@ pub fn load_config(dir: &Path, store: &dyn SecretStore) -> Result<Option<RemoteC
     // accounts of migrations that did not finish. A result that cannot be
     // written leaves the ids on file, and deleting again is harmless.
     let mut rewrite = retry_stale_deletions(&mut config, store).changed;
-    let mut journal = read_journal(dir);
+    let mut journal = match read_journal(dir) {
+        Ok(journal) => journal,
+        Err(e) => {
+            // Left as it is, and no migration staged (it would replace
+            // the journal): the key stays in the file, and the engine
+            // keeps working with it.
+            log::warn!("could not read the remote engine key journal: {e}");
+            if config.api_key.as_deref().is_some_and(|k| !k.is_empty()) {
+                config.api_key_origin = Some(origin_of(&parse_url(&config.base_url)?));
+                return Ok(Some(config));
+            }
+            config.api_key = None;
+            if rewrite {
+                if let Err(e) = write_config(dir, &config) {
+                    log::warn!("could not record the remote engine key cleanup: {e:?}");
+                }
+            }
+            return Ok(Some(config));
+        }
+    };
     let recorded = journal.len();
     let current = config.api_key_account.clone();
     journal.retain(|account| {
@@ -557,16 +576,20 @@ pub fn load_config(dir: &Path, store: &dyn SecretStore) -> Result<Option<RemoteC
 /// never a key). Entries are deleted from the store by later loads.
 const JOURNAL_FILE: &str = "staged_key_accounts";
 
-fn read_journal(dir: &Path) -> Vec<String> {
-    std::fs::read_to_string(dir.join(JOURNAL_FILE))
-        .map(|raw| {
-            raw.lines()
-                .map(str::trim)
-                .filter(|l| !l.is_empty())
-                .map(str::to_string)
-                .collect()
-        })
-        .unwrap_or_default()
+/// The journal's accounts: none when there is no journal. Any other read
+/// error is an error: the journal must then be left alone, or its ids (and
+/// the keys stored under them) would be lost.
+fn read_journal(dir: &Path) -> std::io::Result<Vec<String>> {
+    match std::fs::read_to_string(dir.join(JOURNAL_FILE)) {
+        Ok(raw) => Ok(raw
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .map(str::to_string)
+            .collect()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(e),
+    }
 }
 
 /// Replace the journal with `accounts`, or delete it when there are none.
@@ -803,7 +826,8 @@ pub fn remove_all(dir: &Path, store: &dyn SecretStore) -> Result<bool, UiError> 
     let current = config.api_key_account.take();
     config.stale_key_accounts.extend(current);
     // Accounts of unfinished migrations go with the others.
-    for account in read_journal(dir) {
+    let journal = read_journal(dir).map_err(|e| UiError::new("readFailed").with("detail", e))?;
+    for account in journal {
         if !config.stale_key_accounts.contains(&account) {
             config.stale_key_accounts.push(account);
         }
@@ -1607,6 +1631,35 @@ pub(crate) mod tests {
         assert!(remove_all(&dir, &store).unwrap());
         assert_eq!(store.count(), 0);
         assert!(!dir.exists(), "journal or config left behind");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_unreadable_journal_is_kept_and_no_migration_is_staged() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().to_path_buf();
+        let legacy =
+            r#"{"base_url":"http://127.0.0.1:8765/v1","model":"m","voice":"v","api_key":"sk-old"}"#;
+        std::fs::write(config_path(&dir), legacy).unwrap();
+        let store = MemoryStore::default();
+        store.set("stranded", "sk-stale").unwrap();
+        let journal = dir.join(JOURNAL_FILE);
+        std::fs::write(&journal, "stranded\n").unwrap();
+        std::fs::set_permissions(&journal, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let result = load_config(&dir, &store);
+        std::fs::set_permissions(&journal, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let c = result.unwrap().unwrap();
+        assert_eq!(c.api_key.as_deref(), Some("sk-old"), "still usable");
+        assert_eq!(std::fs::read_to_string(&journal).unwrap(), "stranded\n");
+        assert_eq!(store.count(), 1, "{:?}", store.keys.borrow());
+        assert_eq!(std::fs::read_to_string(config_path(&dir)).unwrap(), legacy);
+        // Readable again: the stranded key goes, and the key moves.
+        let c = load_config(&dir, &store).unwrap().unwrap();
+        assert!(c.view().has_api_key);
+        assert_eq!(store.count(), 1);
+        assert!(store.keys.borrow().get("stranded").is_none());
+        assert!(!journal.exists());
     }
 
     #[test]

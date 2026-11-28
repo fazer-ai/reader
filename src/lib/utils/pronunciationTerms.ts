@@ -14,23 +14,42 @@ export interface TermDraft {
 const WHITESPACE =
   "\\u0009-\\u000D\\u0020\\u0085\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000";
 const EDGES = new RegExp(`^[${WHITESPACE}]+|[${WHITESPACE}]+$`, "g");
-const RUNS = new RegExp(`[${WHITESPACE}]+`, "g");
 
 /** `term` trimmed like the backend's `str::trim`. */
 export const trimTerm = (term: string): string => term.replace(EDGES, "");
 
-/**
- * Canonical form of a term, mirroring `TermKey` in
- * src-tauri/src/pronunciation.rs: NFC, curly quotes folded to straight ones,
- * whitespace runs as one space, and per-character case folding.
- */
-export const canonicalTerm = (term: string, caseSensitive: boolean): string => {
-  const canonical = trimTerm(term)
+const IS_WHITESPACE = new RegExp(`^[${WHITESPACE}]+$`);
+const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+
+/** One grapheme's canonical form, as `canonical_grapheme` in Rust. */
+const canonicalGrapheme = (grapheme: string): string =>
+  grapheme
     .normalize("NFC")
     .replace(/[\u2018\u2019\u201B\u02BC\u2032]/g, "'")
     .replace(/[\u201C-\u201F\u2033]/g, '"')
-    .replace(/\u2026/g, "...")
-    .replace(RUNS, " ");
+    .replace(/\u2026/g, "...");
+
+/**
+ * Canonical form of a term, a port of `TermKey` in
+ * src-tauri/src/pronunciation.rs, checked against the same table of cases
+ * (tests/unit/fixtures/pronunciation-term-keys.json): the trimmed term
+ * split into graphemes, a run of all-whitespace graphemes read as one space
+ * (a space a combining mark attaches to is not whitespace), each other
+ * grapheme in NFC with curly quotes folded to straight ones, then
+ * per-character case folding.
+ */
+export const canonicalTerm = (term: string, caseSensitive: boolean): string => {
+  let canonical = "";
+  let inWhitespace = false;
+  for (const { segment } of graphemes.segment(trimTerm(term))) {
+    if (IS_WHITESPACE.test(segment)) {
+      if (!inWhitespace) canonical += " ";
+      inWhitespace = true;
+      continue;
+    }
+    inWhitespace = false;
+    canonical += canonicalGrapheme(segment);
+  }
   if (caseSensitive) return canonical;
   return Array.from(canonical)
     .map((c) => c.toLowerCase())

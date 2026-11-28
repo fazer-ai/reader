@@ -632,6 +632,23 @@ mod tests {
     }
 
     #[test]
+    fn term_keys_match_the_table_shared_with_the_settings_screen() {
+        let table: serde_json::Value = serde_json::from_str(include_str!(
+            "../../tests/unit/fixtures/pronunciation-term-keys.json"
+        ))
+        .unwrap();
+        for case in table["cases"].as_array().unwrap() {
+            let term = case["term"].as_str().unwrap();
+            let case_sensitive = case["case_sensitive"].as_bool().unwrap();
+            let key: String = TermKey::new(term, case_sensitive)
+                .units
+                .into_iter()
+                .collect();
+            assert_eq!(key, case["key"].as_str().unwrap(), "{term:?}");
+        }
+    }
+
+    #[test]
     fn internal_punctuation_must_match_exactly() {
         let rules = [rule("fazer.ai", "fazer ponto ai")];
         assert_eq!(apply("fazer ai fazerXai", &rules), "fazer ai fazerXai");

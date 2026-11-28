@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { PronunciationRule } from "@/bindings";
+import table from "./fixtures/pronunciation-term-keys.json";
 import {
   canonicalTerm,
   isDuplicate,
@@ -38,5 +39,23 @@ describe("pronunciation terms follow the backend's whitespace", () => {
   test("a blank term is only whitespace", () => {
     expect(trimTerm(" \t\n")).toBe("");
     expect(trimTerm("﻿")).toBe("﻿");
+  });
+});
+
+describe("term keys match the table shared with the backend", () => {
+  for (const { term, case_sensitive, key } of table.cases) {
+    test(`${JSON.stringify(term)} (case-sensitive: ${case_sensitive})`, () => {
+      expect(canonicalTerm(term, case_sensitive)).toBe(key);
+    });
+  }
+
+  test("a space before a combining mark is not collapsed", () => {
+    expect(
+      isDuplicate(
+        [rule("a \u0301b", true)],
+        { term: "a  \u0301b", caseSensitive: true },
+        null,
+      ),
+    ).toBe(false);
   });
 });

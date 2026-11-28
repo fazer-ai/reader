@@ -1,0 +1,75 @@
+{
+  "_comment": "Canonical keys of pronunciation terms: Rust (pronunciation.rs) and the settings screen (pronunciationTerms.ts) are both checked against this table.",
+  "cases": [
+    {
+      "term": "A B",
+      "case_sensitive": true,
+      "key": "A B"
+    },
+    {
+      "term": "a \u0301b",
+      "case_sensitive": true,
+      "key": "a \u0301b"
+    },
+    {
+      "term": "a  \u0301b",
+      "case_sensitive": true,
+      "key": "a  \u0301b"
+    },
+    {
+      "term": "  Cafe\u0301\t\tnoir ",
+      "case_sensitive": false,
+      "key": "caf\u00e9 noir"
+    },
+    {
+      "term": "Don\u2019t",
+      "case_sensitive": false,
+      "key": "don't"
+    },
+    {
+      "term": "\u201cQuoted\u201d",
+      "case_sensitive": true,
+      "key": "\"Quoted\""
+    },
+    {
+      "term": "wait\u2026",
+      "case_sensitive": true,
+      "key": "wait..."
+    },
+    {
+      "term": "A\ufeffB",
+      "case_sensitive": true,
+      "key": "A\ufeffB"
+    },
+    {
+      "term": "\u0085 A\u3000",
+      "case_sensitive": true,
+      "key": "A"
+    },
+    {
+      "term": "A\u00a0\u2003B",
+      "case_sensitive": false,
+      "key": "a b"
+    },
+    {
+      "term": "\u03a3\u0391\u03a3",
+      "case_sensitive": false,
+      "key": "\u03c3\u03b1\u03c3"
+    },
+    {
+      "term": "GitHub",
+      "case_sensitive": false,
+      "key": "github"
+    },
+    {
+      "term": "GitHub",
+      "case_sensitive": true,
+      "key": "GitHub"
+    },
+    {
+      "term": "\u2600\ufe0f",
+      "case_sensitive": true,
+      "key": "\u2600\ufe0f"
+    }
+  ]
+}

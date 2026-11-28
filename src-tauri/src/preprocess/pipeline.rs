@@ -98,7 +98,11 @@ pub fn accept_preprocessed(original: &str, candidate: &str) -> Result<String, St
         .filter(|w| !SPELLED_OUT_WORDS.contains(&w.as_str()))
         .collect();
     if counted.len() >= MIN_GROUNDING_WORDS {
-        let new = counted.iter().filter(|w| !source.contains(**w)).count();
+        let rejoined = rejoined_words(original);
+        let new = counted
+            .iter()
+            .filter(|w| !source.contains(**w) && !rejoined.contains(**w))
+            .count();
         if new * 4 > counted.len() {
             return Err(format!(
                 "output adds words not in the input ({new} of {})",
@@ -177,6 +181,40 @@ fn grounding_words(text: &str) -> std::collections::HashSet<String> {
         .collect()
 }
 
+/// Words the input splits with a hyphen, optionally followed by a line
+/// break or spaces ("informa-\nção", "su- cesso"), joined and folded: the
+/// fix a reading makes for text pasted from a PDF. The joined word is not
+/// new, even when its halves are too short to count on their own.
+fn rejoined_words(text: &str) -> std::collections::HashSet<String> {
+    let mut joined = std::collections::HashSet::new();
+    let chars: Vec<char> = text.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] != '-' {
+            i += 1;
+            continue;
+        }
+        let mut start = i;
+        while start > 0 && chars[start - 1].is_alphabetic() {
+            start -= 1;
+        }
+        let mut next = i + 1;
+        while next < chars.len() && chars[next].is_whitespace() {
+            next += 1;
+        }
+        let mut end = next;
+        while end < chars.len() && chars[end].is_alphabetic() {
+            end += 1;
+        }
+        if start < i && next < end {
+            let word: String = chars[start..i].iter().chain(&chars[next..end]).collect();
+            joined.insert(fold_word(&word));
+        }
+        i += 1;
+    }
+    joined
+}
+
 fn fold_word(word: &str) -> String {
     word.chars()
         .flat_map(char::to_lowercase)
@@ -194,9 +232,9 @@ fn fold_word(word: &str) -> String {
         .collect()
 }
 
-/// Words (folded, 4+ letters) that spelling out numbers, money, units and
-/// dates introduces; they do not count as added words. Portuguese, Spanish
-/// and English.
+/// Words (folded, 4+ letters) that spelling out numbers, money, units,
+/// dates, symbols, letters and abbreviations introduces; they do not count
+/// as added words. Portuguese, Spanish and English. Duplicates are harmless.
 const SPELLED_OUT_WORDS: &[&str] = &[
     // pt
     "zero",
@@ -406,6 +444,318 @@ const SPELLED_OUT_WORDS: &[&str] = &[
     "number",
     "doctor",
     "mister",
+    // pt: units (SI and common), with the words that qualify them
+    "quilograma",
+    "quilogramas",
+    "miligrama",
+    "miligramas",
+    "tonelada",
+    "toneladas",
+    "mililitro",
+    "mililitros",
+    "centimetro",
+    "centimetros",
+    "milimetro",
+    "milimetros",
+    "quilometro",
+    "micrometro",
+    "hectare",
+    "hectares",
+    "quadrado",
+    "quadrados",
+    "quadrada",
+    "quadradas",
+    "cubico",
+    "cubicos",
+    "cubica",
+    "cubicas",
+    "celsius",
+    "fahrenheit",
+    "kelvin",
+    "byte",
+    "bytes",
+    "kilobyte",
+    "kilobytes",
+    "quilobyte",
+    "quilobytes",
+    "megabyte",
+    "megabytes",
+    "gigabyte",
+    "gigabytes",
+    "terabyte",
+    "terabytes",
+    "bits",
+    "megabit",
+    "megabits",
+    "gigabit",
+    "gigabits",
+    "hertz",
+    "megahertz",
+    "gigahertz",
+    "watt",
+    "watts",
+    "quilowatt",
+    "quilowatts",
+    "volt",
+    "volts",
+    "ampere",
+    "amperes",
+    "joule",
+    "joules",
+    "newton",
+    "newtons",
+    "pascal",
+    "caloria",
+    "calorias",
+    "quilocaloria",
+    "quilocalorias",
+    "milissegundo",
+    "milissegundos",
+    "dias",
+    "semana",
+    "semanas",
+    "meses",
+    "anos",
+    "seculo",
+    "seculos",
+    "milhar",
+    "milhares",
+    "dezena",
+    "dezenas",
+    "centena",
+    "centenas",
+    "duzia",
+    "duzias",
+    "bimestre",
+    "trimestre",
+    "trimestres",
+    "semestre",
+    "semestres",
+    "metade",
+    // pt: ordinals past the tenth, fractions
+    "decimo",
+    "vigesimo",
+    "vigesima",
+    "trigesimo",
+    "trigesima",
+    "quadragesimo",
+    "quinquagesimo",
+    "centesimo",
+    "centesima",
+    "milesimo",
+    "milesima",
+    "undecimo",
+    "terco",
+    "tercos",
+    "quartos",
+    "quintos",
+    "decimos",
+    "centesimos",
+    "milesimos",
+    // pt: names of symbols
+    "barra",
+    "barras",
+    "hifen",
+    "traco",
+    "travessao",
+    "arroba",
+    "cerquilha",
+    "hashtag",
+    "asterisco",
+    "porcentagem",
+    "igual",
+    "dividido",
+    "elevado",
+    "potencia",
+    "raiz",
+    "aspas",
+    "parentese",
+    "parenteses",
+    "colchete",
+    "colchetes",
+    "chaves",
+    "sublinhado",
+    "underline",
+    "contrabarra",
+    "pontos",
+    "porcento",
+    // pt: letters as spelled out
+    "jota",
+    "esse",
+    "erre",
+    "ipsilon",
+    "ipsilone",
+    "dabliu",
+    "dablio",
+    // pt: abbreviations read in full
+    "avenida",
+    "alameda",
+    "rodovia",
+    "travessa",
+    "praca",
+    "telefone",
+    "celular",
+    "ramal",
+    "pagina",
+    "paginas",
+    "capitulo",
+    "capitulos",
+    "artigo",
+    "artigos",
+    "paragrafo",
+    "paragrafos",
+    "inciso",
+    "incisos",
+    "alinea",
+    "volume",
+    "volumes",
+    "edicao",
+    "figura",
+    "figuras",
+    "tabela",
+    "tabelas",
+    "exemplo",
+    "etcetera",
+    "feira",
+    "terca",
+    "sabado",
+    "domingo",
+    "companhia",
+    "limitada",
+    "sociedade",
+    "anonima",
+    "professor",
+    "professora",
+    "engenheiro",
+    "engenheira",
+    "excelentissimo",
+    "excelencia",
+    "senhorita",
+    "aproximadamente",
+    "referencia",
+    "observacao",
+    "atenciosamente",
+    "departamento",
+    "apartamento",
+    // es: units, symbols, abbreviations
+    "kilogramo",
+    "kilogramos",
+    "kilometro",
+    "kilometros",
+    "metro",
+    "metros",
+    "centimetro",
+    "centimetros",
+    "grados",
+    "grado",
+    "cuadrado",
+    "cuadrados",
+    "litros",
+    "segundos",
+    "minutos",
+    "horas",
+    "pagina",
+    "paginas",
+    "capitulo",
+    "telefono",
+    "avenida",
+    "calle",
+    "porciento",
+    "barra",
+    "guion",
+    "arroba",
+    // en: units, symbols, letters, abbreviations
+    "kilogram",
+    "kilograms",
+    "gram",
+    "grams",
+    "kilometer",
+    "kilometers",
+    "kilometre",
+    "kilometres",
+    "meter",
+    "meters",
+    "metre",
+    "metres",
+    "centimeter",
+    "centimeters",
+    "millimeter",
+    "millimeters",
+    "mile",
+    "miles",
+    "feet",
+    "foot",
+    "inch",
+    "inches",
+    "pound",
+    "ounce",
+    "ounces",
+    "liter",
+    "liters",
+    "litre",
+    "litres",
+    "gallon",
+    "gallons",
+    "degree",
+    "degrees",
+    "celsius",
+    "fahrenheit",
+    "square",
+    "cubic",
+    "byte",
+    "bytes",
+    "kilobytes",
+    "megabytes",
+    "gigabytes",
+    "terabytes",
+    "hours",
+    "minutes",
+    "seconds",
+    "days",
+    "weeks",
+    "months",
+    "years",
+    "quarter",
+    "quarters",
+    "thousands",
+    "hundreds",
+    "dozen",
+    "page",
+    "pages",
+    "chapter",
+    "section",
+    "figure",
+    "table",
+    "volume",
+    "avenue",
+    "street",
+    "road",
+    "telephone",
+    "phone",
+    "extension",
+    "versus",
+    "slash",
+    "dash",
+    "hyphen",
+    "hashtag",
+    "asterisk",
+    "sixth",
+    "seventh",
+    "eighth",
+    "ninth",
+    "tenth",
+    "twentieth",
+    "hundredth",
+    "thousandth",
+    "doctor",
+    "mister",
+    "missus",
+    "professor",
+    "company",
+    "incorporated",
+    "limited",
+    "corporation",
+    "etcetera",
 ];
 
 /// Drops `<think>...</think>` blocks that reasoning models emit before the answer.
@@ -1003,6 +1353,60 @@ mod tests {
     fn rejects_output_with_too_many_words_not_in_the_input() {
         let original = "Hoje o mercado subiu bastante e fechou em alta forte, puxado pelos bancos.";
         let chatty = "Claro, aqui está o texto pronto para leitura: hoje o mercado subiu bastante e fechou em alta forte, puxado pelos bancos.";
+        assert!(accept_preprocessed(original, chatty).is_err());
+    }
+
+    /// Correct readings from the preprocessing benchmark (cases 13, 14, 19,
+    /// 29, 30 and 39) that every model got right and the validation used to
+    /// reject: units, symbol and letter names, expanded abbreviations, and
+    /// words a PDF had hyphenated across lines.
+    #[test]
+    fn accepts_correct_readings_with_units_symbols_and_rejoined_words() {
+        let cases: &[(&str, &str)] = &[
+        // case 13, luna-none
+        ("O arquivo tem 3,5 GB e a corrida foi de 5 km em 28 min, a 12,5 km/h.", "O arquivo tem três vírgula cinco gigabytes e a corrida foi de cinco quilômetros em vinte e oito minutos, a doze vírgula cinco quilômetros por hora."),
+        // case 13, gemini-3.1-flash-lite-or
+        ("O arquivo tem 3,5 GB e a corrida foi de 5 km em 28 min, a 12,5 km/h.", "O arquivo tem três vírgula cinco gigabytes e a corrida foi de cinco quilômetros em vinte e oito minutos, a doze vírgula cinco quilômetros por hora."),
+        // case 14, luna-none
+        ("A sala mede 4x5 m, tem 20 m² e a temperatura é de 24°C.", "A sala mede quatro por cinco metros, tem vinte metros quadrados e a temperatura é de vinte e quatro graus Celsius."),
+        // case 14, gemini-3.1-flash-lite-or
+        ("A sala mede 4x5 m, tem 20 m² e a temperatura é de 24°C.", "A sala mede quatro por cinco metros, tem vinte metros quadrados e a temperatura é de vinte e quatro graus Celsius."),
+        // case 19, luna-none
+        ("A implemen-\ntação do novo sis-\ntema foi concluída com su-\ncesso após três meses\nde testes intensivos.", "A implementação do novo sistema foi concluída com sucesso após três meses de testes intensivos."),
+        // case 19, gemini-3.1-flash-lite-or
+        ("A implemen-\ntação do novo sis-\ntema foi concluída com su-\ncesso após três meses\nde testes intensivos.", "A implementação do novo sistema foi concluída com sucesso após três meses de testes intensivos."),
+        // case 29, luna-none
+        ("Em 12/08/2026, a Acme S.A. (CNPJ 12.345.678/0001-90) pagou R$ 15.000,00 de multa, ou 2,5% do contrato.", "Em doze de agosto de dois mil e vinte e seis, a Acme S.A. (cê ene pê jota doze ponto trezentos e quarenta e cinco ponto seiscentos e setenta e oito barra zero zero zero um hífen noventa) pagou quinze mil reais de multa, ou dois vírgula cinco por cento do contrato."),
+        // case 29, gemini-3.1-flash-lite-or
+        ("Em 12/08/2026, a Acme S.A. (CNPJ 12.345.678/0001-90) pagou R$ 15.000,00 de multa, ou 2,5% do contrato.", "Em doze de agosto de dois mil e vinte e seis, a Acme S.A., cê ene pê jota doze ponto trezentos e quarenta e cinco ponto seiscentos e setenta e oito barra zero zero zero um traço noventa, pagou quinze mil reais de multa, ou dois vírgula cinco por cento do contrato."),
+        // case 30, luna-none
+        ("Tel.: (34) 99999-1234. Atendimento de seg. a sex., das 9h às 18h, no Av. Rondon Pacheco, 1.200.", "Telefone: (trinta e quatro) nove mil novecentos e noventa e nove, mil duzentos e trinta e quatro. Atendimento de segunda a sexta, das nove às dezoito, na Avenida Rondon Pacheco, mil e duzentos."),
+        // case 30, gemini-3.1-flash-lite-or
+        ("Tel.: (34) 99999-1234. Atendimento de seg. a sex., das 9h às 18h, no Av. Rondon Pacheco, 1.200.", "Telefone trinta e quatro, nove, nove, nove, nove, nove, um, dois, três, quatro. Atendimento de segunda a sexta, das nove às dezoito horas, na Avenida Rondon Pacheco, mil e duzentos."),
+        // case 39, luna-none
+        ("Pág. 12 | Tabela 3 - Receita (R$ mil): 1T26: 4.210 | 2T26: 5.087 | 3T26: 5.930.", "Página doze. Tabela três. Receita, em milhares de reais: primeiro trimestre de dois mil e vinte e seis, quatro mil duzentos e dez; segundo trimestre de dois mil e vinte e seis, cinco mil e oitenta e sete; terceiro trimestre de dois mil e vinte e seis, cinco mil novecentos e trinta."),
+        // case 39, gemini-3.1-flash-lite-or
+        ("Pág. 12 | Tabela 3 - Receita (R$ mil): 1T26: 4.210 | 2T26: 5.087 | 3T26: 5.930.", "Página doze. Tabela três. Receita em mil reais. Primeiro trimestre de dois mil e vinte e seis, quatro mil duzentos e dez. Segundo trimestre de dois mil e vinte e seis, cinco mil e oitenta e sete. Terceiro trimestre de dois mil e vinte e seis, cinco mil novecentos e trinta."),
+        ];
+        for (original, reading) in cases {
+            assert!(
+                accept_preprocessed(original, reading).is_ok(),
+                "{:?}\n{reading}",
+                accept_preprocessed(original, reading)
+            );
+        }
+    }
+
+    #[test]
+    fn a_rejoined_word_counts_only_when_its_halves_are_in_the_input() {
+        // "sucesso" joins "su-" and "cesso"; "fracasso" joins nothing.
+        let original = "O projeto teve su-\ncesso total depois de meses longos de testes.";
+        assert!(accept_preprocessed(
+            original,
+            "O projeto teve sucesso total depois de meses longos de testes."
+        )
+        .is_ok());
+        let chatty = "Resumo curioso: projeto teve fracasso parcial depois meses longos testes.";
         assert!(accept_preprocessed(original, chatty).is_err());
     }
 

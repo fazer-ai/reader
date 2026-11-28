@@ -1,0 +1,123 @@
+name: "Publish release"
+
+# Takes the draft made by the Release workflow out of draft and checks the
+# published feed the way an installed app reads it: no token, no cookies.
+#
+# Installed apps download latest.json and the installers anonymously. While
+# the repository is private those downloads fail, so this workflow refuses to
+# publish until someone makes the repository public by hand. See RELEASING.md.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to publish, as in tauri.conf.json (for example 26.11.1)"
+        required: true
+        type: string
+
+permissions: {}
+
+cache-mode: none
+
+concurrency:
+  group: publish-release
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Validate the version
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::version must be semver, as in tauri.conf.json"
+            exit 1
+          fi
+
+      - name: Refuse while the repository is private
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          private="$(gh api "repos/$GITHUB_REPOSITORY" --jq .private)"
+          if [ "$private" != "false" ]; then
+            echo "::error::$GITHUB_REPOSITORY is private. Installed apps fetch latest.json and the installers without a GitHub token, so a release published now gives them a feed they cannot download. Make the repository public by hand first, then run this workflow again."
+            exit 1
+          fi
+          echo "$GITHUB_REPOSITORY is public"
+
+      - name: Find the draft and its latest.json
+        id: draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: v${{ inputs.version }}
+        run: |
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases" \
+            --jq '.[] | select(.tag_name == env.TAG) | [.id, .draft, .target_commitish] | @tsv' > releases.tsv
+          if [ "$(wc -l < releases.tsv)" -ne 1 ]; then
+            echo "::error::expected exactly one release for $TAG, found $(wc -l < releases.tsv)"
+            exit 1
+          fi
+          IFS=$'\t' read -r id draft target < releases.tsv
+          if [ "$draft" != "true" ]; then
+            echo "::error::the release for $TAG is not a draft"
+            exit 1
+          fi
+          if ! [[ "$target" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::the draft for $TAG does not target an exact commit"
+            exit 1
+          fi
+          if ! gh api "repos/$GITHUB_REPOSITORY/releases/$id/assets" --paginate --jq '.[].name' | grep -qx latest.json; then
+            echo "::error::the draft for $TAG has no latest.json; the Release workflow did not finish"
+            exit 1
+          fi
+          echo "id=$id" >> "$GITHUB_OUTPUT"
+          echo "target=$target" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout the release commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.draft.outputs.target }}
+          persist-credentials: false
+
+      - name: Publish the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_ID: ${{ steps.draft.outputs.id }}
+        run: |
+          gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" \
+            -F draft=false -F prerelease=false -f make_latest=true --jq .html_url
+
+      # The same requests an installed app makes, with no credentials.
+      - name: Smoke test the feed as an installed app
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          feed_url="https://github.com/$GITHUB_REPOSITORY/releases/latest/download/latest.json"
+          for attempt in $(seq 10); do
+            if curl -fsSL --proto '=https' "$feed_url" -o latest.json \
+              && [ "$(node -p 'require("./latest.json").version')" = "$VERSION" ]; then
+              break
+            fi
+            if [ "$attempt" = 10 ]; then
+              echo "::error::$feed_url does not serve latest.json for $VERSION without a token"
+              exit 1
+            fi
+            sleep 15
+          done
+          node -e '
+            const entry = require("./latest.json").platforms["darwin-aarch64"];
+            require("node:fs").writeFileSync("asset.sig", entry.signature);
+            console.log(entry.url);
+          ' > asset-url.txt
+          curl -fsSL --proto '=https' "$(cat asset-url.txt)" -o asset
+          node scripts/release/verify-updater.mjs file asset asset.sig
+          node -e '
+            const feed = require("./latest.json");
+            for (const entry of Object.values(feed.platforms)) console.log(entry.url);
+          ' | while IFS= read -r url; do
+            curl -fsSIL --proto '=https' -o /dev/null "$url"
+            echo "reachable without a token: $url"
+          done

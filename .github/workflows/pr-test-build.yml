@@ -12,6 +12,10 @@ on:
 
 permissions: {}
 
+# The build runs pull request code under the dispatch ref, usually main, and
+# would otherwise be allowed to write to main's cache scope.
+cache-mode: none
+
 jobs:
   validate:
     runs-on: ubuntu-latest

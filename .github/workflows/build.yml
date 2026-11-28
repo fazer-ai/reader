@@ -5,6 +5,11 @@ name: "Build"
 # release workflow sets. Test builds pass no secrets and run with a read-only
 # token, because they may build code from a pull request. The job takes its
 # token permissions from the calling job.
+#
+# A build that signs (sign-binaries) restores and saves no cache at all: a
+# test build of a pull request dispatched from main could otherwise leave
+# build inputs in main's cache scope for the release to pick up. The release
+# workflow also sets cache-mode: none, which caps this whole workflow.
 on:
   workflow_call:
     inputs:
@@ -99,6 +104,8 @@ jobs:
       - name: Setup Bun (standard)
         if: ${{ !(contains(inputs.platform, 'windows') && contains(inputs.target, 'aarch64')) }}
         uses: oven-sh/setup-bun@v2
+        with:
+          no-cache: ${{ inputs.sign-binaries }}
 
       # Bun does not fully support Windows ARM64 yet, so we pin the baseline build.
       # See https://github.com/oven-sh/bun/issues/9824 for details.
@@ -106,6 +113,7 @@ jobs:
         if: ${{ contains(inputs.platform, 'windows') && contains(inputs.target, 'aarch64') }}
         uses: oven-sh/setup-bun@v2
         with:
+          no-cache: ${{ inputs.sign-binaries }}
           bun-download-url: "https://github.com/oven-sh/bun/releases/latest/download/bun-windows-x64-baseline.zip"
 
       # Rust 1.100 moved build-script OUT_DIRs to target/<profile>/build/<pkg>/<hash>/out,
@@ -117,6 +125,7 @@ jobs:
           targets: ${{ contains(inputs.platform, 'macos') && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
 
       - name: Rust cache
+        if: ${{ !inputs.sign-binaries }}
         uses: swatinem/rust-cache@v2
         with:
           workspaces: "./src-tauri -> target"
@@ -157,7 +166,7 @@ jobs:
         uses: humbletim/install-vulkan-sdk@v1.2
         with:
           version: 1.4.309.0
-          cache: true
+          cache: ${{ !inputs.sign-binaries }}
 
       # humbletim/install-vulkan-sdk@v1.2 cannot target Windows ARM64 yet.
       # Download prebuilt binaries (Bin) + build headers/libs from source.
@@ -198,7 +207,7 @@ jobs:
         with:
           vulkan-query-version: 1.4.309.0
           vulkan-components: Vulkan-Headers, Vulkan-Loader
-          vulkan-use-cache: true
+          vulkan-use-cache: ${{ !inputs.sign-binaries }}
 
       # Windows signing with Azure Trusted Signing runs only when the secrets
       # AZURE_CLIENT_ID, AZURE_CLIENT_SECRET, AZURE_TENANT_ID and the variables
@@ -250,7 +259,7 @@ jobs:
         uses: jakoch/install-vulkan-sdk-action@v1
         with:
           vulkan_version: 1.4.335.0
-          cache: true
+          cache: ${{ !inputs.sign-binaries }}
 
       - name: Install Vulkan runtime libraries (Ubuntu ARM64)
         if: contains(inputs.platform, 'ubuntu') && contains(inputs.platform, 'arm')
@@ -527,6 +536,9 @@ jobs:
           releaseName: ${{ inputs.release-id && format('v{0}', steps.get-version.outputs.version) || '' }}
           releaseId: ${{ inputs.release-id }}
           assetNamePattern: ${{ steps.patch-release-name.outputs.platform }}
+          # The matrix jobs would race on one latest.json. The release
+          # workflow makes it once, after every upload (publish-manifest).
+          includeUpdaterJson: false
           args: ${{ inputs.build-args }} ${{ env.EXTRA_TAURI_ARGS }}
           # On Linux the AppImage is repacked without libwayland-client.so and
           # signed again before tauri-action uploads it (see the script).

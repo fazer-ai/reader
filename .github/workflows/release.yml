@@ -7,11 +7,20 @@ name: "Release"
 # releases/latest/download/latest.json, the in-app update feed, point at it.
 #
 # Before the draft exists, the updater key is checked against the public key
-# in tauri.conf.json. After the matrix, latest.json is checked against the
-# assets actually uploaded. Either failure stops the release.
+# in tauri.conf.json. After the matrix, one job makes latest.json from the
+# uploaded assets, checks it against them and uploads it. Either failure
+# stops the release.
+#
+# This workflow never publishes. The draft goes out through the "Publish
+# release" workflow, which refuses while the repository is private. See
+# RELEASING.md.
 on: workflow_dispatch
 
 permissions: {}
+
+# Nothing in a release restores or saves a cache: a test build of a pull
+# request dispatched from main can write to main's cache scope.
+cache-mode: none
 
 jobs:
   prepare:
@@ -169,10 +178,10 @@ jobs:
       release-id: ${{ needs.create-release.outputs.release-id }}
     secrets: inherit
 
-  # The matrix jobs update latest.json one after another. This checks the
-  # result: every expected platform is there, and every signature verifies
-  # against the asset actually uploaded to this draft.
-  verify-release:
+  # The only job that writes latest.json: every expected platform must have
+  # exactly one installer with a signature, and every signature must verify
+  # against the asset as uploaded to this draft.
+  publish-manifest:
     needs: [prepare, create-release, publish-tauri]
     runs-on: ubuntu-latest
     permissions:
@@ -185,43 +194,71 @@ jobs:
           ref: ${{ needs.prepare.outputs.sha }}
           persist-credentials: false
 
-      - name: Download latest.json and the assets it names
+      - name: Make latest.json from the uploaded assets
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_ID: ${{ needs.create-release.outputs.release-id }}
+          VERSION: ${{ needs.prepare.outputs.version }}
         run: |
           if ! [[ "$RELEASE_ID" =~ ^[1-9][0-9]*$ ]]; then
             echo "::error::not a release id: $RELEASE_ID"
             exit 1
           fi
-          mkdir -p release-assets
           gh api --paginate "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID/assets" \
             --jq '.[] | [.id, .name] | @tsv' > release-assets.tsv
-          download() {
-            local id
-            id="$(awk -F'\t' -v name="$1" '$2 == name { print $1 }' release-assets.tsv)"
-            if [ -z "$id" ]; then
-              echo "::error::release asset $1 not found"
-              return 1
+          if awk -F'\t' '$2 == "latest.json"' release-assets.tsv | grep -q .; then
+            echo "::error::the draft already has a latest.json, and only this job writes it"
+            exit 1
+          fi
+          cut -f2 release-assets.tsv > release-asset-names.txt
+          mkdir -p release-assets
+          while IFS=$'\t' read -r id name; do
+            case "$name" in
+              */* | "" | . | ..) echo "::error::unexpected asset name: $name"; exit 1 ;;
+            esac
+            if [[ "$name" == *.sig ]]; then
+              gh api -H "Accept: application/octet-stream" \
+                "repos/$GITHUB_REPOSITORY/releases/assets/$id" > "release-assets/$name"
             fi
-            gh api -H "Accept: application/octet-stream" \
-              "repos/$GITHUB_REPOSITORY/releases/assets/$id" > "release-assets/$1"
-          }
-          download latest.json
+          done < release-assets.tsv
+          node scripts/release/verify-updater.mjs make release-asset-names.txt release-assets \
+            "$VERSION" "$GITHUB_REPOSITORY" > latest.json
+          cat latest.json
+
+      - name: Download the installers latest.json points at
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
           node -e '
-            const feed = require("./release-assets/latest.json");
-            const names = new Set(Object.values(feed.platforms ?? {})
-              .map((entry) => decodeURIComponent(String(entry.url).split("/").pop())));
-            for (const name of names) console.log(name);
+            const feed = require("./latest.json");
+            for (const entry of Object.values(feed.platforms)) {
+              console.log(decodeURIComponent(entry.url.split("/").pop()));
+            }
           ' > feed-assets.txt
           while IFS= read -r name; do
-            case "$name" in
-              */* | "" | . | ..) echo "::error::unexpected asset name in latest.json: $name"; exit 1 ;;
-            esac
-            download "$name"
+            id="$(awk -F'\t' -v name="$name" '$2 == name { print $1 }' release-assets.tsv)"
+            if [ -z "$id" ]; then
+              echo "::error::release asset $name not found"
+              exit 1
+            fi
+            gh api -H "Accept: application/octet-stream" \
+              "repos/$GITHUB_REPOSITORY/releases/assets/$id" > "release-assets/$name"
           done < feed-assets.txt
 
-      - name: Verify latest.json against the uploaded assets
+      - name: Verify latest.json against the uploaded installers
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
-        run: node scripts/release/verify-updater.mjs feed release-assets/latest.json release-assets "$VERSION" "$GITHUB_REPOSITORY"
+        run: node scripts/release/verify-updater.mjs feed latest.json release-assets "$VERSION" "$GITHUB_REPOSITORY"
+
+      - name: Upload latest.json
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_ID: ${{ needs.create-release.outputs.release-id }}
+        run: |
+          id="$(gh api -X POST -H "Content-Type: application/json" --input latest.json \
+            "https://uploads.github.com/repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID/assets?name=latest.json" \
+            --jq .id)"
+          gh api -H "Accept: application/octet-stream" \
+            "repos/$GITHUB_REPOSITORY/releases/assets/$id" > latest.uploaded.json
+          cmp latest.json latest.uploaded.json
+          echo "latest.json uploaded to the draft"

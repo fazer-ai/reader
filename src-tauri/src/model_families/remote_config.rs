@@ -348,13 +348,34 @@ pub fn read_config(dir: &Path) -> Result<Option<RemoteConfig>, UiError> {
 /// Write `config.json` into `dir`, readable only by the owner on Unix. The
 /// file is replaced atomically through a temp file unique to this write.
 pub fn write_config(dir: &Path, config: &RemoteConfig) -> Result<(), UiError> {
+    let json = serde_json::to_string_pretty(config)
+        .map_err(|e| UiError::new("writeFailed").with("detail", e))?;
+    write_raw(dir, &format!("{json}\n"))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Test seam: how many more config writes succeed on this thread
+    /// before the rest fail (`None`: all succeed).
+    static WRITES_LEFT: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+/// Replace `config.json` with `json` (as is), atomically, readable only by
+/// the owner.
+fn write_raw(dir: &Path, json: &str) -> Result<(), UiError> {
     use std::io::Write;
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(0);
 
     let failed = |e: &dyn std::fmt::Display| UiError::new("writeFailed").with("detail", e);
+    #[cfg(test)]
+    if let Some(left) = WRITES_LEFT.with(|w| w.get()) {
+        if left == 0 {
+            return Err(failed(&"test: writes refused"));
+        }
+        WRITES_LEFT.with(|w| w.set(Some(left - 1)));
+    }
     std::fs::create_dir_all(dir).map_err(|e| failed(&e))?;
-    let json = serde_json::to_string_pretty(config).map_err(|e| failed(&e))?;
     let tmp = dir.join(format!(
         "{CONFIG_FILE}.{}.{}.tmp",
         std::process::id(),
@@ -371,7 +392,6 @@ pub fn write_config(dir: &Path, config: &RemoteConfig) -> Result<(), UiError> {
         .open(&tmp)
         .and_then(|mut file| {
             file.write_all(json.as_bytes())?;
-            file.write_all(b"\n")?;
             file.sync_all()
         })
         .and_then(|_| std::fs::rename(&tmp, config_path(dir)));
@@ -445,6 +465,21 @@ pub fn load_config(dir: &Path, store: &dyn SecretStore) -> Result<Option<RemoteC
         Some(key) => {
             let origin = origin_of(&parse_url(&config.base_url)?);
             let account = new_key_account(&origin);
+            // The account goes on file (among the stale ones, the legacy
+            // key kept) before anything is stored under it: if the move
+            // does not finish, a later load deletes the entry, and never
+            // loses track of it.
+            let unstaged = match stage_key_account(dir, &account) {
+                Ok(unstaged) => unstaged,
+                Err(e) => {
+                    log::warn!(
+                        "API key left in config.json, the config could not be written: {e:?}"
+                    );
+                    config.api_key_origin = Some(origin);
+                    return Ok(Some(config));
+                }
+            };
+            config.stale_key_accounts.push(account.clone());
             match store.set(&account, &key) {
                 Ok(()) => {
                     // The key is never serialized: the rewrite drops it.
@@ -457,6 +492,11 @@ pub fn load_config(dir: &Path, store: &dyn SecretStore) -> Result<Option<RemoteC
                 }
                 Err(e) => {
                     log::warn!("API key left in config.json, credential store unavailable: {e}");
+                    // Nothing was stored: the file goes back as it was (if
+                    // that fails too, a later load deletes the account,
+                    // which holds nothing).
+                    let _ = write_raw(dir, &unstaged);
+                    config.stale_key_accounts.retain(|a| *a != account);
                     config.api_key_origin = Some(origin);
                     return Ok(Some(config));
                 }
@@ -474,9 +514,10 @@ pub fn load_config(dir: &Path, store: &dyn SecretStore) -> Result<Option<RemoteC
                 return Err(e);
             };
             // The file still holds the key and will move it again on the
-            // next load, to a new account: take this one back, so failed
-            // rewrites leave no orphan in the store, and keep the engine
-            // working with the key from the file.
+            // next load, to a new account: take this one back, and keep the
+            // engine working with the key from the file. A deletion the
+            // store refuses is retried by later loads: the account is on
+            // file among the stale ones.
             log::warn!("API key left in config.json, the config could not be rewritten: {e:?}");
             if let Err(e) = store.delete(&account) {
                 log::warn!("could not delete the remote engine API key just stored: {e}");
@@ -487,6 +528,28 @@ pub fn load_config(dir: &Path, store: &dyn SecretStore) -> Result<Option<RemoteC
         }
     }
     Ok(Some(config))
+}
+
+/// Add `account` to the stale accounts of the config on file, leaving the
+/// rest of the file (a legacy key included) as it is. Returns the file as
+/// it was before.
+fn stage_key_account(dir: &Path, account: &str) -> Result<String, UiError> {
+    let failed = |e: &dyn std::fmt::Display| UiError::new("writeFailed").with("detail", e);
+    let raw = std::fs::read_to_string(config_path(dir)).map_err(|e| failed(&e))?;
+    let mut value: serde_json::Value = serde_json::from_str(&raw).map_err(|e| failed(&e))?;
+    let object = value
+        .as_object_mut()
+        .ok_or_else(|| failed(&"config.json is not an object"))?;
+    let stale = object
+        .entry("stale_key_accounts")
+        .or_insert_with(|| serde_json::Value::Array(Vec::new()));
+    let Some(stale) = stale.as_array_mut() else {
+        return Err(failed(&"stale_key_accounts is not a list"));
+    };
+    stale.push(serde_json::Value::String(account.to_string()));
+    let json = serde_json::to_string_pretty(&value).map_err(|e| failed(&e))?;
+    write_raw(dir, &format!("{json}\n"))?;
+    Ok(raw)
 }
 
 /// Fill in `api_key` from the store when the config says a key is stored.
@@ -1393,6 +1456,35 @@ pub(crate) mod tests {
         let c = load_config(&dir, &store).unwrap().unwrap();
         assert!(c.view().has_api_key);
         assert_eq!(store.count(), 1);
+    }
+
+    #[test]
+    fn a_migrated_key_the_store_will_not_delete_stays_tracked_until_cleaned() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().to_path_buf();
+        let legacy =
+            r#"{"base_url":"http://127.0.0.1:8765/v1","model":"m","voice":"v","api_key":"sk-old"}"#;
+        std::fs::write(config_path(&dir), legacy).unwrap();
+        let store = MemoryStore::default();
+        *store.fail_delete.borrow_mut() = true;
+        // The config cannot be written and the store refuses to delete, first
+        // from the start of each load, then after one write went through:
+        // whatever got stored must stay findable.
+        for writes in [0, 0, 1, 1] {
+            WRITES_LEFT.with(|w| w.set(Some(writes)));
+            let c = load_config(&dir, &store).unwrap().unwrap();
+            assert_eq!(c.api_key.as_deref(), Some("sk-old"), "still usable");
+        }
+        WRITES_LEFT.with(|w| w.set(None));
+        *store.fail_delete.borrow_mut() = false;
+        let c = load_config(&dir, &store).unwrap().unwrap();
+        assert!(c.view().has_api_key);
+        let account = c.api_key_account.clone().unwrap();
+        let keys: Vec<String> = store.keys.borrow().keys().cloned().collect();
+        assert_eq!(keys, [account], "untracked keys left in the store");
+        let raw = std::fs::read_to_string(config_path(&dir)).unwrap();
+        assert!(!raw.contains("sk-old"), "{raw}");
+        assert!(!raw.contains("stale_key_accounts"), "{raw}");
     }
 
     #[test]

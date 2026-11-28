@@ -14,7 +14,7 @@ English (US & UK) · Spanish · French · Hindi · Italian · Japanese · Portug
 
 ![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-lightgrey)
 ![License](https://img.shields.io/badge/license-MIT-red)
-![GitHub Downloads (all assets, all releases)](https://img.shields.io/github/downloads/rishiskhare/parrot/total)
+![GitHub Downloads (all assets, all releases)](https://img.shields.io/github/downloads/fazer-ai/reader/total)
 ![Version](https://img.shields.io/badge/version-26.11.1-blue)
 
 </div>
@@ -38,7 +38,7 @@ The backend is written in Rust, keeping the app fast, lightweight, and resource-
 
 ## Installation
 
-Download the latest stable version for macOS, Windows, and Linux from the [Parrot website](https://tryparrot.vercel.app/).
+Download the latest stable version for macOS, Windows, and Linux from the [fazer.ai reader releases](https://github.com/fazer-ai/reader/releases/latest).
 
 On first launch, fazer.ai reader prompts you to download the TTS model (~115 MB). Once downloaded, the app works completely offline.
 
@@ -118,23 +118,23 @@ fazer.ai reader's built-in global shortcut capture has limited support on Waylan
 **GNOME:**
 
 1. Open **Settings > Keyboard > Keyboard Shortcuts > Custom Shortcuts**
-2. Add a new shortcut with the command `pkill -USR2 -n parrot`
+2. Add a new shortcut with the command `pkill -USR2 -n fazer-ai-reader`
 
 **KDE Plasma:**
 
 1. Open **System Settings > Shortcuts > Custom Shortcuts**
-2. Create a new **Command/URL** shortcut with `pkill -USR2 -n parrot`
+2. Create a new **Command/URL** shortcut with `pkill -USR2 -n fazer-ai-reader`
 
 **Sway / i3:**
 
 ```ini
-bindsym $mod+o exec pkill -USR2 -n parrot
+bindsym $mod+o exec pkill -USR2 -n fazer-ai-reader
 ```
 
 **Hyprland:**
 
 ```ini
-bind = $mainMod, O, exec, pkill -USR2 -n parrot
+bind = $mainMod, O, exec, pkill -USR2 -n fazer-ai-reader
 ```
 
 ### Unix Signal Control
@@ -147,7 +147,7 @@ You can also send signals directly to the fazer.ai reader process, useful for ho
 | `SIGUSR2` | Toggle TTS |
 
 ```sh
-pkill -USR2 -n parrot   # toggle TTS
+pkill -USR2 -n fazer-ai-reader   # toggle TTS
 ```
 
 ### Other Linux Notes
@@ -227,15 +227,16 @@ fazer.ai reader is a derivative work of [Parrot](https://github.com/rishiskhare/
 
 ## Third-party software
 
-The MIT License above covers the fazer.ai reader source code. The installers also carry third-party components under their own licenses.
+The MIT License above covers the fazer.ai reader source code. The installers also carry third-party components under their own licenses. Every build, local or CI, generates `resources/THIRD-PARTY-NOTICES.txt` with the license and notice texts of what it ships ([`scripts/licenses/third-party-notices.ts`](scripts/licenses/third-party-notices.ts), run by `tauri build`).
 
-| Component                                                | What ships                                                                                                   | Version                                                                                                  | License                                                                                                                          | Source                                                            |
-| -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------- |
-| [eSpeak NG](https://github.com/espeak-ng/espeak-ng)      | `espeak-ng` binary and `libespeak-ng` in `resources/espeak-ng/`, phoneme data in `resources/espeak-ng-data/` | macOS: current Homebrew formula at build time. Linux: Ubuntu 24.04 package. Windows: 1.51 (official MSI) | GPL-3.0-or-later, with small parts under BSD-2-Clause, the Unicode data license and Apache-2.0                                   | [espeak-ng/espeak-ng](https://github.com/espeak-ng/espeak-ng)     |
-| [pcaudiolib](https://github.com/espeak-ng/pcaudiolib)    | `libpcaudio` in `resources/espeak-ng/` (macOS and Linux)                                                     | macOS: current Homebrew formula. Linux: Ubuntu 24.04 package                                             | GPL-3.0-or-later                                                                                                                 | [espeak-ng/pcaudiolib](https://github.com/espeak-ng/pcaudiolib)   |
-| [ONNX Runtime](https://github.com/microsoft/onnxruntime) | statically linked into the app through the [`ort`](https://github.com/pykeio/ort) crate                      | the one `ort` pins in `src-tauri/Cargo.lock`                                                             | MIT                                                                                                                              | [microsoft/onnxruntime](https://github.com/microsoft/onnxruntime) |
-| Rust crates                                              | compiled into the app binary                                                                                 | `src-tauri/Cargo.lock`                                                                                   | mostly MIT and Apache-2.0. Unmodified MPL-2.0 crates: `symphonia`, `cssparser`, `selectors`, `dtoa-short`, `option-ext`, `epoll` | crates.io                                                         |
-| npm packages                                             | bundled into the web UI                                                                                      | `bun.lock`                                                                                               | MIT, ISC and Apache-2.0                                                                                                          | npm                                                               |
+| Component                                             | What ships                                                                 | Version                                                                                                                                    | License                                                                                                                       | Source                                                                                  |
+| ----------------------------------------------------- | -------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
+| [eSpeak NG](https://github.com/espeak-ng/espeak-ng)   | `espeak-ng` and `libespeak-ng` in `resources/espeak-ng/`                   | macOS: the Homebrew keg at build time. Linux: the Ubuntu 24.04 package. Windows: 1.51, official MSI pinned by checksum                     | GPL-3.0-or-later, with small parts under BSD-2-Clause, the Unicode data license and Apache-2.0                                | exact archives attached to each release, see below                                      |
+| eSpeak NG data                                        | `resources/espeak-ng-data/`, tracked in this repository                    | 1.52.0, byte-identical to the Homebrew bottle ([`licenses/espeak-ng-data/`](licenses/espeak-ng-data/))                                     | GPL-3.0-or-later                                                                                                              | [1.52.0 source](https://github.com/espeak-ng/espeak-ng/archive/refs/tags/1.52.0.tar.gz) |
+| [pcaudiolib](https://github.com/espeak-ng/pcaudiolib) | `libpcaudio` in `resources/espeak-ng/` (macOS and Linux)                   | macOS: the Homebrew keg. Linux: the Ubuntu 24.04 package                                                                                   | GPL-3.0-or-later                                                                                                              | exact archives attached to each release                                                 |
+| ONNX Runtime                                          | statically linked through the [`ort`](https://github.com/pykeio/ort) crate | the version `ort-sys` links per target (1.23.2 today), license and third-party notices in [`licenses/onnxruntime/`](licenses/onnxruntime/) | MIT                                                                                                                           | microsoft/onnxruntime                                                                   |
+| Rust crates                                           | compiled into the app binary                                               | `src-tauri/Cargo.lock`                                                                                                                     | mostly MIT and Apache-2.0. The unmodified MPL-2.0 crates are listed in `THIRD-PARTY-NOTICES.txt` with version and source link | crates.io                                                                               |
+| npm packages                                          | bundled into the interface                                                 | `bun.lock`                                                                                                                                 | MIT, ISC and Apache-2.0                                                                                                       | npm                                                                                     |
 
 Downloaded on first use, not inside the installers:
 
@@ -244,4 +245,6 @@ Downloaded on first use, not inside the installers:
 | [Kokoro-82M](https://huggingface.co/hexgrad/Kokoro-82M) model | `kokoro-quant-convinteger.onnx`, quantized ONNX export by [taylorchu/kokoro-onnx](https://github.com/taylorchu/kokoro-onnx) v0.2.0 (MIT) | Apache-2.0 | [hexgrad/Kokoro-82M](https://huggingface.co/hexgrad/Kokoro-82M) |
 | Kokoro voices                                                 | `voices-v1.0.bin` from [thewh1teagle/kokoro-onnx](https://github.com/thewh1teagle/kokoro-onnx) model-files-v1.0 (MIT)                    | Apache-2.0 | [hexgrad/Kokoro-82M](https://huggingface.co/hexgrad/Kokoro-82M) |
 
-**eSpeak NG and pcaudiolib.** fazer.ai reader runs `espeak-ng` as a separate program to turn text into phonemes and does not link it into the app. The binaries are unmodified upstream builds. On macOS and Linux the build rewrites their library search path (`install_name_tool`, `patchelf`) so they load the libraries next to them. Every installer has the GPL text (`COPYING`, `COPYING.pcaudiolib`), the other eSpeak NG license texts and a `SOURCE.txt` with the exact versions and source archive links in `resources/espeak-ng/`. The build writes these with [`scripts/ci/bundle-espeak-licenses.sh`](scripts/ci/bundle-espeak-licenses.sh) from the copies in [`licenses/`](licenses/).
+**eSpeak NG and pcaudiolib.** fazer.ai reader runs `espeak-ng` as a separate program to turn text into phonemes and does not link it into the app. Its source code is not modified. On macOS and Linux the build rewrites the library search path of the binaries (`install_name_tool`, `patchelf`) so they load the libraries next to them.
+
+The CI build records where each copied file came from before touching it ([`scripts/ci/espeak-provenance.ts`](scripts/ci/espeak-provenance.ts)): the Homebrew keg and formula, the Debian package and its exact source package (distro revision included), or the pinned MSI. Packaging fails when that does not close. Every installer then has the GPL texts (`COPYING`, `COPYING.pcaudiolib`), the other eSpeak NG license texts, a `SOURCE.txt` and a `PROVENANCE.json` in `resources/espeak-ng/`. The exact source archives (the upstream tarball, and on Linux the Ubuntu source package with its patches) are downloaded and checked by digest ([`.github/actions/gpl-sources`](.github/actions/gpl-sources/action.yml)) and attached to the release as `gpl-sources` assets. Before an installer is uploaded, [`scripts/release/verify-bundle.ts`](scripts/release/verify-bundle.ts) checks that the notices are in it, that every GPL source resolves, that the data matches its provenance, and that the packaged `espeak-ng` runs.

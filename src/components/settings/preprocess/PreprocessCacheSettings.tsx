@@ -55,7 +55,7 @@ export const PreprocessCacheSettings: React.FC = () => {
             variant="secondary"
             size="sm"
             onClick={() => void clearPreprocessCache()}
-            disabled={disabled || cache?.size_bytes === 0}
+            disabled={disabled}
           >
             {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : null}
             {t(`${C}.clear`)}

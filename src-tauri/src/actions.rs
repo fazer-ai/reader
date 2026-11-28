@@ -69,7 +69,7 @@ static AX_READ_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 #[cfg(target_os = "macos")]
 fn ax_budget_left(limit: std::time::Duration, elapsed: std::time::Duration) -> Option<f32> {
     let left = limit.checked_sub(elapsed)?;
-    (left >= std::time::Duration::from_millis(1)).then(|| left.as_secs_f32())
+    (left >= std::time::Duration::from_millis(1)).then_some(left.as_secs_f32())
 }
 
 /// Whether the focused element belongs to this app (its overlay or

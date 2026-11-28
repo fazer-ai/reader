@@ -1,5 +1,9 @@
 name: "Release"
 
+# Builds every platform from the version in tauri.conf.json and attaches the
+# installers, the signed updater artifacts and latest.json to a draft
+# release. Publishing the draft (not as a prerelease) is what makes
+# releases/latest/download/latest.json, the in-app update feed, point at it.
 on: workflow_dispatch
 
 jobs:
@@ -68,7 +72,8 @@ jobs:
       target: ${{ matrix.target }}
       build-args: ${{ matrix.args }}
       sign-binaries: true
-      asset-prefix: "parrot"
+      asset-prefix: "fazer-ai-reader"
+      require-updater-key: true
       upload-artifacts: false
       release-id: ${{ needs.create-release.outputs.release-id }}
     secrets: inherit

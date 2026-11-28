@@ -511,15 +511,31 @@ enum EntryRead {
     Unusable,
 }
 
-/// Opens `path` only if it is a regular file (a FIFO or a device at a key
-/// is never opened, so a read cannot hang on it). `Err` of kind
+/// Opens `path` only if it is a regular file, never following a symlink.
+/// On Unix the open itself does not block (a FIFO swapped in at a key
+/// after any check is opened without waiting for a writer) and the
+/// descriptor is checked before anything is read. `Err` of kind
 /// `InvalidData` when it is something else.
 fn open_regular(path: &Path) -> std::io::Result<fs::File> {
     let not_regular = || std::io::Error::new(std::io::ErrorKind::InvalidData, "not a regular file");
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(not(unix))]
     if !fs::symlink_metadata(path)?.is_file() {
         return Err(not_regular());
     }
-    let file = fs::File::open(path)?;
+    let file = match options.open(path) {
+        Ok(file) => file,
+        // A symlink at the key (O_NOFOLLOW).
+        #[cfg(unix)]
+        Err(e) if e.raw_os_error() == Some(libc::ELOOP) => return Err(not_regular()),
+        Err(e) => return Err(e),
+    };
     if !file.metadata()?.is_file() {
         return Err(not_regular());
     }
@@ -777,6 +793,41 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_fifo_or_symlink_at_a_key_is_opened_without_waiting_and_refused() {
+        let dir = temp_dir("open-regular");
+        fs::create_dir_all(&dir).unwrap();
+        // A FIFO with no writer: a plain open would block here, whatever
+        // was checked before it.
+        let fifo = dir.join("fifo");
+        let made = std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .is_ok_and(|s| s.success());
+        assert!(made);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let path = fifo.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(open_regular(&path).map(|_| ()).map_err(|e| e.kind()));
+        });
+        let opened = rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("the open waited for a writer");
+        assert_eq!(opened, Err(std::io::ErrorKind::InvalidData));
+        // A symlink to a regular file is not followed.
+        let target = dir.join("target");
+        fs::write(&target, "x").unwrap();
+        let link = dir.join("link");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        assert_eq!(
+            open_regular(&link).map(|_| ()).map_err(|e| e.kind()),
+            Err(std::io::ErrorKind::InvalidData)
+        );
+        assert!(open_regular(&target).is_ok());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn oversized_and_irregular_files_at_a_key_are_never_read_whole() {
         let dir = temp_dir("irregular");
@@ -790,7 +841,7 @@ mod tests {
         fs::write(&big_path, body).unwrap();
         assert_eq!(cache.get(&big), None);
         assert!(!big_path.exists(), "an oversized file is removed");
-        // A FIFO is never opened: the read would wait for a writer.
+        // A FIFO never makes the lookup wait for a writer.
         let fifo = cache_key("fila", &parts("p", "m", ORIGIN));
         let fifo_path = cache.entry_path(&fifo).unwrap();
         let made = std::process::Command::new("mkfifo")

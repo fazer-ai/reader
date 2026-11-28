@@ -3937,6 +3937,7 @@ dependencies = [
  "handy-keys",
  "hound",
  "keyring",
+ "libc",
  "log",
  "once_cell",
  "pulldown-cmark",

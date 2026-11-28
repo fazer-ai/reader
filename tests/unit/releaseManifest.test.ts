@@ -297,11 +297,13 @@ describe("release manifest", () => {
     const assets = d.assets.filter(
       (a) => a.name !== "fazer.ai.reader_1.0.0_arm64_en-US.msi",
     );
-    expect(checkRelease(assets, manifests)).toEqual([
+    const problems = checkRelease(assets, manifests);
+    for (const message of [
       "fazer.ai.reader_1.0.0_x64_en-US.msi in the aarch64-pc-windows-msvc manifest is not an installer of that target",
       "aarch64-pc-windows-msvc has no MSI installer",
       "fazer.ai.reader_1.0.0_x64_en-US.msi is claimed by two manifests",
-    ]);
+    ])
+      expect(problems).toContain(message);
   });
 
   test("two manifests for one target fail", () => {
@@ -320,5 +322,66 @@ describe("release manifest", () => {
         { target: "x86_64-apple-darwin", sources: {}, installers: {} },
       ]),
     ).toEqual(["x86_64-apple-darwin is not a target of the release matrix"]);
+  });
+
+  test("installers with empty source lists, and no source assets, fail", () => {
+    const d = fullDraft();
+    const manifests = d.manifests.map((m) => ({
+      ...m,
+      sources: {},
+      installers: Object.fromEntries(
+        Object.entries(m.installers).map(([n, e]) => [
+          n,
+          { ...e, sources: [] },
+        ]),
+      ),
+    }));
+    const assets = d.assets.filter((a) => !a.name.endsWith(".tar"));
+    const problems = checkRelease(assets, manifests);
+    expect(problems).toContain(
+      "fazer.ai.reader_1.0.0_amd64.deb points at no GPL sources archive of its manifest",
+    );
+    expect(problems).toContain(
+      "fazer.ai.reader_1.0.0_amd64.AppImage points at no AppImage sources archive of its manifest",
+    );
+    expect(problems).toHaveLength(12 + 2);
+  });
+
+  test("an installer must point at an archive its own manifest records", () => {
+    const d = fullDraft();
+    const mac = d.manifests.find((m) => m.target === "aarch64-apple-darwin")!;
+    const manifests = d.manifests.map((m) =>
+      m.target === "x86_64-pc-windows-msvc"
+        ? {
+            ...m,
+            sources: mac.sources,
+            installers: Object.fromEntries(
+              Object.entries(m.installers).map(([n, e]) => [
+                n,
+                { ...e, sources: Object.keys(mac.sources) },
+              ]),
+            ),
+          }
+        : m,
+    );
+    expect(checkRelease(d.assets, manifests)).toEqual([]);
+    // ...is fine when the archive is in its own manifest, but a list that
+    // names an archive its manifest does not record fails:
+    const broken = d.manifests.map((m) =>
+      m.target === "x86_64-pc-windows-msvc"
+        ? {
+            ...m,
+            installers: Object.fromEntries(
+              Object.entries(m.installers).map(([n, e]) => [
+                n,
+                { ...e, sources: Object.keys(mac.sources) },
+              ]),
+            ),
+          }
+        : m,
+    );
+    expect(checkRelease(d.assets, broken)).toContain(
+      "fazer.ai.reader_1.0.0_x64-setup.exe points at no GPL sources archive of its manifest",
+    );
   });
 });

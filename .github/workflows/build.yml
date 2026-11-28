@@ -107,9 +107,9 @@ jobs:
 
       # Each build's sources go to the release as .tar assets named
       # <prefix>_gpl-sources-<digest>.tar (and appimage-sources on Linux),
-      # the digest taken from the archives they hold. The scripts that write
-      # SOURCE.txt and LIBRARIES.txt name them and export
-      # GPL_SOURCES_ASSET / APPIMAGE_SOURCES_ASSET.
+      # the digest being the tar's own SHA-256. scripts/ci/source-asset.ts
+      # packs and names them before SOURCE.txt and LIBRARIES.txt are written,
+      # and exports GPL_SOURCES_ASSET / APPIMAGE_SOURCES_ASSET.
       - name: Name the source assets
         shell: bash
         run: |
@@ -455,8 +455,6 @@ jobs:
           echo "--- espeak-ng dylib references ---"
           otool -L "$DEST/espeak-ng"
 
-          # License texts, SOURCE.txt and PROVENANCE.json next to the binaries.
-          bun scripts/ci/bundle-espeak-licenses.ts "$DEST" "$RUNNER_TEMP/gpl/provenance.json" --release-download "$RELEASE_DOWNLOAD" --asset-prefix "$SOURCE_ASSET_PREFIX" --env-out "$GITHUB_ENV"
 
           # Codesign all bundled binaries with hardened runtime and secure
           # timestamp.  Apple notarization rejects unsigned executables and
@@ -525,7 +523,6 @@ jobs:
             echo "patchelf not available — relying on LD_LIBRARY_PATH at runtime"
           fi
 
-          bun scripts/ci/bundle-espeak-licenses.ts "$DEST" "$RUNNER_TEMP/gpl/provenance.json" --release-download "$RELEASE_DOWNLOAD" --asset-prefix "$SOURCE_ASSET_PREFIX" --env-out "$GITHUB_ENV"
           LD_LIBRARY_PATH="$DEST" "$DEST/espeak-ng" --path=src-tauri/resources -q -x -v pt-br "teste de leitura"
 
       - name: Bundle espeak-ng binary (Windows)
@@ -556,7 +553,7 @@ jobs:
           Write-Host "Bundled espeak-ng from: $($bin.FullName)"
 
       # Own step so Git Bash runs the scripts (a bare `bash` in pwsh can hit WSL).
-      - name: Bundle espeak-ng licenses (Windows)
+      - name: Record espeak-ng provenance (Windows)
         if: contains(inputs.platform, 'windows')
         shell: bash
         run: |
@@ -566,16 +563,26 @@ jobs:
           for f in "$DEST"/*; do FILES+=("$(basename "$f")"); done
           # GPL-3: every copied file comes from the pinned MSI. Fails otherwise.
           bun scripts/ci/espeak-provenance.ts msi "$RUNNER_TEMP/gpl/provenance.json" --msi espeak-ng.msi "${FILES[@]}"
-          bun scripts/ci/bundle-espeak-licenses.ts "$DEST" "$RUNNER_TEMP/gpl/provenance.json" --release-download "$RELEASE_DOWNLOAD" --asset-prefix "$SOURCE_ASSET_PREFIX" --env-out "$GITHUB_ENV"
           "$DEST/espeak-ng.exe" --path=src-tauri/resources -q -x -v pt-br "teste de leitura"
 
-      # The exact GPL sources of this build, packed as its release asset.
+      # The exact GPL sources of this build, packed as a reproducible tar and
+      # named after its SHA-256 (exports GPL_SOURCES_ASSET).
       - name: Collect GPL sources
         uses: ./.github/actions/gpl-sources
         with:
           provenance: ${{ runner.temp }}/gpl/provenance.json
-          out: ${{ runner.temp }}/gpl/sources
-          asset: ${{ runner.temp }}/gpl/${{ env.GPL_SOURCES_ASSET }}
+          out-dir: ${{ runner.temp }}/gpl
+          prefix: ${{ env.SOURCE_ASSET_PREFIX }}
+          kind: gpl-sources
+
+      # License texts, SOURCE.txt (pointing at the asset just named) and
+      # PROVENANCE.json next to the eSpeak NG binaries.
+      - name: Write the eSpeak NG licenses
+        shell: bash
+        run: |
+          set -euo pipefail
+          DEST="src-tauri/resources/espeak-ng"
+          bun scripts/ci/bundle-espeak-licenses.ts "$DEST" "$RUNNER_TEMP/gpl/provenance.json" --asset-url "$RELEASE_DOWNLOAD/$GPL_SOURCES_ASSET"
 
       # scripts/ci/tauri-linux.sh repacks the AppImage inside the build step
       # and needs FUSE for appimagetool. The verifier opens the .rpm with bsdtar.
@@ -601,15 +608,6 @@ jobs:
           # On Linux the AppImage is repacked without libwayland-client.so and
           # with the notices of its libraries, then signed again (see the script).
           tauriScript: ${{ contains(inputs.platform, 'ubuntu') && 'bash scripts/ci/tauri-linux.sh' || '' }}
-
-      - name: Collect AppImage sources
-        if: contains(inputs.platform, 'ubuntu')
-        uses: ./.github/actions/gpl-sources
-        with:
-          provenance: ${{ runner.temp }}/gpl/appimage-provenance.json
-          out: ${{ runner.temp }}/gpl/appimage-sources
-          asset: ${{ runner.temp }}/gpl/${{ env.APPIMAGE_SOURCES_ASSET }}
-          without-espeak-data: "true"
 
       # Every final installer of this build, after all post-processing: the
       # notices are in it, SOURCE.txt points at this build's source asset,

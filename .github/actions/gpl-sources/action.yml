@@ -1,39 +1,35 @@
 name: "GPL sources"
 description: >-
-  Downloads the exact source archives listed in a provenance file (upstream
-  tarballs and, for Debian/Ubuntu, the source package with the distro
-  patches) plus the pinned source of the eSpeak NG data, checks their
-  digests and packs them into one reproducible .tar named after the build. That .tar is
-  uploaded to the release next to the installers whose SOURCE.txt points at
-  it, after verify-bundle.ts checked them together.
+  Makes this build's GPL sources release asset: downloads the exact source
+  archives the eSpeak NG provenance lists (upstream tarballs and, for
+  Debian/Ubuntu, the source package with the distro patches) plus the pinned
+  source of the eSpeak NG data, checks their digests, packs them into a
+  reproducible .tar and names it after the tar's own SHA-256
+  (scripts/ci/source-asset.ts). It exports GPL_SOURCES_ASSET, which the
+  notices written next (SOURCE.txt) point at. The .tar is uploaded to the
+  release next to the installers, after verify-bundle.ts checked them
+  together.
 inputs:
   provenance:
-    description: "provenance.json written by scripts/ci/espeak-provenance.ts or appimage-licenses.ts"
+    description: "provenance.json written by scripts/ci/espeak-provenance.ts"
     required: true
-  out:
-    description: "Directory the sources are downloaded to"
+  out-dir:
+    description: "Directory the .tar is written to"
     required: true
-  asset:
-    description: "Path of the .tar to write; its file name is the release asset name"
+  prefix:
+    description: "The build's asset prefix (app_version_target)"
     required: true
-  without-espeak-data:
-    description: "Leave out the eSpeak NG data source (for the AppImage libraries)"
+  kind:
+    description: "gpl-sources"
     required: false
-    default: "false"
-outputs:
-  asset:
-    description: "Path of the .tar holding the sources, PROVENANCE.json and SHA256SUMS"
-    value: ${{ inputs.asset }}
+    default: "gpl-sources"
 runs:
   using: composite
   steps:
-    - name: Download, verify and pack the sources
+    - name: Download, verify, pack and name the sources
       shell: bash
       run: |
         set -euo pipefail
-        EXTRA=()
-        if [ "${{ inputs.without-espeak-data }}" = "true" ]; then EXTRA+=(--without-espeak-data); fi
-        bun scripts/ci/fetch-gpl-sources.ts "${{ inputs.provenance }}" "${{ inputs.out }}" ${EXTRA[@]+"${EXTRA[@]}"}
-        # Reproducible: the same sources give the same bytes on every rerun.
-        bun scripts/ci/pack-sources.ts "${{ inputs.out }}" "${{ inputs.asset }}"
-        ls -l "${{ inputs.asset }}"
+        bun scripts/ci/source-asset.ts "${{ inputs.provenance }}" \
+          --kind "${{ inputs.kind }}" --prefix "${{ inputs.prefix }}" \
+          --out-dir "${{ inputs.out-dir }}" --env-out "$GITHUB_ENV"

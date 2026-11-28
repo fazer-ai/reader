@@ -8,7 +8,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import {
   checkCoverage,
   debianProvenance,
@@ -16,9 +16,9 @@ import {
   msiProvenance,
   parsePrintUris,
   ProvenanceError,
-  sourceAssetName,
   type Provenance,
 } from "../../scripts/ci/gpl/lib";
+import { packSourceAsset } from "../../scripts/ci/source-asset";
 
 const root = resolve(import.meta.dir, "../..");
 const workflow = readFileSync(
@@ -251,38 +251,55 @@ const RELEASE = "https://github.com/fazer-ai/reader/releases/download/v1.0.0";
 const PREFIX = "fazer-ai-reader_1.0.0_aarch64-apple-darwin";
 
 describe("source asset names", () => {
-  const a = { file: "a.tar.gz", url: "u", digest: "sha256:aa" };
-  const b = { file: "b.tar.gz", url: "u", digest: "sha256:bb" };
+  // A sources directory as fetch-gpl-sources.ts leaves it.
+  const sourcesDir = (packageVersion: string, archive = "upstream bytes") => {
+    const dir = tempDir();
+    writeFileSync(join(dir, "espeak-ng-1.52.0.tar.gz"), archive);
+    writeFileSync(
+      join(dir, "PROVENANCE.json"),
+      `${JSON.stringify({ ...provenance, components: provenance.components.map((c) => ({ ...c, packageVersion })) }, null, 2)}\n`,
+    );
+    return dir;
+  };
+  const named = (
+    dir: string,
+    kind: "gpl-sources" | "appimage-sources" = "gpl-sources",
+  ) => {
+    const out = tempDir();
+    return packSourceAsset(dir, PREFIX, kind, out);
+  };
 
-  test("are named after what the archive holds, so a rerun gets the same name", () => {
-    const name = sourceAssetName(PREFIX, "gpl-sources", [a, b]);
-    expect(name).toMatch(
+  test("are named after the SHA-256 of the packed tar, so a rerun gets the same name", () => {
+    const one = named(sourcesDir("1.52.0"));
+    const two = named(sourcesDir("1.52.0"));
+    expect(one.name).toMatch(
       /^fazer-ai-reader_1\.0\.0_aarch64-apple-darwin_gpl-sources-[0-9a-f]{12}\.tar$/,
     );
-    expect(sourceAssetName(PREFIX, "gpl-sources", [b, a, a])).toBe(name);
+    expect(two.name).toBe(one.name);
+    expect(readFileSync(two.path).equals(readFileSync(one.path))).toBe(true);
+    expect(basename(one.path)).toBe(one.name);
   });
 
-  test("other sources get another name, never overwriting an asset in use", () => {
-    const name = sourceAssetName(PREFIX, "gpl-sources", [a]);
-    expect(
-      sourceAssetName(PREFIX, "gpl-sources", [{ ...a, digest: "sha256:ab" }]),
-    ).not.toBe(name);
-    expect(sourceAssetName(PREFIX, "appimage-sources", [a])).not.toBe(name);
+  test("a formula revision with the same upstream archive gets another name", () => {
+    // Homebrew bumps espeak-ng 1.52.0 to 1.52.0_1: same tarball, other provenance.
+    expect(named(sourcesDir("1.52.0_1")).name).not.toBe(
+      named(sourcesDir("1.52.0")).name,
+    );
+    expect(named(sourcesDir("1.52.0"), "appimage-sources").name).toContain(
+      "_appimage-sources-",
+    );
   });
 });
 
 describe("bundle-espeak-licenses.ts", () => {
-  const bundle = (
-    files: string[],
-    extra = ["--release-download", RELEASE, "--asset-prefix", PREFIX],
-  ) => {
+  const ASSET_URL = `${RELEASE}/${PREFIX}_gpl-sources-0123456789ab.tar`;
+  const bundle = (files: string[], extra = ["--asset-url", ASSET_URL]) => {
     const dir = tempDir();
     const dest = join(dir, "espeak-ng");
     mkdirSync(dest);
     for (const f of files) writeFileSync(join(dest, f), "");
     const prov = join(dir, "provenance.json");
     writeFileSync(prov, JSON.stringify(provenance));
-    const env = join(dir, "github-env");
     const result = Bun.spawnSync(
       [
         "bun",
@@ -290,17 +307,16 @@ describe("bundle-espeak-licenses.ts", () => {
         dest,
         prov,
         ...extra,
-        ...(extra.length > 0 ? ["--env-out", env] : []),
       ],
       {
         stderr: "pipe",
       },
     );
-    return { dest, result, env };
+    return { dest, result };
   };
 
   test("writes the license texts, SOURCE.txt and PROVENANCE.json", () => {
-    const { dest, result, env } = bundle([
+    const { dest, result } = bundle([
       "espeak-ng",
       "libespeak-ng.1.dylib",
       "libpcaudio.0.dylib",
@@ -319,17 +335,11 @@ describe("bundle-espeak-licenses.ts", () => {
     );
     expect(source).toContain(`sha256:${"ab".repeat(32)}`);
     expect(source).toContain("install_name_tool");
-    // The release asset of this build holds the sources, data included,
-    // and is named after them. The workflow gets the name through GITHUB_ENV.
+    // The release asset of this build holds the sources, data included.
     const data = JSON.parse(
       readFileSync(join(root, "licenses/espeak-ng-data/source.json"), "utf8"),
     );
-    const asset = sourceAssetName(PREFIX, "gpl-sources", [
-      ...provenance.components.flatMap((c) => c.sources),
-      data,
-    ]);
-    expect(source).toContain(`${RELEASE}/${asset}`);
-    expect(readFileSync(env, "utf8")).toBe(`GPL_SOURCES_ASSET=${asset}\n`);
+    expect(source).toContain(ASSET_URL);
     expect(source).toContain(`eSpeak NG data ${data.version}`);
     expect(source).toContain(data.url);
     expect(source).toContain(data.digest);
@@ -389,13 +399,25 @@ describe("build.yml", () => {
     for (const [name, origin] of [
       ["Bundle espeak-ng binary (macOS)", "homebrew"],
       ["Bundle espeak-ng binary (Ubuntu)", "debian"],
-      ["Bundle espeak-ng licenses (Windows)", "msi"],
+      ["Record espeak-ng provenance (Windows)", "msi"],
     ]) {
       const s = step(name);
       expect(s).toContain(`espeak-provenance.ts ${origin}`);
-      expect(s).toContain("bundle-espeak-licenses.ts");
+      // The notices are written after the sources tar exists and is named.
+      expect(s).not.toContain("bundle-espeak-licenses.ts");
       expect(s).toMatch(/espeak-ng(\.exe)?" --path=src-tauri\/resources/);
     }
+    const order = [
+      "Record espeak-ng provenance (Windows)",
+      "Collect GPL sources",
+      "Write the eSpeak NG licenses",
+      "Build with Tauri",
+    ].map((n) => steps.findIndex((s) => s.includes(`- name: ${n}`)));
+    expect(order.every((i) => i >= 0)).toBe(true);
+    expect([...order].sort((a, b) => a - b)).toEqual(order);
+    expect(step("Write the eSpeak NG licenses")).toContain(
+      'bundle-espeak-licenses.ts "$DEST" "$RUNNER_TEMP/gpl/provenance.json" --asset-url "$RELEASE_DOWNLOAD/$GPL_SOURCES_ASSET"',
+    );
     expect(step("Bundle espeak-ng binary (Ubuntu)")).toContain("deb-src");
     expect(step("Bundle espeak-ng binary (Windows)")).toContain(
       "ESPEAK_MSI_SHA256",
@@ -406,11 +428,10 @@ describe("build.yml", () => {
 
   test("every installer is finished and verified before anything is uploaded", () => {
     const order = [
-      "Bundle espeak-ng licenses (Windows)",
+      "Record espeak-ng provenance (Windows)",
       "Collect GPL sources",
       "Install FUSE for AppImage processing",
       "Build with Tauri",
-      "Collect AppImage sources",
       "Verify every installer",
       "Upload to the release",
       "Upload artifacts (macOS)",
@@ -544,21 +565,19 @@ describe("build.yml", () => {
       "SOURCE_ASSET_PREFIX=fazer-ai-reader_${VERSION}_${TARGET}",
     );
     expect(names).toContain("releases/download/v${VERSION}");
-    for (const s of [
-      "Bundle espeak-ng binary (macOS)",
-      "Bundle espeak-ng binary (Ubuntu)",
-      "Bundle espeak-ng licenses (Windows)",
-    ])
-      expect(step(s)).toContain(
-        '--release-download "$RELEASE_DOWNLOAD" --asset-prefix "$SOURCE_ASSET_PREFIX" --env-out "$GITHUB_ENV"',
-      );
+    const collect = step("Collect GPL sources");
+    expect(collect).toContain("uses: ./.github/actions/gpl-sources");
+    expect(collect).toContain("prefix: ${{ env.SOURCE_ASSET_PREFIX }}");
+    expect(collect).toContain("kind: gpl-sources");
     const action = readFileSync(
       join(root, ".github/actions/gpl-sources/action.yml"),
       "utf8",
     );
+    // The action packs the tar, names it by its SHA-256 and exports the name.
+    expect(action).toContain("source-asset.ts");
+    expect(action).toContain("--env-out");
     expect(action).not.toContain("upload-artifact");
     expect(action).not.toContain("retention-days");
-    expect(action).toContain("pack-sources.ts");
     expect(action).not.toContain("tar -cf");
   });
 
@@ -574,23 +593,24 @@ describe("build.yml", () => {
       expect(i, needle).toBeGreaterThan(0);
       return i;
     };
-    const inventory = 'bun "$root/scripts/ci/appimage-licenses.ts"';
+    // Inventory, then the sources tar (named by its SHA-256), then the
+    // notices that point at it, then the repack, then the signature.
+    const inventory = 'bun "$root/scripts/ci/appimage-licenses.ts" inventory';
+    const asset = 'bun "$root/scripts/ci/source-asset.ts"';
+    const notices = 'bun "$root/scripts/ci/appimage-licenses.ts" notices';
     expect(at("--appimage-extract")).toBeLessThan(at(inventory));
-    expect(at(inventory)).toBeLessThan(at('"./$tool" --no-appstream'));
-    // The updater signature is made after the notices are in.
+    expect(at(inventory)).toBeLessThan(at(asset));
+    expect(at(asset)).toBeLessThan(at(notices));
+    expect(at(notices)).toBeLessThan(at('"./$tool" --no-appstream'));
     expect(at('"./$tool" --no-appstream')).toBeLessThan(
       at("bun tauri signer sign"),
     );
-    expect(post).toContain('--release-download "${RELEASE_DOWNLOAD:?}"');
-    expect(post).toContain('--asset-prefix "${SOURCE_ASSET_PREFIX:?}"');
+    expect(post).toContain('--prefix "${SOURCE_ASSET_PREFIX:?}"');
+    expect(post).toContain("--kind appimage-sources");
+    expect(post).toContain("--without-espeak-data");
     expect(post).toContain('--env-out "${GITHUB_ENV:?}"');
-    const sources = step("Collect AppImage sources");
-    expect(sources).toContain("uses: ./.github/actions/gpl-sources");
-    expect(sources).toContain('without-espeak-data: "true"');
-    expect(sources).toContain("APPIMAGE_SOURCES_ASSET");
-    expect(steps.indexOf(sources)).toBeLessThan(
-      steps.findIndex((s) => s.includes("- name: Verify every installer")),
-    );
+    expect(post).toContain('--asset-url "${RELEASE_DOWNLOAD:?}/$asset"');
+    expect(workflow).not.toContain("- name: Collect AppImage sources");
   });
 
   test("building and publishing a release never run at the same time", () => {

@@ -143,12 +143,14 @@ export function checkRelease(assets: Asset[], manifests: Manifest[]): string[] {
   }
   const byName = new Map(assets.map((a) => [a.name, a]));
   const described = new Map<string, Manifest["installers"][string]>();
+  const ownerOf = new Map<string, Manifest>();
   const recordedSources = new Map<string, string>();
   for (const m of manifests) {
     for (const [installer, entry] of Object.entries(m.installers)) {
       if (described.has(installer))
         problems.push(`${installer} is claimed by two manifests`);
       described.set(installer, entry);
+      ownerOf.set(installer, m);
     }
     for (const [source, digest] of Object.entries(m.sources ?? {})) {
       const known = recordedSources.get(source);
@@ -172,6 +174,27 @@ export function checkRelease(assets: Asset[], manifests: Manifest[]): string[] {
       problems.push(`${a.name} is not in any sources manifest`);
   }
   for (const [installer, entry] of described) {
+    // One GPL sources tar per installer, and one AppImage sources tar per
+    // AppImage, recorded (with its SHA-256) in the same target's manifest.
+    const recorded = ownerOf.get(installer)?.sources ?? {};
+    const required: Array<[string, RegExp]> = [
+      ["GPL", /_gpl-sources(-[0-9a-f]+)?\.tar$/],
+    ];
+    if (installer.endsWith(".AppImage"))
+      required.push(["AppImage", /_appimage-sources(-[0-9a-f]+)?\.tar$/]);
+    for (const [label, pattern] of required) {
+      const found = entry.sources.filter(
+        (s) => pattern.test(s) && s in recorded,
+      ).length;
+      if (found === 0)
+        problems.push(
+          `${installer} points at no ${label} sources archive of its manifest`,
+        );
+      else if (found > 1)
+        problems.push(
+          `${installer} points at ${found} ${label} sources archives`,
+        );
+    }
     const asset = byName.get(installer);
     if (!asset) {
       problems.push(

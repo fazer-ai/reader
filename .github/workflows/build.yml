@@ -694,7 +694,7 @@ jobs:
           done < "$RUNNER_TEMP/installers.txt"
           MANIFEST="$RUNNER_TEMP/gpl/${SOURCE_ASSET_PREFIX}_sources.json"
           bun scripts/release/release-manifest.ts write --out "$MANIFEST" \
-            --gpl "$GPL_SOURCES_ASSET" ${APPIMAGE[@]+"${APPIMAGE[@]}"} "${INSTALLERS[@]}"
+            --target "${{ inputs.target }}" --gpl "$GPL_SOURCES_ASSET" ${APPIMAGE[@]+"${APPIMAGE[@]}"} "${INSTALLERS[@]}"
           bun scripts/release/upload-assets.ts --repo "$REPO" --release-id "$RELEASE_ID" "$MANIFEST"
 
           bun scripts/release/upload-assets.ts --repo "$REPO" --release-id "$RELEASE_ID" \

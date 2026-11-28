@@ -528,6 +528,9 @@ describe("build.yml", () => {
     const upload = step("Upload to the release");
     expect(upload).toContain('_${ARCH%%-*}.app.tar.gz"');
     expect(upload).toContain('SIGNATURES+=("$f.sig")');
+    expect(upload).toContain(
+      'release-manifest.ts write --out "$MANIFEST" \\\n            --target "${{ inputs.target }}"',
+    );
   });
 
   test("the GPL sources become a release asset named after the build", () => {

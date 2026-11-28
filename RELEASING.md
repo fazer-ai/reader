@@ -65,9 +65,9 @@ Every installer carries eSpeak NG (GPL-3.0-or-later), and the AppImage carries L
 
 - `fazer-ai-reader_<version>_<target>_gpl-sources-<digest>.tar`: the eSpeak NG and pcaudiolib source archives of that build and the pinned source of the eSpeak NG data. `resources/espeak-ng/SOURCE.txt` in each installer points at it.
 - `fazer-ai-reader_<version>_<target>_appimage-sources-<digest>.tar` (Linux): the Ubuntu source packages of every library in the AppImage. `usr/share/doc/fazer-ai-reader/appimage/LIBRARIES.txt` inside the AppImage points at it.
-- `fazer-ai-reader_<version>_<target>_sources.json`: which installer points at which archive.
+- `fazer-ai-reader_<version>_<target>_sources.json`: the build's target and, for each verified installer, its SHA-256 and the archives it points at.
 
-The digest in the name comes from the archives inside, so a rerun with the same sources keeps the asset already in the draft and a rerun with different ones adds a new asset, never replacing one an installer points at. The Release workflow ends with a `check-sources` job, and the Publish release workflow runs the same check before publishing.
+The digest in the name comes from the archives inside, so a rerun with the same sources keeps the asset already in the draft and a rerun with different ones adds a new asset, never replacing one an installer points at. The Release workflow ends with a `check-sources` job, and the Publish release workflow runs the same check before publishing: every target of the release matrix has a manifest with each installer format it builds, every installer is fully uploaded and has the SHA-256 its manifest recorded (GitHub's asset digest), and every archive it points at is fully uploaded.
 
 ## Caches
 

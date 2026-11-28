@@ -95,6 +95,35 @@ fn run_passes(text: &str) -> String {
     s
 }
 
+/// Byte spans of `text` the normalizer reads as one piece: an amount and
+/// its currency, a number and its unit, a written date, the word that makes
+/// an hour a clock time and the hour, a number and the noun it agrees with.
+/// The chunker never cuts inside one, or each chunk would read half of it.
+pub fn protected_spans(text: &str) -> Vec<(usize, usize)> {
+    static SPANS: Lazy<Vec<Regex>> = Lazy::new(|| {
+        let clock = CLOCK_WORDS.join("|");
+        let nouns = FEMININE_NOUNS.join("|");
+        vec![
+            re(AMOUNT_PATTERN),
+            re(BARE_CURRENCY_PATTERN),
+            re(&unit_amount_pattern()),
+            re(&dimension_pattern()),
+            re(&format!(r"({NUM})\s?%")),
+            re(WRITTEN_DATE_PATTERN),
+            re(&format!(
+                r"(?i)\b(?:{clock})\s+\d{{1,2}}(?:h\d{{2}}|h|:\d{{2}})"
+            )),
+            re(&format!(r"(?i)\b(?:{NUM})\s+(?:{nouns})\b")),
+        ]
+    });
+    let mut spans: Vec<(usize, usize)> = SPANS
+        .iter()
+        .flat_map(|regex| regex.find_iter(text).map(|m| (m.start(), m.end())))
+        .collect();
+    spans.sort_unstable();
+    spans
+}
+
 // ---------------------------------------------------------------- shield
 
 /// Text the passes must not rewrite (a dictionary term, an amount too big
@@ -786,14 +815,14 @@ fn roman_numerals(text: &str) -> String {
 
 // ---------------------------------------------------------------- money
 
+/// A signed amount with its currency and an optional scale ("R$ -1,5 mi").
+const AMOUNT_PATTERN: &str = r"(-\s?)?(R\$|US\$|U\$|€|\$)\s?(-\s?)?(\d[\d.,]*\d|\d)(?:\s?(mi|milhão|milhões|milhao|milhoes|bi|bilhão|bilhões|bilhao|bilhoes|tri|trilhão|trilhões|mil)\b)?";
+/// A currency symbol without digits, as in a table header ("R$ mil").
+const BARE_CURRENCY_PATTERN: &str = r"(R\$|US\$|U\$|€)\s?(mil|milhões|milhão|bilhões|bilhão)?\b";
+
 fn money(text: &str) -> String {
-    static AMOUNT: Lazy<Regex> = Lazy::new(|| {
-        re(
-            r"(-\s?)?(R\$|US\$|U\$|€|\$)\s?(-\s?)?(\d[\d.,]*\d|\d)(?:\s?(mi|milhão|milhões|milhao|milhoes|bi|bilhão|bilhões|bilhao|bilhoes|tri|trilhão|trilhões|mil)\b)?",
-        )
-    });
-    static BARE: Lazy<Regex> =
-        Lazy::new(|| re(r"(R\$|US\$|U\$|€)\s?(mil|milhões|milhão|bilhões|bilhão)?\b"));
+    static AMOUNT: Lazy<Regex> = Lazy::new(|| re(AMOUNT_PATTERN));
+    static BARE: Lazy<Regex> = Lazy::new(|| re(BARE_CURRENCY_PATTERN));
     let text = replace_caps(text, &AMOUNT, |text, c| {
         let m = c.get(0)?;
         let symbol = c.get(2)?;
@@ -1035,6 +1064,16 @@ fn unit_names(symbol: &str) -> Option<(&'static str, &'static str)> {
         .map(|(_, one, many)| (*one, *many))
 }
 
+/// A number and its unit ("12,5 km/h", "-3 °C").
+fn unit_amount_pattern() -> String {
+    format!(r"(-?)({NUM})\s?({})", unit_pattern())
+}
+
+/// Two numbers and an optional unit ("4x5 m").
+fn dimension_pattern() -> String {
+    format!(r"\b({NUM})\s?[x×]\s?({NUM})(?:\s?({}))?", unit_pattern())
+}
+
 fn unit_pattern() -> String {
     let alternatives: Vec<String> = UNITS
         .iter()
@@ -1044,7 +1083,7 @@ fn unit_pattern() -> String {
 }
 
 fn units(text: &str) -> String {
-    static UNIT: Lazy<Regex> = Lazy::new(|| re(&format!(r"(-?)({NUM})\s?({})", unit_pattern())));
+    static UNIT: Lazy<Regex> = Lazy::new(|| re(&unit_amount_pattern()));
     replace_caps(text, &UNIT, |text, c| {
         let m = c.get(0)?;
         let before = char_before(text, m.start());
@@ -1077,12 +1116,7 @@ fn units(text: &str) -> String {
 
 /// "4x5 m" is "quatro por cinco metros".
 fn dimensions(text: &str) -> String {
-    static DIM: Lazy<Regex> = Lazy::new(|| {
-        re(&format!(
-            r"\b({NUM})\s?[x×]\s?({NUM})(?:\s?({}))?",
-            unit_pattern()
-        ))
-    });
+    static DIM: Lazy<Regex> = Lazy::new(|| re(&dimension_pattern()));
     replace_caps(text, &DIM, |text, c| {
         let m = c.get(0)?;
         if glued_to_number(text, m.start(), c.get(2)?.end())
@@ -1167,11 +1201,14 @@ fn month_number(word: &str) -> Option<u64> {
     u64::try_from(index + 1).ok()
 }
 
+/// "12 de ago. de 2026", "3 março 2026".
+const WRITTEN_DATE_PATTERN: &str =
+    r"\b(\d{1,2})(?:\s+de)?\s+(\p{L}{3,9})(\.)?(?:\s+de)?\s+(\d{4})\b";
+
 fn dates(text: &str) -> String {
     static NUMERIC: Lazy<Regex> = Lazy::new(|| re(r"\b(\d{1,2})/(\d{1,2})/(\d{4})\b"));
     static ISO: Lazy<Regex> = Lazy::new(|| re(r"\b(\d{4})-(\d{2})-(\d{2})\b"));
-    static WRITTEN: Lazy<Regex> =
-        Lazy::new(|| re(r"\b(\d{1,2})(?:\s+de)?\s+(\p{L}{3,9})(\.)?(?:\s+de)?\s+(\d{4})\b"));
+    static WRITTEN: Lazy<Regex> = Lazy::new(|| re(WRITTEN_DATE_PATTERN));
     // A day the month does not have ("31/02/2026") is not a date to read:
     // kept whole, so no later rule reads it as numbers.
     let text = replace_caps(text, &NUMERIC, |_, c| {

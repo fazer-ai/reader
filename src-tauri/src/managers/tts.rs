@@ -1242,6 +1242,7 @@ fn segment_source(
         shorten_first_chunk,
         limits,
         text_rules.dictionary(),
+        text_rules.pt_br(),
     ));
     // Start preprocessing right away, so the first (short) chunk is
     // rewritten while the audio output opens. The pipeline stays at most
@@ -3619,16 +3620,18 @@ fn push_ramped_chunk(
 
 #[cfg(test)]
 fn split_text_for_playback(text: &str, shorten_first_chunk: bool) -> Vec<String> {
-    split_text_with_limits(text, shorten_first_chunk, BUFFERED_CHUNK_LIMITS, &[])
+    split_text_with_limits(text, shorten_first_chunk, BUFFERED_CHUNK_LIMITS, &[], false)
 }
 
 /// Splits `text` into the chunks of a read with `limits`, never inside a
-/// term of the pronunciation dictionary (`protected`) or a dotted token.
+/// term of the pronunciation dictionary (`protected`), a dotted token or,
+/// when `pt_br`, a span the pt-BR normalizer reads as one piece.
 fn split_text_with_limits(
     text: &str,
     shorten_first_chunk: bool,
     limits: ChunkLimits,
     protected: &[crate::pronunciation::PronunciationRule],
+    pt_br: bool,
 ) -> Vec<String> {
     let normalized = normalize_text_whitespace(text);
     if normalized.is_empty() {
@@ -3636,7 +3639,12 @@ fn split_text_with_limits(
     }
     // The splitters only cut at punctuation and spaces, so those characters
     // are masked inside protected spans and restored in each chunk.
-    let Some((masked, spans)) = mask_protected_spans(&normalized, protected) else {
+    let extra = if pt_br {
+        crate::pt_br_normalizer::protected_spans(&normalized)
+    } else {
+        Vec::new()
+    };
+    let Some((masked, spans)) = mask_protected_spans(&normalized, protected, extra) else {
         return split_normalized(&normalized, shorten_first_chunk, limits, &Protected::NONE);
     };
     let guard = Protected {
@@ -3655,19 +3663,26 @@ const MASK_BASE: u32 = 0xE000;
 const MASK_TARGETS: [char; 11] = ['.', ',', ';', ':', '!', '?', '…', ')', ']', ' ', '-'];
 
 /// `text` with the cut points inside protected spans replaced by stand-ins:
-/// the terms of the dictionary rules, and the inner dots of dotted tokens
+/// the terms of the dictionary rules, the `extra` spans, and the inner dots of dotted tokens
 /// (`fazer.ai`, `U.S.A.`, `3.5`, `e.g.`). `None` when there is nothing to
 /// protect, or when the text already holds a stand-in character.
 fn mask_protected_spans(
     text: &str,
     rules: &[crate::pronunciation::PronunciationRule],
+    extra: Vec<(usize, usize)>,
 ) -> Option<(String, Vec<(usize, usize)>)> {
     if text.chars().any(|c| unmask_char(c) != c) {
         return None;
     }
     let mut protect = vec![false; text.len()];
-    // Whole spans no cut may fall inside, in `text`'s offsets.
+    // Whole spans no cut may fall inside, in `text`'s offsets: dictionary
+    // terms and, in a pt-BR read, what the normalizer reads together.
     let mut spans = crate::pronunciation::match_spans(text, rules);
+    spans.extend(
+        extra
+            .into_iter()
+            .filter(|(start, end)| start < end && *end <= text.len()),
+    );
     for (start, end) in &spans {
         protect[*start..*end].iter_mut().for_each(|p| *p = true);
     }
@@ -4179,8 +4194,13 @@ mod tests {
                     "e depois mais texto para ler em voz alta, com calma. ".repeat(6)
                 );
                 for shorten in [true, false] {
-                    let chunks =
-                        split_text_with_limits(&text, shorten, BUFFERED_CHUNK_LIMITS, &rules);
+                    let chunks = split_text_with_limits(
+                        &text,
+                        shorten,
+                        BUFFERED_CHUNK_LIMITS,
+                        &rules,
+                        false,
+                    );
                     assert!(
                         chunks.iter().any(|c| c.contains(token)),
                         "{token:?} split at pad {pad}: {chunks:?}"
@@ -4203,7 +4223,8 @@ mod tests {
         assert_eq!(term.find('C'), Some(318));
         for (text, token) in [(&decimal, "2.0"), (&term, "C++Builder")] {
             for shorten in [true, false] {
-                let chunks = split_text_with_limits(text, shorten, BUFFERED_CHUNK_LIMITS, &rules);
+                let chunks =
+                    split_text_with_limits(text, shorten, BUFFERED_CHUNK_LIMITS, &rules, false);
                 assert!(
                     chunks.iter().any(|c| c.contains(token)),
                     "{token:?} split: {chunks:?}"
@@ -4211,6 +4232,52 @@ mod tests {
                 assert_eq!(chunks.concat(), *text);
             }
         }
+    }
+
+    /// In a pt-BR read, what the normalizer reads together never straddles
+    /// two chunks: currency and amount, number and unit, the word that
+    /// makes an hour a clock time, a number and the noun it agrees with.
+    #[test]
+    fn pt_br_chunks_keep_normalization_spans_whole() {
+        let cases = [
+            ("R$ 10", "dez reais"),
+            ("R$ -10,50", "menos dez reais e cinquenta centavos"),
+            ("12,5 km/h", "doze vírgula cinco quilômetros por hora"),
+            ("4 x 5 m", "quatro por cinco metros"),
+            ("às 14h30", "às catorze e trinta"),
+            ("das 9h", "das nove horas"),
+            ("2 pessoas", "duas pessoas"),
+            (
+                "12 de ago. de 2026",
+                "doze de agosto de dois mil e vinte e seis",
+            ),
+        ];
+        let rules = crate::text_rules::TextRules::none().normalizing_pt_br(true);
+        for (token, spoken) in cases {
+            for pad in 150..165 {
+                let text = format!("{}{token} e fim.", "a ".repeat(pad));
+                for shorten in [true, false] {
+                    let chunks =
+                        split_text_with_limits(&text, shorten, BUFFERED_CHUNK_LIMITS, &[], true);
+                    assert!(
+                        chunks.iter().any(|c| c.contains(token)),
+                        "{token:?} split at pad {pad}: {chunks:?}"
+                    );
+                    let read: Vec<String> = chunks
+                        .iter()
+                        .map(|c| crate::text_rules::apply_text_rules(c, &rules))
+                        .collect();
+                    assert!(
+                        read.iter().any(|c| c.contains(spoken)),
+                        "{token:?} read apart at pad {pad}: {read:?}"
+                    );
+                }
+            }
+        }
+        // Without pt-BR the same text may be cut anywhere a space allows.
+        let text = format!("{}R$ 10 e fim.", "a ".repeat(159));
+        let plain = split_text_with_limits(&text, false, BUFFERED_CHUNK_LIMITS, &[], false);
+        assert!(plain.iter().any(|c| c.ends_with("R$")), "{plain:?}");
     }
 
     /// Dotted tokens with several dots (`1.2.3`) give overlapping spans
@@ -4222,7 +4289,8 @@ mod tests {
             let text = format!("{}{token}{}", "x".repeat(319), "b".repeat(60));
             assert_eq!(text.find('.'), Some(320));
             for shorten in [true, false] {
-                let chunks = split_text_with_limits(&text, shorten, BUFFERED_CHUNK_LIMITS, &[]);
+                let chunks =
+                    split_text_with_limits(&text, shorten, BUFFERED_CHUNK_LIMITS, &[], false);
                 assert!(
                     chunks.iter().any(|c| c.contains(token)),
                     "{token:?} split: {chunks:?}"
@@ -4768,8 +4836,8 @@ mod tests {
     #[test]
     fn streaming_keeps_the_ramp_then_takes_whole_sentences() {
         let text = prose();
-        let streaming = split_text_with_limits(&text, true, STREAMING_CHUNK_LIMITS, &[]);
-        let buffered = split_text_with_limits(&text, true, BUFFERED_CHUNK_LIMITS, &[]);
+        let streaming = split_text_with_limits(&text, true, STREAMING_CHUNK_LIMITS, &[], false);
+        let buffered = split_text_with_limits(&text, true, BUFFERED_CHUNK_LIMITS, &[], false);
         assert_eq!(words(&streaming.join(" ")), words(&text));
         // Same short first chunk.
         assert_eq!(streaming[0], buffered[0]);
@@ -4804,18 +4872,18 @@ mod tests {
         // chars are two chunks with the buffered limits, one when streaming.
         let pair = format!("{} {}", sentence(1, 170), sentence(2, 170));
         assert_eq!(
-            split_text_with_limits(&pair, false, BUFFERED_CHUNK_LIMITS, &[]).len(),
+            split_text_with_limits(&pair, false, BUFFERED_CHUNK_LIMITS, &[], false).len(),
             2
         );
         assert_eq!(
-            split_text_with_limits(&pair, false, STREAMING_CHUNK_LIMITS, &[]),
+            split_text_with_limits(&pair, false, STREAMING_CHUNK_LIMITS, &[], false),
             vec![pair.clone()]
         );
         // A 400-char sentence: cut by the buffered limits, whole when streaming.
         let long = sentence(3, 400);
-        assert!(split_text_with_limits(&long, false, BUFFERED_CHUNK_LIMITS, &[]).len() > 1);
+        assert!(split_text_with_limits(&long, false, BUFFERED_CHUNK_LIMITS, &[], false).len() > 1);
         assert_eq!(
-            split_text_with_limits(&long, false, STREAMING_CHUNK_LIMITS, &[]),
+            split_text_with_limits(&long, false, STREAMING_CHUNK_LIMITS, &[], false),
             vec![long.clone()]
         );
     }
@@ -4825,8 +4893,13 @@ mod tests {
         let long_sentence = "palavra ".repeat(300);
         let text = format!("{long_sentence}. Uma frase curta no fim.");
         for shorten_first_chunk in [true, false] {
-            let chunks =
-                split_text_with_limits(&text, shorten_first_chunk, STREAMING_CHUNK_LIMITS, &[]);
+            let chunks = split_text_with_limits(
+                &text,
+                shorten_first_chunk,
+                STREAMING_CHUNK_LIMITS,
+                &[],
+                false,
+            );
             assert_eq!(words(&chunks.join(" ")), words(&text));
             for chunk in chunks {
                 assert!(

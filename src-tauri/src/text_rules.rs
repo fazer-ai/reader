@@ -34,6 +34,12 @@ impl TextRules {
         self
     }
 
+    /// Whether the read is normalized as pt-BR (the chunker then keeps what
+    /// the normalizer reads together whole).
+    pub fn pt_br(&self) -> bool {
+        self.pt_br
+    }
+
     /// The dictionary rules of the read (the chunker keeps their terms whole).
     pub fn dictionary(&self) -> &[PronunciationRule] {
         &self.dictionary

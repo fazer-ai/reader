@@ -654,6 +654,7 @@ fn normalized_chunks(text: &str) -> Vec<String> {
         true,
         STREAMING_CHUNK_LIMITS,
         &[],
+        false,
     )
 }
 

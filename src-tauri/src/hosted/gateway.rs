@@ -273,8 +273,14 @@ impl Gateway {
     }
 
     /// The Checkout page's URL. When more than one plan is for sale, the
-    /// first one the gateway lists (the smallest) is bought.
-    pub async fn checkout(&self, access_token: &str) -> Result<String, HostedError> {
+    /// first one the gateway lists (the smallest) is bought. `still_current`
+    /// is asked before that second request, after the plans were read: a
+    /// session that ended meanwhile opens no Checkout.
+    pub async fn checkout(
+        &self,
+        access_token: &str,
+        still_current: impl Fn() -> bool,
+    ) -> Result<String, HostedError> {
         match self.checkout_once(access_token, None).await {
             Err(Ok(Refused {
                 code: Some(code), ..
@@ -285,6 +291,9 @@ impl Gateway {
                     .into_iter()
                     .find(|p| p.for_sale)
                     .ok_or(HostedError::BillingUnavailable)?;
+                if !still_current() {
+                    return Err(HostedError::SignedOut);
+                }
                 self.checkout_once(access_token, Some(&plan.id))
                     .await
                     .map_err(|refused| match refused {
@@ -594,7 +603,7 @@ mod tests {
                 json!({"error":{"code":"plan_required","type":"x","message":"m"}}),
             ),
         });
-        let url = gateway(&server).checkout("at").await.unwrap();
+        let url = gateway(&server).checkout("at", || true).await.unwrap();
         assert_eq!(url, "https://checkout.stripe.com/c/pay/x");
         assert_eq!(
             server.paths(),
@@ -604,6 +613,28 @@ mod tests {
                 "POST /api/v1/billing/checkout"
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn a_session_that_ended_while_plans_were_read_opens_no_checkout() {
+        let server = TestServer::start(|r| match r.path.as_str() {
+            "/api/v1/plans" => Reply::json(
+                200,
+                json!({"object":"list","data":[{"id":"2","name":"b","monthly_seconds":2,"for_sale":true}]}),
+            ),
+            _ => Reply::json(
+                400,
+                json!({"error":{"code":"plan_required","type":"x","message":"m"}}),
+            ),
+        });
+        let err = gateway(&server).checkout("at", || false).await.unwrap_err();
+        assert_eq!(err, HostedError::SignedOut);
+        let checkouts = server
+            .paths()
+            .into_iter()
+            .filter(|p| p == "POST /api/v1/billing/checkout")
+            .count();
+        assert_eq!(checkouts, 1);
     }
 
     #[tokio::test]
@@ -626,7 +657,7 @@ mod tests {
             let err = if code == "no_customer" {
                 gw.portal("at").await.unwrap_err()
             } else {
-                gw.checkout("at").await.unwrap_err()
+                gw.checkout("at", || true).await.unwrap_err()
             };
             assert_eq!(err, expected, "{code}");
         }
@@ -636,7 +667,7 @@ mod tests {
     async fn a_gateway_without_billing_routes_is_billing_unavailable() {
         let server = TestServer::start(|_| Reply::json(404, json!({"error":"Not found"})));
         assert_eq!(
-            gateway(&server).checkout("at").await.unwrap_err(),
+            gateway(&server).checkout("at", || true).await.unwrap_err(),
             HostedError::BillingUnavailable
         );
     }

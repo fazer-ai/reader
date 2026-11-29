@@ -584,7 +584,7 @@ export const HostedVoiceSettings: React.FC = () => {
           {renderBalance()}
           <div className="flex flex-col gap-1">
             <span className="text-sm font-medium">{t(`${HV}.voice`)}</span>
-            {voices.length > 0 ? (
+            {voices.length > 0 && (
               <Dropdown
                 className="w-64"
                 options={voices.map((v) => ({
@@ -595,19 +595,20 @@ export const HostedVoiceSettings: React.FC = () => {
                 onSelect={(value) => void handleVoice(value)}
                 disabled={busy !== null}
               />
-            ) : voicesError ? (
-              // The same failure as the balance's is said once, there.
-              voicesError.code !== usageError?.code && (
-                <p className="text-sm text-red-400 break-words" role="alert">
-                  {t(errorKey(voicesError.code), voicesError.params)}
-                </p>
-              )
-            ) : (
-              // "No voices" only once the catalog answered empty.
-              voicesGeneration.current === generation.current && (
-                <p className="text-sm text-text/50">{t(`${HV}.noVoices`)}</p>
-              )
             )}
+            {voicesError
+              ? // Also next to a list already loaded, and said once when it
+                // is the balance's own failure.
+                voicesError.code !== usageError?.code && (
+                  <p className="text-sm text-red-400 break-words" role="alert">
+                    {t(errorKey(voicesError.code), voicesError.params)}
+                  </p>
+                )
+              : voices.length === 0 &&
+                // "No voices" only once the catalog answered empty.
+                voicesGeneration.current === generation.current && (
+                  <p className="text-sm text-text/50">{t(`${HV}.noVoices`)}</p>
+                )}
           </div>
         </div>
       )}

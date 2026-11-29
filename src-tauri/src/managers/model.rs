@@ -990,6 +990,11 @@ impl ModelManager {
 
     pub fn delete_model(&self, model_id: &str) -> Result<()> {
         debug!("ModelManager: delete_model called for: {}", model_id);
+        // By id, whatever the list says now: these directories hold the
+        // remote server's config and the fazer.ai account, never a download.
+        if is_protected_dir(model_id) {
+            anyhow::bail!("{model_id} is not a downloaded model and is never deleted");
+        }
 
         let model_info = {
             let models = self.available_models.lock().unwrap();
@@ -1208,6 +1213,12 @@ fn openai_compatible_entry() -> ModelInfo {
         is_custom: true,
         components: Vec::new(),
     }
+}
+
+/// Model ids whose directory holds settings (the remote server's config,
+/// the fazer.ai account), never a download: never deleted.
+pub(crate) fn is_protected_dir(model_id: &str) -> bool {
+    model_id == crate::hosted::MODEL_ID || model_id == OPENAI_COMPATIBLE_DIR
 }
 
 fn hosted_entry() -> ModelInfo {
@@ -1461,6 +1472,13 @@ mod openai_compatible_tests {
         // Deterministic among non-recommended models.
         let two = by_id(vec![local("hf-z", true, false), local("hf-a", true, false)]);
         assert_eq!(resolve_selection(&two, "gone"), "hf-a");
+    }
+
+    #[test]
+    fn the_account_and_server_directories_are_never_deleted() {
+        assert!(is_protected_dir(crate::hosted::MODEL_ID));
+        assert!(is_protected_dir(OPENAI_COMPATIBLE_DIR));
+        assert!(!is_protected_dir("kokoro"));
     }
 
     #[test]

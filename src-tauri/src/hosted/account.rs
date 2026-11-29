@@ -774,8 +774,18 @@ impl HostedAccount {
     }
 
     pub async fn checkout_url(&self) -> Result<String, HostedError> {
-        self.with_token(|t| async move { self.gateway.checkout(&t).await })
-            .await
+        let session = self.session().map(|s| s.token_account);
+        self.with_token(|t| {
+            let session = session.clone();
+            async move {
+                self.gateway
+                    .checkout(&t, || {
+                        session.as_deref().is_some_and(|s| self.is_session(s))
+                    })
+                    .await
+            }
+        })
+        .await
     }
 
     pub async fn portal_url(&self) -> Result<String, HostedError> {

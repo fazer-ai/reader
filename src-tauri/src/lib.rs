@@ -381,6 +381,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
         commands::hosted::get_hosted_usage,
         commands::hosted::get_hosted_voices,
         commands::hosted::set_hosted_voice,
+        commands::hosted::replace_dropped_hosted_voice,
         commands::hosted::open_hosted_checkout,
         commands::hosted::open_hosted_portal,
         commands::hosted::refresh_hosted_billing,

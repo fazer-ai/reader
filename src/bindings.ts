@@ -610,6 +610,18 @@ async setHostedVoice(voice: string) : Promise<Result<AccountStatus, UiError>> {
 }
 },
 /**
+ * Replaces a saved voice the gateway no longer offers, only if it is still
+ * `expected`: a voice the person chose meanwhile is kept.
+ */
+async replaceDroppedHostedVoice(expected: string, voice: string) : Promise<Result<AccountStatus, UiError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("replace_dropped_hosted_voice", { expected, voice }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
  * Opens Stripe Checkout in the browser.
  */
 async openHostedCheckout() : Promise<Result<null, UiError>> {

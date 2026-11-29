@@ -60,6 +60,7 @@ export const HostedVoiceSettings: React.FC = () => {
   // backend) and on unmount: an answer started before it is dropped.
   const generation = useRef(0);
   const mounted = useRef(true);
+  const returnedWhileOpening = useRef(false);
   const voicesSeq = useRef(0);
   const accountState = useRef<AccountStatus["state"] | null>(null);
   const opening = useRef(false);
@@ -165,29 +166,38 @@ export const HostedVoiceSettings: React.FC = () => {
 
   // Back from Checkout or the portal: ask the gateway to read Stripe again,
   // then the balance a few times, as the webhook can be late.
+  const onReturn = useCallback(() => {
+    if (!awaitingReturn.current) return;
+    awaitingReturn.current = false;
+    reloadTimers.current.forEach(clearTimeout);
+    const asked = generation.current;
+    void commands
+      .refreshHostedBilling()
+      .catch(() => undefined)
+      .finally(() => {
+        if (!mounted.current || asked !== generation.current) return;
+        reloadTimers.current = RETURN_RELOADS_MS.map((ms) =>
+          setTimeout(() => void loadUsage(), ms),
+        );
+      });
+  }, [loadUsage]);
+
   useEffect(() => {
     const onFocus = () => {
-      // A focus while the page is still being opened is not the return.
-      if (!awaitingReturn.current || opening.current) return;
-      awaitingReturn.current = false;
-      reloadTimers.current.forEach(clearTimeout);
-      const asked = generation.current;
-      void commands
-        .refreshHostedBilling()
-        .catch(() => undefined)
-        .finally(() => {
-          if (!mounted.current || asked !== generation.current) return;
-          reloadTimers.current = RETURN_RELOADS_MS.map((ms) =>
-            setTimeout(() => void loadUsage(), ms),
-          );
-        });
+      // Back while the page was still being opened: replayed once the
+      // opener answers.
+      if (opening.current) {
+        if (awaitingReturn.current) returnedWhileOpening.current = true;
+        return;
+      }
+      onReturn();
     };
     window.addEventListener("focus", onFocus);
     return () => {
       window.removeEventListener("focus", onFocus);
       reloadTimers.current.forEach(clearTimeout);
     };
-  }, [loadUsage]);
+  }, [onReturn]);
 
   const handleSignIn = async () => {
     setBusy("signIn");
@@ -254,6 +264,7 @@ export const HostedVoiceSettings: React.FC = () => {
     // focus before the command answers.
     awaitingReturn.current = true;
     opening.current = true;
+    returnedWhileOpening.current = false;
     try {
       const result =
         which === "checkout"
@@ -268,6 +279,10 @@ export const HostedVoiceSettings: React.FC = () => {
       setError(failure(err));
     } finally {
       opening.current = false;
+      if (returnedWhileOpening.current) {
+        returnedWhileOpening.current = false;
+        onReturn();
+      }
       setBusy(null);
     }
   };
@@ -298,17 +313,23 @@ export const HostedVoiceSettings: React.FC = () => {
     const missing = account.voice;
     if (missing && !voices.some((v) => v.id === missing)) {
       const seq = voicesSeq.current;
-      // Read back first: a voice saved meanwhile is kept.
-      void commands.getHostedAccount().then((result) => {
-        if (
-          result.status === "ok" &&
-          result.data.voice === missing &&
-          seq === voicesSeq.current
-        )
-          void handleVoice(voices[0].id);
-      });
+      const asked = generation.current;
+      // Compare-and-set in the backend: a voice saved meanwhile is kept.
+      void commands
+        .replaceDroppedHostedVoice(missing, voices[0].id)
+        .then((result) => {
+          if (
+            result.status === "ok" &&
+            seq === voicesSeq.current &&
+            asked === generation.current
+          )
+            setAccount((prev) =>
+              prev ? { ...prev, voice: result.data.voice } : prev,
+            );
+        })
+        .catch(() => undefined);
     }
-  }, [account?.state, account?.voice, voices, handleVoice]);
+  }, [account?.state, account?.voice, voices]);
 
   const formatDate = (date: Date | null) =>
     date

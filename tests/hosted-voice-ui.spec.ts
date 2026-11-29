@@ -319,14 +319,16 @@ test.describe("fazer.ai voice", () => {
       // The catalog loaded with the account no longer offers "gone".
       get_hosted_usage: usage(),
       get_hosted_voices: voices,
-      set_hosted_voice: account("signed_in", { voice: "ryan" }),
+      replace_dropped_hosted_voice: account("signed_in", { voice: "ryan" }),
     });
     await openModels(page);
     await expect
       .poll(async () =>
-        (await invokeCalls(page)).find((c) => c.cmd === "set_hosted_voice"),
+        (await invokeCalls(page)).find(
+          (c) => c.cmd === "replace_dropped_hosted_voice",
+        ),
       )
-      .toMatchObject({ args: { voice: "ryan" } });
+      .toMatchObject({ args: { expected: "gone", voice: "ryan" } });
   });
 
   test("a voice change after opening Checkout keeps the return from Stripe", async ({
@@ -354,6 +356,35 @@ test.describe("fazer.ai voice", () => {
     );
     await page.waitForTimeout(200);
     await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await expect
+      .poll(async () => (await invokeCalls(page)).map((c) => c.cmd))
+      .toContain("refresh_hosted_billing");
+  });
+
+  test("a return while Checkout is still opening is not lost", async ({
+    page,
+  }) => {
+    await mockTauri(page, {
+      get_available_models: [kokoro, hostedModel],
+      get_hosted_account: account("signed_in"),
+      get_hosted_usage: usage({ subscription: null, origin: "plan" }),
+      get_hosted_voices: voices,
+    });
+    // The opener answers late, and the window gets the focus back first.
+    await page.addInitScript(() => {
+      const internals = (window as any).__TAURI_INTERNALS__;
+      const invoke = internals.invoke;
+      internals.invoke = async (cmd: string, args: unknown) => {
+        if (cmd === "open_hosted_checkout") {
+          await new Promise((r) => setTimeout(r, 50));
+          window.dispatchEvent(new Event("focus"));
+          await new Promise((r) => setTimeout(r, 300));
+        }
+        return invoke(cmd, args);
+      };
+    });
+    await openModels(page);
+    await section(page).getByRole("button", { name: "Subscribe" }).click();
     await expect
       .poll(async () => (await invokeCalls(page)).map((c) => c.cmd))
       .toContain("refresh_hosted_billing");

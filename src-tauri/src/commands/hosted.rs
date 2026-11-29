@@ -199,6 +199,22 @@ pub fn set_hosted_voice(app: AppHandle, voice: String) -> Result<AccountStatus, 
     Ok(account.status())
 }
 
+/// Replaces a saved voice the gateway no longer offers, only if it is still
+/// `expected`: a voice the person chose meanwhile is kept.
+#[tauri::command]
+#[specta::specta]
+pub fn replace_dropped_hosted_voice(
+    app: AppHandle,
+    expected: String,
+    voice: String,
+) -> Result<AccountStatus, UiError> {
+    let account = account()?;
+    if account.replace_voice_if(&expected, Some(&voice))? {
+        notify_account(&app);
+    }
+    Ok(account.status())
+}
+
 /// Opens Stripe Checkout in the browser.
 #[tauri::command]
 #[specta::specta]

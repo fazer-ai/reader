@@ -230,17 +230,23 @@ impl HostedAccount {
     /// meanwhile is kept.
     /// Answers whether it did, and tells the screen when so.
     pub fn forget_voice_if(&self, voice: &str) -> Result<bool, HostedError> {
-        let forgot = self.update_state(|state| {
-            let same = state.voice.as_deref() == Some(voice);
-            if same {
-                state.voice = None;
-            }
-            same
-        })?;
+        let forgot = self.replace_voice_if(voice, None)?;
         if forgot {
             self.changed();
         }
         Ok(forgot)
+    }
+
+    /// Sets the voice to `new` only if it is still `expected`, in one write.
+    /// Answers whether it did.
+    pub fn replace_voice_if(&self, expected: &str, new: Option<&str>) -> Result<bool, HostedError> {
+        self.update_state(|state| {
+            let same = state.voice.as_deref() == Some(expected);
+            if same {
+                state.voice = new.map(str::to_string).filter(|v| !v.trim().is_empty());
+            }
+            same
+        })
     }
 
     /// Runs `call` on the credential store off the async workers: it may
@@ -602,6 +608,11 @@ impl HostedAccount {
             self.expire(&session.token_account).await;
             return Err(HostedError::SessionExpired);
         };
+        // The keychain may take a while: a sign-out or another sign-in
+        // meanwhile never gets this session's token sent.
+        if !self.is_session(&session.token_account) {
+            return Err(HostedError::SignedOut);
+        }
         match self.gateway.refresh(&refresh).await {
             Ok(grant) => {
                 // The session may have ended during the request.
@@ -628,17 +639,17 @@ impl HostedAccount {
     pub(crate) async fn expire(&self, token_account: &str) {
         let marked = self.update_state(|state| match state.session.as_mut() {
             Some(s) if s.token_account == token_account && !s.expired => {
+                // The token stays with the session: a sign-out revokes and
+                // deletes it, a new sign-in moves it to the deletion list.
                 s.expired = true;
-                state.stale_token_accounts.push(token_account.to_string());
                 true
             }
             _ => false,
         });
         match marked {
             Ok(true) => {
-                // The refresh token is on the deletion list: the next
-                // sign-in or sign-out deletes it. Not here, where a locked
-                // credential store would hold up a read's engine.
+                // No credential store work here, where a locked one would
+                // hold up a read's engine.
                 log::info!("The fazer.ai sign-in expired");
                 self.changed();
             }
@@ -1191,8 +1202,9 @@ mod tests {
         assert_eq!(f.account.status().state, AccountState::Expired);
         // Still listed, so the selection stays and the screen asks to sign in.
         assert!(f.account.is_listed());
-        // The dead token is on the deletion list for the next sign-in.
-        assert!(file(&f).contains("stale_token_accounts"));
+        // The dead token stays with the session until a sign-out or a
+        // new sign-in takes care of it.
+        assert_eq!(stored_tokens(&f).len(), 1);
         assert_eq!(changed.load(Ordering::SeqCst), 1);
         // And it does not ask the gateway again.
         let asked = f.server.recorded().len();

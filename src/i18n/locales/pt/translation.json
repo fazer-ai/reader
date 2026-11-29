@@ -215,7 +215,9 @@
           "invalidTimeout": "O tempo limite precisa ser um número inteiro de 1 a 600.",
           "invalidSampleRate": "A taxa de amostragem precisa ser um número inteiro de {{min}} a {{max}}.",
           "newKeyRequired": "Cole a nova chave ou cancele a troca.",
-          "keyOriginChanged": "A chave salva só é enviada para {{origin}}. Troque ou remova a chave para usar outro servidor."
+          "keyOriginChanged": "A chave salva só é enviada para {{origin}}. Troque ou remova a chave para usar outro servidor.",
+          "typedKeyOriginChanged": "A chave digitada era para {{origin}}. Digite de novo para usar neste servidor.",
+          "typedKeyBeforeUrl": "A chave foi digitada antes de um endereço válido. Digite de novo depois de preencher o endereço."
         },
         "keyCleanupPending": "Uma chave antiga ainda está no cofre de senhas do sistema. O fazer.ai reader tenta apagá-la de novo sempre que esta tela abre.",
         "backend": {
@@ -515,6 +517,15 @@
           "details": "O Parrot é um fork do Handy, de CJ Pais. Obrigado por construir a base que tornou o Parrot possível."
         }
       }
+    },
+    "presets": {
+      "label": "Começar por um serviço",
+      "custom": "Personalizado",
+      "needsKey": "Este serviço pede uma chave de API. Cole a sua no campo abaixo.",
+      "local": "Roda no seu computador. Deixe o {{name}} aberto para usar.",
+      "localModel": "Troque o modelo por um que você baixou no {{name}}.",
+      "voiceOther": "Outra voz…",
+      "voiceList": "Escolher da lista"
     }
   },
   "footer": {

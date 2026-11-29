@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useId, useState } from "react";
+import React, { useCallback, useEffect, useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ask } from "@tauri-apps/plugin-dialog";
 import { ChevronDown, Loader2, Server } from "lucide-react";
@@ -14,12 +14,19 @@ import {
   type Message,
   type RemoteEngineFormState,
   formFromView,
+  originOf,
   MAX_PCM_SAMPLE_RATE,
   MAX_TIMEOUT_SECS,
   MIN_PCM_SAMPLE_RATE,
   toInput,
   validateForm,
 } from "./remoteEngineForm";
+import {
+  applyEnginePreset,
+  ENGINE_PRESETS,
+  matchEnginePreset,
+} from "./remoteEnginePresets";
+import { PresetPicker } from "../PresetPicker";
 
 // Messages are kept as translation keys and translated at render time, so
 // switching the app language neither loses them nor reloads the form.
@@ -54,6 +61,21 @@ const Field: React.FC<{
 );
 
 const RE = "settings.models.remoteEngine";
+
+/** Origin of an http(s) address as the backend binds keys, or `null`. */
+const urlOrigin = (value: string): string | null => {
+  try {
+    const url = new URL(value.trim());
+    return url.protocol === "http:" || url.protocol === "https:"
+      ? originOf(url)
+      : null;
+  } catch {
+    return null;
+  }
+};
+
+/** The voice option that switches to typing the voice. */
+const OTHER_VOICE = "\u0000other";
 
 const isUiError = (value: unknown): value is UiError =>
   typeof value === "object" &&
@@ -91,7 +113,24 @@ export const RemoteEngineSettings: React.FC<RemoteEngineSettingsProps> = ({
   const [form, setForm] = useState<RemoteEngineFormState>(formFromView(null));
   const [keyMode, setKeyMode] = useState<ApiKeyMode>("replace");
   const [newKey, setNewKey] = useState("");
+  // Origin of the server the new key was typed for: the key is never sent
+  // to another one without being typed again.
+  const [newKeyOrigin, setNewKeyOrigin] = useState<string | null>(null);
   const [status, setStatus] = useState<Status>({ kind: "idle" });
+  // The voice is typed instead of picked from the preset's list.
+  const [typingVoice, setTypingVoice] = useState(false);
+  // Switching between the list and typing replaces the focused control:
+  // focus moves to the one that replaced it.
+  const focusVoice = useRef(false);
+  const switchVoiceMode = (typing: boolean) => {
+    focusVoice.current = true;
+    setTypingVoice(typing);
+  };
+  useEffect(() => {
+    if (!focusVoice.current) return;
+    focusVoice.current = false;
+    document.getElementById(`${idPrefix}-voice`)?.focus();
+  }, [typingVoice, idPrefix]);
 
   const applyView = useCallback((view: RemoteConfigView | null) => {
     setSaved(view);
@@ -99,6 +138,7 @@ export const RemoteEngineSettings: React.FC<RemoteEngineSettingsProps> = ({
     setForm(formFromView(view));
     setKeyMode(view?.has_api_key ? "keep" : "replace");
     setNewKey("");
+    setNewKeyOrigin(null);
   }, []);
 
   // Read once on mount; nothing here depends on the language.
@@ -142,6 +182,27 @@ export const RemoteEngineSettings: React.FC<RemoteEngineSettingsProps> = ({
   const fieldId = (name: string) => `${idPrefix}-${name}`;
   const input = () => toInput(form, hasStoredKey, keyMode, newKey);
 
+  const preset = matchEnginePreset(form);
+  const voiceFromList = preset !== null && !typingVoice;
+
+  const choosePreset = (id: string) => {
+    const chosen = ENGINE_PRESETS.find((p) => p.id === id);
+    if (!chosen) return;
+    setForm((prev) => applyEnginePreset(prev, chosen));
+    // A key typed for the previous service does not follow to this one.
+    if (newKey !== "" && urlOrigin(chosen.baseUrl) !== newKeyOrigin) {
+      setNewKey("");
+      setNewKeyOrigin(null);
+    }
+    setTypingVoice(false);
+    setStatus({ kind: "idle" });
+  };
+
+  const typeKey = (value: string) => {
+    if (newKey.trim() === "") setNewKeyOrigin(urlOrigin(form.baseUrl));
+    setNewKey(value);
+  };
+
   const update =
     (key: keyof RemoteEngineFormState) =>
     (
@@ -151,7 +212,13 @@ export const RemoteEngineSettings: React.FC<RemoteEngineSettingsProps> = ({
     };
 
   const checkForm = (): boolean => {
-    const error = validateForm(form, storedKeyOrigin, keyMode, newKey);
+    const error = validateForm(
+      form,
+      storedKeyOrigin,
+      keyMode,
+      newKey,
+      newKeyOrigin,
+    );
     if (error) {
       setStatus({ kind: "error", ...error });
       return false;
@@ -294,7 +361,7 @@ export const RemoteEngineSettings: React.FC<RemoteEngineSettingsProps> = ({
           autoComplete="off"
           spellCheck={false}
           value={newKey}
-          onChange={(e) => setNewKey(e.target.value)}
+          onChange={(e) => typeKey(e.target.value)}
           placeholder={
             hasStoredKey
               ? t("settings.models.remoteEngine.apiKeyNewPlaceholder")
@@ -360,6 +427,12 @@ export const RemoteEngineSettings: React.FC<RemoteEngineSettingsProps> = ({
           <p className="text-xs text-text/60 pt-2">
             {t("settings.models.remoteEngine.privacyNote")}
           </p>
+          <PresetPicker
+            presets={ENGINE_PRESETS}
+            selectedId={preset?.id ?? null}
+            onSelect={choosePreset}
+            disabled={busy}
+          />
           <Field
             id={fieldId("baseUrl")}
             label={t("settings.models.remoteEngine.baseUrl")}
@@ -392,13 +465,55 @@ export const RemoteEngineSettings: React.FC<RemoteEngineSettingsProps> = ({
               id={fieldId("voice")}
               label={t("settings.models.remoteEngine.voice")}
             >
-              <Input
-                id={fieldId("voice")}
-                spellCheck={false}
-                value={form.voice}
-                onChange={update("voice")}
-                disabled={busy}
-              />
+              {voiceFromList ? (
+                <Dropdown
+                  id={fieldId("voice")}
+                  options={[
+                    // A voice typed earlier stays as it is until another
+                    // one is picked.
+                    ...(form.voice !== "" && !preset.voices.includes(form.voice)
+                      ? [form.voice]
+                      : []
+                    )
+                      .concat(preset.voices)
+                      .map((voice) => ({ value: voice, label: voice })),
+                    {
+                      value: OTHER_VOICE,
+                      label: t("settings.presets.voiceOther"),
+                    },
+                  ]}
+                  selectedValue={form.voice}
+                  onSelect={(value) => {
+                    if (value === OTHER_VOICE) {
+                      switchVoiceMode(true);
+                    } else {
+                      setForm((prev) => ({ ...prev, voice: value }));
+                    }
+                  }}
+                  disabled={busy}
+                />
+              ) : (
+                <div className="flex items-center gap-2">
+                  <Input
+                    id={fieldId("voice")}
+                    spellCheck={false}
+                    value={form.voice}
+                    onChange={update("voice")}
+                    className="flex-1"
+                    disabled={busy}
+                  />
+                  {preset !== null && (
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => switchVoiceMode(false)}
+                      disabled={busy}
+                    >
+                      {t("settings.presets.voiceList")}
+                    </Button>
+                  )}
+                </div>
+              )}
             </Field>
           </div>
           <Field

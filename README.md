@@ -1,6 +1,6 @@
 <div align="center">
 
-  <img src="parrot.webp" alt="fazer.ai reader" width="120" />
+  <img src="src-tauri/icons/128x128@2x.png" alt="fazer.ai reader" width="120" />
 
 # fazer.ai reader
 

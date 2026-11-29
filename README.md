@@ -24,7 +24,7 @@ English (US & UK) · Spanish · French · Hindi · Italian · Japanese · Portug
 
 fazer.ai reader reads selected text aloud from any app when you press a keyboard shortcut. The default voice runs on your computer with Kokoro-82M and works offline after a one-time download. No account is required.
 
-fazer.ai forked Parrot and added four options. **OpenAI-compatible server** lets you use another speech engine. **LLM preprocessing** rewrites text before it is read aloud. The **Pronunciation dictionary** lets you specify how words sound. **Continue with a new selection** lets you pick what to hear next while a reading is in progress.
+fazer.ai forked Parrot and added **OpenAI-compatible server** support for speech, **LLM preprocessing** to rewrite text, a **Pronunciation dictionary** to set how words sound, and **Continue with a new selection** to pick what to hear next during playback. **fazer.ai voice** (coming soon) will run on fazer.ai servers and use your account minutes.
 
 ### How it works
 
@@ -52,11 +52,38 @@ The app checks the fazer-ai/reader release feed. The macOS, Windows NSIS, and Ap
 - **Pronunciation dictionary:** Set how a word should sound in **Settings → Pronunciation**. Rules apply to every voice.
 - **LLM preprocessing:** In **Settings → Preprocessing**, configure a model to rewrite each passage before speech using a server that supports `POST /v1/chat/completions`.
 
+## fazer.ai voice (coming soon)
+
+The optional **fazer.ai voice** already appears in **Settings → Models**. The service is coming soon. It will use fazer.ai servers for more natural speech and require internet access. Kokoro is the free, offline default. Once the service launches, pick a voice there and select **Use this voice**.
+
+### Signing in
+
+Select **Sign in with your fazer.ai account** to open your browser. Sign in on the fazer.ai page, confirm the connection, and return to the app. You enter your password only in the browser. The system keychain keeps your sign-in. If it expires, the app asks you to sign in again. **Sign out** disconnects this computer and restores the local voice.
+
+### Minutes
+
+The screen shows minutes used and remaining, their source, and the renewal date. Minutes renew each calendar month or at the start of each paid period. Unused minutes expire at renewal.
+
+If you run out, the app lets you know. You can subscribe or switch to the local voice. The app checks minutes before each reading, so running out won’t interrupt one already underway.
+
+### Community credit
+
+Pro members of the Lucas Moreira community receive monthly credit set by fazer.ai while their Pro subscription is active. If you also have the paid plan, you get whichever gives you more minutes.
+
+### Paid plan
+
+A monthly plan adds minutes of **fazer.ai voice**, with the current price and minutes on [fazer.ai/reader](https://fazer.ai/reader). **Subscribe** opens your browser to pay by card through Stripe. **Manage subscription** opens the provider’s page in your browser to change your card or cancel. Your balance updates automatically when you return to the app.
+
 ## Privacy
 
-With the local voice selected and preprocessing turned off, the text you read stays on your computer.
+Your choice of voice and preprocessing determines where your reading text goes. It leaves your computer only when you choose remote speech or preprocessing.
 
-Remote speech and LLM preprocessing are optional. When you use either, the app sends the text to the server you configured. API keys are stored in macOS Keychain, Windows Credential Manager, or Secret Service on Linux. The app sends keys to servers outside your computer only over HTTPS. The local preprocessing cache holds up to 50 MB of rewritten passages and deletes entries after 30 days.
+- **Local voice:** Kokoro reads on your computer. With preprocessing off, your text stays there.
+- **OpenAI-compatible server:** Text goes to the speech server you configure in **Settings → Models**. API keys travel outside your computer only over HTTPS.
+- **fazer.ai voice:** When available, fazer.ai servers will turn text into audio. The account service records only the account, character count, audio duration in seconds, and date. It never stores or logs text or audio.
+- **LLM preprocessing:** If enabled in **Settings → Preprocessing**, each passage goes to your configured model server before reading, whichever voice you use.
+
+API keys and your sign-in stay in macOS Keychain, Windows Credential Manager, or Secret Service on Linux. Reading history stays on your computer. The local preprocessing cache holds up to 50 MB of rewritten passages and deletes entries after 30 days.
 
 ## Models
 
@@ -93,17 +120,17 @@ The pause/resume shortcut is only active while fazer.ai reader is playing. It ca
 
 ## Settings Overview
 
-| Category               | Options                                                                                             |
-| ---------------------- | --------------------------------------------------------------------------------------------------- |
-| **General**            | Shortcuts, TTS language, voice, output device, audio feedback                                       |
-| **Models**             | Download, switch, and delete TTS models, configure an OpenAI-compatible speech server               |
-| **Preprocessing**      | OpenAI-compatible server, model, API key, preprocessing cache                                       |
-| **Pronunciation**      | Rules for how words are read aloud                                                                  |
-| **Advanced → App**     | Start hidden, autostart, tray icon, overlay position, model unload timeout, keyboard implementation |
-| **Advanced → Speech**  | Playback speed, fast first response                                                                 |
-| **Advanced → History** | Entry limit, auto-delete period                                                                     |
-| **History**            | Browse, replay, copy, and delete past utterances                                                    |
-| **Debug**              | Log level, diagnostics                                                                              |
+| Category               | Options                                                                                                              |
+| ---------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| **General**            | Shortcuts, TTS language, voice, output device, audio feedback                                                        |
+| **Models**             | Download, switch, and delete TTS models, configure an OpenAI-compatible speech server, sign in to the fazer.ai voice |
+| **Preprocessing**      | OpenAI-compatible server, model, API key, preprocessing cache                                                        |
+| **Pronunciation**      | Rules for how words are read aloud                                                                                   |
+| **Advanced → App**     | Start hidden, autostart, tray icon, overlay position, model unload timeout, keyboard implementation                  |
+| **Advanced → Speech**  | Playback speed, fast first response                                                                                  |
+| **Advanced → History** | Entry limit, auto-delete period                                                                                      |
+| **History**            | Browse, replay, copy, and delete past utterances                                                                     |
+| **Debug**              | Log level, diagnostics                                                                                               |
 
 ## Linux Notes
 

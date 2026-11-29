@@ -60,6 +60,8 @@ export const HostedVoiceSettings: React.FC = () => {
   // backend) and on unmount: an answer started before it is dropped.
   const generation = useRef(0);
   const mounted = useRef(true);
+  const opening = useRef(false);
+  const voiceSeq = useRef(0);
   const usageSeq = useRef(0);
 
   const signedIn = account?.state === "signed_in";
@@ -150,7 +152,8 @@ export const HostedVoiceSettings: React.FC = () => {
   // then the balance a few times, as the webhook can be late.
   useEffect(() => {
     const onFocus = () => {
-      if (!awaitingReturn.current) return;
+      // A focus while the page is still being opened is not the return.
+      if (!awaitingReturn.current || opening.current) return;
       awaitingReturn.current = false;
       reloadTimers.current.forEach(clearTimeout);
       const asked = generation.current;
@@ -235,6 +238,7 @@ export const HostedVoiceSettings: React.FC = () => {
     // Armed before the browser opens: the window may lose and regain the
     // focus before the command answers.
     awaitingReturn.current = true;
+    opening.current = true;
     try {
       const result =
         which === "checkout"
@@ -248,19 +252,38 @@ export const HostedVoiceSettings: React.FC = () => {
       awaitingReturn.current = false;
       setError(failure(err));
     } finally {
+      opening.current = false;
       setBusy(null);
     }
   };
 
-  const handleVoice = async (voice: string) => {
+  const handleVoice = useCallback(async (voice: string) => {
+    const asked = generation.current;
+    const seq = ++voiceSeq.current;
+    const current = () =>
+      asked === generation.current && seq === voiceSeq.current;
     try {
       const result = await commands.setHostedVoice(voice);
-      if (result.status === "ok") setAccount(result.data);
+      if (!current()) return;
+      // Only the voice: the rest of the account comes from its own reads.
+      if (result.status === "ok")
+        setAccount((prev) =>
+          prev ? { ...prev, voice: result.data.voice } : prev,
+        );
       else setError(failure(result.error));
     } catch (err) {
-      setError(failure(err));
+      if (current()) setError(failure(err));
     }
-  };
+  }, []);
+
+  // A saved voice the gateway no longer offers is replaced by the first one,
+  // the voice the dropdown shows, so reads and the screen agree.
+  useEffect(() => {
+    if (account?.state !== "signed_in" || voices.length === 0) return;
+    if (account.voice && !voices.some((v) => v.id === account.voice)) {
+      void handleVoice(voices[0].id);
+    }
+  }, [account?.state, account?.voice, voices, handleVoice]);
 
   const formatDate = (date: Date | null) =>
     date

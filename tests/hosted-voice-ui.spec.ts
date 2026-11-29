@@ -283,6 +283,24 @@ test.describe("fazer.ai voice", () => {
       .toContain("sign_out_hosted");
   });
 
+  test("a saved voice the gateway dropped is replaced by the first one", async ({
+    page,
+  }) => {
+    await mockTauri(page, {
+      get_available_models: [kokoro, hostedModel],
+      get_hosted_account: account("signed_in", { voice: "gone" }),
+      get_hosted_usage: usage(),
+      get_hosted_voices: voices,
+      set_hosted_voice: account("signed_in", { voice: "ryan" }),
+    });
+    await openModels(page);
+    await expect
+      .poll(async () =>
+        (await invokeCalls(page)).find((c) => c.cmd === "set_hosted_voice"),
+      )
+      .toMatchObject({ args: { voice: "ryan" } });
+  });
+
   test("a development gateway is named on screen", async ({ page }) => {
     await mockTauri(page, {
       get_available_models: [kokoro],

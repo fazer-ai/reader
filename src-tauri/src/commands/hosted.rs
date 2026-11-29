@@ -118,6 +118,10 @@ pub async fn sign_in_hosted(
     if model_manager.refresh_hosted() {
         notify_models_changed(&app, &tts_manager);
     }
+    // Old tokens and a sign-out a quit interrupted, in the background: a
+    // locked credential store never holds up the screen.
+    let cleanup = Arc::clone(&account);
+    tauri::async_runtime::spawn(async move { cleanup.finish_sign_out().await });
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.show();
         let _ = window.set_focus();

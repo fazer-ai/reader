@@ -316,8 +316,8 @@ impl HostedAccount {
             }
         }
         outcome?;
-        // Finishes a sign-out a quit interrupted, then old tokens.
-        self.finish_sign_out().await;
+        // Old tokens and an interrupted sign-out are the caller's to clean
+        // up afterwards (`finish_sign_out`), off the sign-in's path.
         Ok(self.status())
     }
 
@@ -539,8 +539,21 @@ impl HostedAccount {
     /// [`HostedAccount::access_token`] and the session it belongs to (its
     /// credential store account), so a retry never crosses to another one.
     pub async fn bound_access_token(&self) -> Result<(String, String), HostedError> {
+        self.bound_access_token_for(None).await
+    }
+
+    /// [`HostedAccount::bound_access_token`], refusing with
+    /// [`HostedError::SignedOut`] before any keychain read or renewal when
+    /// the session is no longer `expected`.
+    async fn bound_access_token_for(
+        &self,
+        expected: Option<&str>,
+    ) -> Result<(String, String), HostedError> {
         let mut cached = self.token.lock().await;
         let session = self.session().ok_or(HostedError::SignedOut)?;
+        if expected.is_some_and(|e| e != session.token_account) {
+            return Err(HostedError::SignedOut);
+        }
         if session.expired {
             return Err(HostedError::SessionExpired);
         }
@@ -623,11 +636,11 @@ impl HostedAccount {
         rejected: &str,
         token_account: &str,
     ) -> Result<String, HostedError> {
-        self.invalidate_access_token_if(rejected).await;
-        let (token, account) = self.bound_access_token().await?;
-        if account != token_account {
+        if !self.is_session(token_account) {
             return Err(HostedError::SignedOut);
         }
+        self.invalidate_access_token_if(rejected).await;
+        let (token, _) = self.bound_access_token_for(Some(token_account)).await?;
         Ok(token)
     }
 
@@ -909,11 +922,13 @@ mod tests {
         }
     }
 
+    /// Signs in and runs the cleanup the app runs after it.
     async fn signed_in(f: &Fixture) {
         f.account
             .sign_in(browser("good"), &page(), "Mac", SIGN_IN_TIMEOUT)
             .await
             .unwrap();
+        f.account.finish_sign_out().await;
     }
 
     fn file(f: &Fixture) -> String {

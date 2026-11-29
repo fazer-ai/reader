@@ -91,6 +91,18 @@ pub fn installed() -> Option<Arc<HostedAccount>> {
 mod tests {
     use super::*;
 
+    /// A debug build always offers the voice. A release build follows
+    /// RELEASE_ENABLED, off until the gateway is live.
+    #[test]
+    fn a_release_build_offers_the_voice_only_once_it_is_turned_on() {
+        assert!(offered_in(true));
+        assert_eq!(offered_in(false), RELEASE_ENABLED);
+        // Signed in or not, a build that does not offer the voice lists nothing.
+        assert!(!lists_voice_in(false, true) || RELEASE_ENABLED);
+        assert!(lists_voice_in(true, true));
+        assert!(!lists_voice_in(true, false));
+    }
+
     #[test]
     fn origins_are_normalized_and_checked() {
         assert_eq!(

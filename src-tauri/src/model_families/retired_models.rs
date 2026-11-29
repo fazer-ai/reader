@@ -36,11 +36,13 @@ pub fn openai_tts_shutdown() -> NaiveDate {
 /// The retired model this server uses, if any.
 pub fn retired_model(base_url: &str, model: &str) -> Option<RetiredModel> {
     let url = reqwest::Url::parse(base_url.trim()).ok()?;
-    // OpenAI's API answers on HTTPS at the default port: any other address
-    // on that host is not the service that shuts the models down.
+    // OpenAI's API answers on HTTPS at the default port, under /v1: any
+    // other address on that host is not the service that shuts the models
+    // down, or is a typo whose error must stay as it is.
     if url.scheme() != "https"
         || url.port_or_known_default() != Some(443)
         || !url.host_str()?.eq_ignore_ascii_case(OPENAI_HOST)
+        || url.path().trim_end_matches('/') != "/v1"
     {
         return None;
     }
@@ -103,6 +105,8 @@ mod tests {
     #[test]
     fn only_the_https_api_counts() {
         assert_eq!(retired_model("http://api.openai.com/v1", "tts-1"), None);
+        assert_eq!(retired_model("https://api.openai.com/v1/v1", "tts-1"), None);
+        assert_eq!(retired_model("https://api.openai.com/", "tts-1"), None);
         assert_eq!(
             retired_model("https://api.openai.com:8443/v1", "tts-1"),
             None

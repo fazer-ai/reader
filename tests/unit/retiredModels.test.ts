@@ -44,6 +44,8 @@ describe("retired speech models", () => {
   test("only the HTTPS API counts", () => {
     expect(retiredModel("http://api.openai.com/v1", "tts-1")).toBeNull();
     expect(retiredModel("https://api.openai.com:8443/v1", "tts-1")).toBeNull();
+    expect(retiredModel("https://api.openai.com/v1/v1", "tts-1")).toBeNull();
+    expect(retiredModel("https://api.openai.com/", "tts-1")).toBeNull();
     expect(
       retiredModel("https://api.openai.com:443/v1", "tts-1"),
     ).not.toBeNull();

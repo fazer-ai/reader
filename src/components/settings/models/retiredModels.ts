@@ -35,11 +35,13 @@ export const retiredModel = (
     return null;
   }
   // OpenAI's API answers on HTTPS at the default port (which URL reports
-  // as ""): any other address on that host is another service.
+  // as ""), under /v1: any other address on that host is another service,
+  // or a typo whose error must stay as it is.
   if (
     url.protocol !== "https:" ||
     url.port !== "" ||
-    url.hostname.toLowerCase() !== OPENAI_HOST
+    url.hostname.toLowerCase() !== OPENAI_HOST ||
+    url.pathname.replace(/\/+$/, "") !== "/v1"
   ) {
     return null;
   }

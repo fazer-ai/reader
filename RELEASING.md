@@ -92,3 +92,7 @@ The pipeline cannot produce a transition build either: one that embeds the new p
 1. Generate a new pair with `bun tauri signer generate`, store both halves in the vault and replace the `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` secrets.
 2. Change `plugins.updater.pubkey` in `tauri.conf.json` and `PUBKEY` (and the key id in its test) in `src-tauri/src/updates.rs` together.
 3. Release as usual and tell users that this version must be installed manually.
+
+## Retired speech models
+
+OpenAI shuts down `tts-1`, `tts-1-hd` and `gpt-4o-mini-tts` (with its dated snapshots) on 2027-01-06. The app knows this from one list, kept in two places that a test holds equal: `src-tauri/src/model_families/retired_models.rs` and `src/components/settings/models/retiredModels.ts`. Before the date, a saved server with one of these models shows a warning in the settings. From the date on, a 4xx from OpenAI for that model is shown as a plain sentence instead of the status code. A release cut after 2027-01-06 needs no change for this. When another provider announces a shutdown, add it to both lists with its date and source.

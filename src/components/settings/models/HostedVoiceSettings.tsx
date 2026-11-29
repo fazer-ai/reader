@@ -243,7 +243,11 @@ export const HostedVoiceSettings: React.FC = () => {
         await loadAccount();
       }
     } catch (err) {
-      if (current()) setError(failure(err));
+      if (current()) {
+        setError(failure(err));
+        setAccount((prev) => (prev ? { ...prev, signing_in: false } : prev));
+        await loadAccount();
+      }
     } finally {
       if (current()) setBusy(null);
     }

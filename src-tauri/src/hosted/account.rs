@@ -144,14 +144,32 @@ impl HostedAccount {
         }
     }
 
+    /// `account.json` for reading: an unreadable file reads as empty.
     fn read_state(&self) -> StoredState {
+        self.load_state().unwrap_or_else(|e| {
+            log::warn!("fazer.ai account file: {e}");
+            StoredState::default()
+        })
+    }
+
+    /// `account.json`, or an empty state when there is none. A file that
+    /// cannot be read is an error, so no change is written over it. One
+    /// that does not parse is moved aside (`account.json.invalid`) and the
+    /// account starts empty, so the feature is never stuck on it.
+    fn load_state(&self) -> Result<StoredState, HostedError> {
         let path = self.dir.join(STATE_FILE);
-        match std::fs::read_to_string(&path) {
-            Ok(raw) => serde_json::from_str(&raw).unwrap_or_else(|e| {
-                log::warn!("{} is not valid, ignoring it: {e}", path.display());
-                StoredState::default()
-            }),
-            Err(_) => StoredState::default(),
+        let raw = match std::fs::read_to_string(&path) {
+            Ok(raw) => raw,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(StoredState::default()),
+            Err(e) => return Err(HostedError::Internal(format!("{STATE_FILE}: {e}"))),
+        };
+        match serde_json::from_str(&raw) {
+            Ok(state) => Ok(state),
+            Err(e) => {
+                log::warn!("{STATE_FILE} is not valid, moving it aside: {e}");
+                let _ = std::fs::rename(&path, self.dir.join(format!("{STATE_FILE}.invalid")));
+                Ok(StoredState::default())
+            }
         }
     }
 
@@ -172,7 +190,7 @@ impl HostedAccount {
         change: impl FnOnce(&mut StoredState) -> T,
     ) -> Result<T, HostedError> {
         let _guard = self.file_lock.lock().unwrap_or_else(|p| p.into_inner());
-        let mut state = self.read_state();
+        let mut state = self.load_state()?;
         let out = change(&mut state);
         self.write_state(&state)?;
         Ok(out)
@@ -510,23 +528,34 @@ impl HostedAccount {
     /// The session moves to `pending_revocations` in the same write, for
     /// [`HostedAccount::finish_sign_out`]. Answers whether there was one.
     pub async fn forget_session(&self) -> Result<bool, HostedError> {
-        self.cancel_sign_in();
         // Not behind the token mutex: a renewal in flight holds it across a
         // request. The cached token names its session, so once the session
-        // is gone no call can use it (`bound_access_token` checks).
-        let forgot = self.update_state(|state| match state.session.take() {
-            Some(session) => {
-                // One queue per token: the revocation deletes it afterwards.
-                state
-                    .stale_token_accounts
-                    .retain(|a| a != &session.token_account);
-                state.pending_revocations.push(PendingRevocation {
-                    origin: session.origin,
-                    token_account: session.token_account,
-                });
-                true
+        // is gone no call can use it (`bound_access_token` checks). The
+        // sign-in waiting is cancelled in the same file lock acquisition, so
+        // none can start in between and commit after the sign-out.
+        let forgot = self.update_state(|state| {
+            if let Some((_, cancel)) = self
+                .sign_in
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .take()
+            {
+                let _ = cancel.send(());
             }
-            None => false,
+            match state.session.take() {
+                Some(session) => {
+                    // One queue per token: the revocation deletes it afterwards.
+                    state
+                        .stale_token_accounts
+                        .retain(|a| a != &session.token_account);
+                    state.pending_revocations.push(PendingRevocation {
+                        origin: session.origin,
+                        token_account: session.token_account,
+                    });
+                    true
+                }
+                None => false,
+            }
         })?;
         if let Ok(mut cached) = self.token.try_lock() {
             *cached = None;
@@ -1553,6 +1582,17 @@ mod tests {
             .expect("sign-out waited for the token mutex");
         assert!(forgotten.unwrap());
         assert_eq!(f.account.status().state, AccountState::SignedOut);
+    }
+
+    #[test]
+    fn an_invalid_account_file_is_moved_aside() {
+        let f = fixture();
+        std::fs::create_dir_all(&f.dir).unwrap();
+        std::fs::write(f.dir.join(STATE_FILE), "{not json").unwrap();
+        assert_eq!(f.account.status().state, AccountState::SignedOut);
+        f.account.set_voice("ryan").unwrap();
+        assert!(f.dir.join(format!("{STATE_FILE}.invalid")).exists());
+        assert_eq!(f.account.voice().as_deref(), Some("ryan"));
     }
 
     #[test]

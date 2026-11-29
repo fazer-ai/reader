@@ -59,7 +59,7 @@ function App() {
         const message = hosted
           ? i18n.t(errorKey(hosted.code), {
               detail: hosted.detail,
-              status: hosted.detail,
+              status: /\b\d{3}\b/.exec(hosted.detail)?.[0] ?? hosted.detail,
             })
           : typeof event.payload === "string"
             ? event.payload

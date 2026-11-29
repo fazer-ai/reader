@@ -60,7 +60,7 @@ test.describe("ready-made services", () => {
     );
     await expect(
       page.getByText(
-        "Runs on your computer. Open Kokoro-FastAPI before testing.",
+        "Runs on your computer. Keep Kokoro-FastAPI open to use it.",
       ),
     ).toBeVisible();
 
@@ -198,7 +198,7 @@ test.describe("ready-made services", () => {
     );
     await expect(
       page.getByText(
-        "Runs on your computer. Open Ollama before testing. Change the model to one you downloaded in Ollama.",
+        "Runs on your computer. Keep Ollama open to use it. Change the model to one you downloaded in Ollama.",
       ),
     ).toBeVisible();
 

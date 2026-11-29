@@ -522,7 +522,7 @@
       "label": "Start from a service",
       "custom": "Custom",
       "needsKey": "This service needs an API key. Paste yours in the field below.",
-      "local": "Runs on your computer. Open {{name}} before testing.",
+      "local": "Runs on your computer. Keep {{name}} open to use it.",
       "localModel": "Change the model to one you downloaded in {{name}}.",
       "voiceOther": "Other voice…",
       "voiceList": "Choose from the list"

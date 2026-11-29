@@ -522,7 +522,7 @@
       "label": "Começar por um serviço",
       "custom": "Personalizado",
       "needsKey": "Este serviço pede uma chave de API. Cole a sua no campo abaixo.",
-      "local": "Roda no seu computador. Abra o {{name}} antes de testar.",
+      "local": "Roda no seu computador. Deixe o {{name}} aberto para usar.",
       "localModel": "Troque o modelo por um que você baixou no {{name}}.",
       "voiceOther": "Outra voz…",
       "voiceList": "Escolher da lista"

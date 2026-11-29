@@ -1631,9 +1631,15 @@ mod huggingface_tests {
         hosted.is_downloaded = false;
         let mut renamed = hosted_entry();
         renamed.id = "hf-me--hosted".to_string();
+        // The reserved id under a local engine type, and the remote engine.
+        let mut reserved_id = hosted_entry();
+        reserved_id.engine_type = EngineType::Kokoro;
+        let mut remote = hosted_entry();
+        remote.id = "hf-me--remote".to_string();
+        remote.engine_type = EngineType::OpenAiCompatible;
         fs::write(
             dir.join(HF_MODELS_FILE),
-            serde_json::to_string(&vec![hosted, renamed]).unwrap(),
+            serde_json::to_string(&vec![hosted, renamed, reserved_id, remote]).unwrap(),
         )
         .unwrap();
         let loaded = load_cached_huggingface_models(&dir);

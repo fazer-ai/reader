@@ -761,6 +761,7 @@ impl TTSManager {
         self.last_activity.store(now_ms(), Ordering::Relaxed);
 
         let slot = Arc::clone(&self.slot);
+        let model_manager = Arc::clone(&self.model_manager);
         let read_cancel = self.read_cancel_token(request_id);
         let read_cancel_slot = Arc::clone(&self.read_cancel);
         let requests = Arc::clone(&self.requests);
@@ -918,6 +919,27 @@ impl TTSManager {
             } else {
                 BUFFERED_CHUNK_LIMITS
             };
+            let resolved_language: Option<String> = if tts_settings.selected_language == "auto" {
+                tauri_plugin_os::locale().map(|l| l.replace('_', "-"))
+            } else {
+                Some(tts_settings.selected_language.clone())
+            };
+            let selected_voice_override = tts_settings.selected_kokoro_voice.as_deref();
+            let available_voices = collect_available_voices(&slot);
+            let selected_voice = select_kokoro_voice_for_text(
+                resolved_language.as_deref(),
+                selected_voice_override,
+                &available_voices,
+            );
+            let engine_type = model_manager
+                .get_model_info(&read_model_id)
+                .map(|info| info.engine_type);
+            let pt_br = tts_settings.pt_br_normalizer_enabled
+                && speaks_pt_br(
+                    engine_type.as_ref(),
+                    &selected_voice,
+                    resolved_language.as_deref(),
+                );
             let (chunks, chunk_source) = prepare_segment(
                 &app_handle,
                 request_id,
@@ -926,6 +948,7 @@ impl TTSManager {
                 limits,
                 &read_cancel,
                 preview_rules,
+                pt_br,
             );
             if chunks.is_empty() {
                 let message = "No readable text found for TTS.";
@@ -994,24 +1017,13 @@ impl TTSManager {
 
             let total_chars: usize = chunks.iter().map(|c| c.len()).sum();
             let style_index = estimate_kokoro_style_index(chunks.as_ref());
-            let resolved_language: Option<String> = if tts_settings.selected_language == "auto" {
-                tauri_plugin_os::locale().map(|l| l.replace('_', "-"))
-            } else {
-                Some(tts_settings.selected_language.clone())
-            };
-            let selected_voice_override = tts_settings.selected_kokoro_voice.as_deref();
-            let available_voices = collect_available_voices(&slot);
-            let selected_voice = select_kokoro_voice_for_text(
-                resolved_language.as_deref(),
-                selected_voice_override,
-                &available_voices,
-            );
             debug!(
-                "TTS split into {} chunks ({} chars) (style_index={}, voice={})",
+                "TTS split into {} chunks ({} chars) (style_index={}, voice={}, pt-BR normalizer={})",
                 chunks.len(),
                 total_chars,
                 style_index,
-                selected_voice
+                selected_voice,
+                pt_br
             );
 
             play_read(
@@ -1034,6 +1046,7 @@ impl TTSManager {
                     voice: selected_voice,
                     style_index,
                     shorten_first_chunk,
+                    pt_br,
                     is_preview,
                     selection: selection_source,
                     baseline,
@@ -1102,6 +1115,7 @@ trait ReadHost: Send + Sync {
         shorten_first_chunk: bool,
         limits: ChunkLimits,
         cancel: &CancelToken,
+        pt_br: bool,
     ) -> (Arc<Vec<String>>, ChunkSource);
     fn history(&self) -> Option<Arc<dyn HistoryStore>>;
     fn unload_after(&self, request_id: u64);
@@ -1160,6 +1174,7 @@ impl ReadHost for AppHandle {
         shorten_first_chunk: bool,
         limits: ChunkLimits,
         cancel: &CancelToken,
+        pt_br: bool,
     ) -> (Arc<Vec<String>>, ChunkSource) {
         prepare_segment(
             self,
@@ -1169,6 +1184,7 @@ impl ReadHost for AppHandle {
             limits,
             cancel,
             None,
+            pt_br,
         )
     }
 
@@ -1188,6 +1204,7 @@ impl ReadHost for AppHandle {
 /// LLM preprocessing and its local cache per the settings), for the text a
 /// read starts with and for each continuation. `normalized` is already
 /// normalized. A preview brings its own rules and skips the preprocessing.
+#[allow(clippy::too_many_arguments)]
 fn prepare_segment(
     app_handle: &AppHandle,
     request_id: u64,
@@ -1196,16 +1213,16 @@ fn prepare_segment(
     limits: ChunkLimits,
     cancel: &CancelToken,
     preview_rules: Option<Vec<crate::pronunciation::PronunciationRule>>,
+    pt_br: bool,
 ) -> (Arc<Vec<String>>, ChunkSource) {
     let is_preview = preview_rules.is_some();
     let rules =
         preview_rules.unwrap_or_else(|| crate::settings::get_pronunciation_rules(app_handle));
     segment_source(
-        request_id,
+        TextRules::new(request_id, rules).normalizing_pt_br(pt_br),
         normalized,
         shorten_first_chunk,
         limits,
-        rules,
         cancel,
         |cancel| {
             if is_preview {
@@ -1220,20 +1237,20 @@ fn prepare_segment(
 /// [`prepare_segment`] with the dictionary and the preprocessor given:
 /// `preprocessor` is asked only when there is text to read.
 fn segment_source(
-    request_id: u64,
+    text_rules: TextRules,
     normalized: &str,
     shorten_first_chunk: bool,
     limits: ChunkLimits,
-    rules: Vec<crate::pronunciation::PronunciationRule>,
     cancel: &CancelToken,
     preprocessor: impl FnOnce(&CancelToken) -> Option<Arc<dyn TextPreprocessor>>,
 ) -> (Arc<Vec<String>>, ChunkSource) {
-    let text_rules = Arc::new(TextRules::new(request_id, rules));
+    let text_rules = Arc::new(text_rules);
     let chunks = Arc::new(split_text_with_limits(
         normalized,
         shorten_first_chunk,
         limits,
         text_rules.dictionary(),
+        text_rules.pt_br(),
     ));
     // Start preprocessing right away, so the first (short) chunk is
     // rewritten while the audio output opens. The pipeline stays at most
@@ -1283,6 +1300,8 @@ struct ReadContext {
     voice: String,
     style_index: usize,
     shorten_first_chunk: bool,
+    /// The pt-BR normalizer runs on every chunk of the read.
+    pt_br: bool,
     is_preview: bool,
     selection: Arc<dyn SelectionSource>,
     baseline: continuation::Baseline,
@@ -1358,6 +1377,7 @@ fn play_read(ctx: ReadContext, first: Segment, host: Arc<dyn ReadHost>) {
         voice: selected_voice,
         style_index,
         shorten_first_chunk,
+        pt_br,
         is_preview,
         selection,
         mut baseline,
@@ -1975,6 +1995,7 @@ fn play_read(ctx: ReadContext, first: Segment, host: Arc<dyn ReadHost>) {
             shorten_first_chunk,
             limits,
             &next_cancel,
+            pt_br,
         );
         if next_chunks.is_empty() {
             // Not expected: the text was checked non-empty.
@@ -3254,6 +3275,22 @@ fn estimate_kokoro_style_index(chunks: &[String]) -> usize {
         .max(1)
 }
 
+/// Whether a read speaks pt-BR, decided by the engine that reads it. A
+/// Kokoro voice carries its language in its name (the first letter: "p" is
+/// Brazilian Portuguese, as in "pf_dora"). Any other engine, or one whose
+/// type is unknown, speaks the configured language: pt-BR, or "pt", the
+/// app's Portuguese option, which reads pt-BR. pt-PT and other variants are
+/// not pt-BR.
+fn speaks_pt_br(engine: Option<&EngineType>, voice: &str, language: Option<&str>) -> bool {
+    match engine {
+        Some(EngineType::Kokoro) => voice.starts_with("pf_") || voice.starts_with("pm_"),
+        _ => language.is_some_and(|l| {
+            let l = l.trim().to_ascii_lowercase().replace('_', "-");
+            l == "pt-br" || l == "pt"
+        }),
+    }
+}
+
 fn select_kokoro_voice_for_text(
     language_hint: Option<&str>,
     selected_voice_override: Option<&str>,
@@ -3592,16 +3629,18 @@ fn push_ramped_chunk(
 
 #[cfg(test)]
 fn split_text_for_playback(text: &str, shorten_first_chunk: bool) -> Vec<String> {
-    split_text_with_limits(text, shorten_first_chunk, BUFFERED_CHUNK_LIMITS, &[])
+    split_text_with_limits(text, shorten_first_chunk, BUFFERED_CHUNK_LIMITS, &[], false)
 }
 
 /// Splits `text` into the chunks of a read with `limits`, never inside a
-/// term of the pronunciation dictionary (`protected`) or a dotted token.
+/// term of the pronunciation dictionary (`protected`), a dotted token or,
+/// when `pt_br`, a span the pt-BR normalizer reads as one piece.
 fn split_text_with_limits(
     text: &str,
     shorten_first_chunk: bool,
     limits: ChunkLimits,
     protected: &[crate::pronunciation::PronunciationRule],
+    pt_br: bool,
 ) -> Vec<String> {
     let normalized = normalize_text_whitespace(text);
     if normalized.is_empty() {
@@ -3609,7 +3648,12 @@ fn split_text_with_limits(
     }
     // The splitters only cut at punctuation and spaces, so those characters
     // are masked inside protected spans and restored in each chunk.
-    let Some((masked, spans)) = mask_protected_spans(&normalized, protected) else {
+    let extra = if pt_br {
+        crate::pt_br_normalizer::protected_spans(&normalized)
+    } else {
+        Vec::new()
+    };
+    let Some((masked, spans)) = mask_protected_spans(&normalized, protected, extra) else {
         return split_normalized(&normalized, shorten_first_chunk, limits, &Protected::NONE);
     };
     let guard = Protected {
@@ -3628,19 +3672,26 @@ const MASK_BASE: u32 = 0xE000;
 const MASK_TARGETS: [char; 11] = ['.', ',', ';', ':', '!', '?', '…', ')', ']', ' ', '-'];
 
 /// `text` with the cut points inside protected spans replaced by stand-ins:
-/// the terms of the dictionary rules, and the inner dots of dotted tokens
+/// the terms of the dictionary rules, the `extra` spans, and the inner dots of dotted tokens
 /// (`fazer.ai`, `U.S.A.`, `3.5`, `e.g.`). `None` when there is nothing to
 /// protect, or when the text already holds a stand-in character.
 fn mask_protected_spans(
     text: &str,
     rules: &[crate::pronunciation::PronunciationRule],
+    extra: Vec<(usize, usize)>,
 ) -> Option<(String, Vec<(usize, usize)>)> {
     if text.chars().any(|c| unmask_char(c) != c) {
         return None;
     }
     let mut protect = vec![false; text.len()];
-    // Whole spans no cut may fall inside, in `text`'s offsets.
+    // Whole spans no cut may fall inside, in `text`'s offsets: dictionary
+    // terms and, in a pt-BR read, what the normalizer reads together.
     let mut spans = crate::pronunciation::match_spans(text, rules);
+    spans.extend(
+        extra
+            .into_iter()
+            .filter(|(start, end)| start < end && *end <= text.len()),
+    );
     for (start, end) in &spans {
         protect[*start..*end].iter_mut().for_each(|p| *p = true);
     }
@@ -3718,10 +3769,17 @@ impl Protected<'_> {
         let Some(base) = self.base(slice) else {
             return false;
         };
-        let at = base + idx;
-        self.spans
-            .iter()
-            .any(|(start, end)| *start < at && at < *end)
+        self.containing(base + idx).is_some()
+    }
+
+    /// The span `at` falls strictly inside. The spans are sorted and merged
+    /// (see [`merge_overlapping_spans`]), so this is a binary search: the
+    /// splitter asks at nearly every character, and a long selection can
+    /// hold thousands of spans.
+    fn containing(&self, at: usize) -> Option<(usize, usize)> {
+        let after = self.spans.partition_point(|(start, _)| *start < at);
+        let (start, end) = *self.spans.get(after.checked_sub(1)?)?;
+        (start < at && at < end).then_some((start, end))
     }
 
     /// `idx` moved to the end of the protected span it falls inside.
@@ -3729,10 +3787,7 @@ impl Protected<'_> {
         let Some(base) = self.base(slice) else {
             return idx;
         };
-        let at = base + idx;
-        self.spans
-            .iter()
-            .find(|(start, end)| *start < at && at < *end)
+        self.containing(base + idx)
             .map_or(idx, |(_, end)| (end - base).min(slice.len()))
     }
 }
@@ -4152,8 +4207,13 @@ mod tests {
                     "e depois mais texto para ler em voz alta, com calma. ".repeat(6)
                 );
                 for shorten in [true, false] {
-                    let chunks =
-                        split_text_with_limits(&text, shorten, BUFFERED_CHUNK_LIMITS, &rules);
+                    let chunks = split_text_with_limits(
+                        &text,
+                        shorten,
+                        BUFFERED_CHUNK_LIMITS,
+                        &rules,
+                        false,
+                    );
                     assert!(
                         chunks.iter().any(|c| c.contains(token)),
                         "{token:?} split at pad {pad}: {chunks:?}"
@@ -4176,7 +4236,8 @@ mod tests {
         assert_eq!(term.find('C'), Some(318));
         for (text, token) in [(&decimal, "2.0"), (&term, "C++Builder")] {
             for shorten in [true, false] {
-                let chunks = split_text_with_limits(text, shorten, BUFFERED_CHUNK_LIMITS, &rules);
+                let chunks =
+                    split_text_with_limits(text, shorten, BUFFERED_CHUNK_LIMITS, &rules, false);
                 assert!(
                     chunks.iter().any(|c| c.contains(token)),
                     "{token:?} split: {chunks:?}"
@@ -4184,6 +4245,102 @@ mod tests {
                 assert_eq!(chunks.concat(), *text);
             }
         }
+    }
+
+    /// In a pt-BR read, what the normalizer reads together never straddles
+    /// two chunks: currency and amount, number and unit, the word that
+    /// makes an hour a clock time, a number and the noun it agrees with.
+    #[test]
+    fn pt_br_chunks_keep_normalization_spans_whole() {
+        let cases = [
+            ("R$ 10", "dez reais"),
+            ("R$ -10,50", "menos dez reais e cinquenta centavos"),
+            ("12,5 km/h", "doze vírgula cinco quilômetros por hora"),
+            ("4 x 5 m", "quatro por cinco metros"),
+            ("às 14h30", "às catorze e trinta"),
+            ("das 9h", "das nove horas"),
+            ("2 pessoas", "duas pessoas"),
+            (
+                "12 de ago. de 2026",
+                "doze de agosto de dois mil e vinte e seis",
+            ),
+        ];
+        let rules = crate::text_rules::TextRules::none().normalizing_pt_br(true);
+        for (token, spoken) in cases {
+            for pad in 150..165 {
+                let text = format!("{}{token} e fim.", "a ".repeat(pad));
+                for shorten in [true, false] {
+                    let chunks =
+                        split_text_with_limits(&text, shorten, BUFFERED_CHUNK_LIMITS, &[], true);
+                    assert!(
+                        chunks.iter().any(|c| c.contains(token)),
+                        "{token:?} split at pad {pad}: {chunks:?}"
+                    );
+                    let read: Vec<String> = chunks
+                        .iter()
+                        .map(|c| crate::text_rules::apply_text_rules(c, &rules))
+                        .collect();
+                    assert!(
+                        read.iter().any(|c| c.contains(spoken)),
+                        "{token:?} read apart at pad {pad}: {read:?}"
+                    );
+                }
+            }
+        }
+        // A version and the word that marks it stay together at either side
+        // of the cut point (the space after "Version" at byte 319 or 321).
+        for pad in [156, 157] {
+            let text = format!(
+                "{}Version 1.250 is ready. {}",
+                "a ".repeat(pad),
+                "x ".repeat(20)
+            );
+            let chunks = split_text_with_limits(&text, false, BUFFERED_CHUNK_LIMITS, &[], true);
+            let read: Vec<String> = chunks
+                .iter()
+                .map(|c| crate::text_rules::apply_text_rules(c, &rules))
+                .collect();
+            assert!(
+                read.iter().any(|c| c.contains("Version 1.250 is ready.")),
+                "version split at pad {pad}: {read:?}"
+            );
+        }
+        // Without pt-BR the same text may be cut anywhere a space allows.
+        let text = format!("{}R$ 10 e fim.", "a ".repeat(159));
+        let plain = split_text_with_limits(&text, false, BUFFERED_CHUNK_LIMITS, &[], false);
+        assert!(plain.iter().any(|c| c.ends_with("R$")), "{plain:?}");
+    }
+
+    /// Ten thousand amounts give ten thousand protected spans. Finding the
+    /// span at a cut point is a binary search, and the span patterns avoid
+    /// the slow Unicode word boundary, so splitting grows linearly with the
+    /// selection: ten times the text takes about ten times as long, not a
+    /// hundred. Every amount is still read whole.
+    #[test]
+    fn many_protected_spans_split_in_linear_time() {
+        let split = |n: usize| {
+            let text = "O preço é R$ 10 por item. ".repeat(n);
+            let started = std::time::Instant::now();
+            let chunks = split_text_with_limits(&text, true, BUFFERED_CHUNK_LIMITS, &[], true);
+            (started.elapsed(), chunks)
+        };
+        split(10); // compile the patterns outside the measurement
+        let (small, _) = split(1_000);
+        let (large, chunks) = split(10_000);
+        assert!(
+            large < small * 30 && large < std::time::Duration::from_secs(2),
+            "1,000 amounts took {small:?}, 10,000 took {large:?}"
+        );
+        let rules = crate::text_rules::TextRules::none().normalizing_pt_br(true);
+        let read = chunks
+            .iter()
+            .map(|c| crate::text_rules::apply_text_rules(c, &rules))
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert_eq!(
+            read.matches("O preço é dez reais por item.").count(),
+            10_000
+        );
     }
 
     /// Dotted tokens with several dots (`1.2.3`) give overlapping spans
@@ -4195,7 +4352,8 @@ mod tests {
             let text = format!("{}{token}{}", "x".repeat(319), "b".repeat(60));
             assert_eq!(text.find('.'), Some(320));
             for shorten in [true, false] {
-                let chunks = split_text_with_limits(&text, shorten, BUFFERED_CHUNK_LIMITS, &[]);
+                let chunks =
+                    split_text_with_limits(&text, shorten, BUFFERED_CHUNK_LIMITS, &[], false);
                 assert!(
                     chunks.iter().any(|c| c.contains(token)),
                     "{token:?} split: {chunks:?}"
@@ -4741,8 +4899,8 @@ mod tests {
     #[test]
     fn streaming_keeps_the_ramp_then_takes_whole_sentences() {
         let text = prose();
-        let streaming = split_text_with_limits(&text, true, STREAMING_CHUNK_LIMITS, &[]);
-        let buffered = split_text_with_limits(&text, true, BUFFERED_CHUNK_LIMITS, &[]);
+        let streaming = split_text_with_limits(&text, true, STREAMING_CHUNK_LIMITS, &[], false);
+        let buffered = split_text_with_limits(&text, true, BUFFERED_CHUNK_LIMITS, &[], false);
         assert_eq!(words(&streaming.join(" ")), words(&text));
         // Same short first chunk.
         assert_eq!(streaming[0], buffered[0]);
@@ -4777,18 +4935,18 @@ mod tests {
         // chars are two chunks with the buffered limits, one when streaming.
         let pair = format!("{} {}", sentence(1, 170), sentence(2, 170));
         assert_eq!(
-            split_text_with_limits(&pair, false, BUFFERED_CHUNK_LIMITS, &[]).len(),
+            split_text_with_limits(&pair, false, BUFFERED_CHUNK_LIMITS, &[], false).len(),
             2
         );
         assert_eq!(
-            split_text_with_limits(&pair, false, STREAMING_CHUNK_LIMITS, &[]),
+            split_text_with_limits(&pair, false, STREAMING_CHUNK_LIMITS, &[], false),
             vec![pair.clone()]
         );
         // A 400-char sentence: cut by the buffered limits, whole when streaming.
         let long = sentence(3, 400);
-        assert!(split_text_with_limits(&long, false, BUFFERED_CHUNK_LIMITS, &[]).len() > 1);
+        assert!(split_text_with_limits(&long, false, BUFFERED_CHUNK_LIMITS, &[], false).len() > 1);
         assert_eq!(
-            split_text_with_limits(&long, false, STREAMING_CHUNK_LIMITS, &[]),
+            split_text_with_limits(&long, false, STREAMING_CHUNK_LIMITS, &[], false),
             vec![long.clone()]
         );
     }
@@ -4798,8 +4956,13 @@ mod tests {
         let long_sentence = "palavra ".repeat(300);
         let text = format!("{long_sentence}. Uma frase curta no fim.");
         for shorten_first_chunk in [true, false] {
-            let chunks =
-                split_text_with_limits(&text, shorten_first_chunk, STREAMING_CHUNK_LIMITS, &[]);
+            let chunks = split_text_with_limits(
+                &text,
+                shorten_first_chunk,
+                STREAMING_CHUNK_LIMITS,
+                &[],
+                false,
+            );
             assert_eq!(words(&chunks.join(" ")), words(&text));
             for chunk in chunks {
                 assert!(
@@ -4936,6 +5099,35 @@ Finally, the third paragraph closes the test. If you can hear this sentence, pla
         assert!(select_voice_for_language("ja", &voices).starts_with("jf_"));
         assert!(select_voice_for_language("pt-br", &voices).starts_with("pf_"));
         assert!(select_voice_for_language("cmn", &voices).starts_with("zf_"));
+    }
+
+    #[test]
+    fn a_read_speaks_pt_br_by_its_engine_type() {
+        use super::speaks_pt_br;
+        use crate::managers::model::EngineType;
+        let kokoro = Some(&EngineType::Kokoro);
+        let remote = Some(&EngineType::OpenAiCompatible);
+        // Kokoro: the voice's language, from its prefix.
+        assert!(speaks_pt_br(kokoro, "pf_dora", Some("en-US")));
+        assert!(speaks_pt_br(kokoro, "pm_alex", None));
+        assert!(!speaks_pt_br(kokoro, "af_heart", Some("pt-BR")));
+        assert!(!speaks_pt_br(kokoro, "ef_dora", Some("pt-BR")));
+        // A remote engine: the configured language, whatever the voice is
+        // called, even a name that looks like a Kokoro voice.
+        assert!(speaks_pt_br(remote, "alloy", Some("pt-BR")));
+        assert!(speaks_pt_br(remote, "alloy", Some("pt_BR")));
+        assert!(speaks_pt_br(remote, "af_reader", Some("pt-BR")));
+        assert!(!speaks_pt_br(remote, "pf_reader", Some("en-US")));
+        // "pt" is the app's Portuguese option, which reads pt-BR. A locale
+        // for another variant is not pt-BR.
+        assert!(speaks_pt_br(remote, "alloy", Some("pt")));
+        assert!(!speaks_pt_br(remote, "alloy", Some("pt-PT")));
+        assert!(!speaks_pt_br(remote, "alloy", Some("pt_AO")));
+        assert!(!speaks_pt_br(remote, "alloy", Some("en-US")));
+        assert!(!speaks_pt_br(remote, "alloy", None));
+        // Unknown engine: the configured language too.
+        assert!(speaks_pt_br(None, "pf_dora", Some("pt-BR")));
+        assert!(!speaks_pt_br(None, "pf_dora", Some("en-US")));
     }
 
     #[test]

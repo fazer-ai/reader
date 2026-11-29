@@ -267,7 +267,12 @@
       "loadError": "Could not load the dictionary.",
       "saveError": "Could not save the rule.",
       "removeError": "Could not remove the rule.",
-      "listenError": "Could not read the example."
+      "listenError": "Could not read the example.",
+      "ptBr": {
+        "group": "Brezilya Portekizcesi okuma",
+        "title": "Okuma için yazıya dök",
+        "description": "Brezilya Portekizcesi bir ses okumadan önce tutarları, sayıları, tarihleri, saatleri, birimleri, kısaltmaları ve adresleri söylendiği gibi yazar. LLM anahtarı olmadan çalışır."
+      }
     },
     "preprocess": {
       "title": "LLM preprocessing",

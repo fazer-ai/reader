@@ -267,7 +267,12 @@
       "loadError": "Could not load the dictionary.",
       "saveError": "Could not save the rule.",
       "removeError": "Could not remove the rule.",
-      "listenError": "Could not read the example."
+      "listenError": "Could not read the example.",
+      "ptBr": {
+        "group": "巴西葡萄牙语朗读",
+        "title": "写成读法",
+        "description": "在巴西葡萄牙语语音朗读前，把金额、数字、日期、时间、单位、缩写和地址写成口语读法。无需 LLM 密钥。"
+      }
     },
     "preprocess": {
       "title": "LLM preprocessing",

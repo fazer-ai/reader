@@ -545,6 +545,10 @@ pub struct AppSettings {
     /// meanwhile (read cleanly, never through the clipboard).
     #[serde(default = "default_tts_continue_with_selection")]
     pub tts_continue_with_selection: bool,
+    /// Spell out money, numbers, dates, ids and acronyms before a pt-BR
+    /// voice reads them (see `pt_br_normalizer`).
+    #[serde(default = "default_pt_br_normalizer_enabled")]
+    pub pt_br_normalizer_enabled: bool,
     #[serde(default)]
     pub llm_preprocess: LlmPreprocessSettings,
     /// Keep LLM preprocessing results on disk, so reading the same text
@@ -630,6 +634,10 @@ fn default_tts_shorten_first_chunk() -> bool {
     true
 }
 
+fn default_pt_br_normalizer_enabled() -> bool {
+    true
+}
+
 fn default_tts_continue_with_selection() -> bool {
     true
 }
@@ -697,6 +705,7 @@ pub fn get_default_settings() -> AppSettings {
         tts_speed: default_tts_speed(),
         tts_shorten_first_chunk: default_tts_shorten_first_chunk(),
         tts_continue_with_selection: default_tts_continue_with_selection(),
+        pt_br_normalizer_enabled: default_pt_br_normalizer_enabled(),
         llm_preprocess: LlmPreprocessSettings::default(),
         preprocess_cache_enabled: default_preprocess_cache_enabled(),
         show_close_button: default_show_close_button(),
@@ -1001,6 +1010,7 @@ mod tests {
             defaults.tts_shorten_first_chunk
         );
         assert!(parsed.tts_continue_with_selection);
+        assert!(parsed.pt_br_normalizer_enabled);
         assert_eq!(parsed.history_limit, defaults.history_limit);
     }
 

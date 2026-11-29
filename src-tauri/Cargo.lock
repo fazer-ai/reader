@@ -3986,6 +3986,7 @@ dependencies = [
  "minisign-verify",
  "once_cell",
  "pulldown-cmark",
+ "regex",
  "reqwest",
  "rodio",
  "rubato",

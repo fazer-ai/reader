@@ -267,7 +267,12 @@
       "loadError": "Could not load the dictionary.",
       "saveError": "Could not save the rule.",
       "removeError": "Could not remove the rule.",
-      "listenError": "Could not read the example."
+      "listenError": "Could not read the example.",
+      "ptBr": {
+        "group": "Brazilian Portuguese reading",
+        "title": "Spell out for reading",
+        "description": "Before a Brazilian Portuguese voice reads, writes out amounts, numbers, dates, times, units, acronyms and addresses the way they are spoken. Works without an LLM key."
+      }
     },
     "preprocess": {
       "title": "LLM preprocessing",

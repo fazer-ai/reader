@@ -1614,6 +1614,21 @@ mod tests {
         assert_eq!(accept_preprocessed(original, accented).unwrap(), accented);
     }
 
+    /// The LLM's text goes through the pt-BR normalizer too, and so does
+    /// the original when the LLM fails.
+    #[test]
+    fn the_pt_br_normalizer_runs_after_preprocessing_and_on_fallback() {
+        let rules = TextRules::none().normalizing_pt_br(true);
+        let mut upper = Upper::new();
+        upper.fail_on = Some("falha");
+        let rewritten = prepare_chunk(0, "custa r$ 5", Some(&upper), &rules, &CancelToken::new());
+        assert_eq!(rewritten.text, "CUSTA cinco reais");
+        let fell_back = prepare_chunk(1, "falha em 50%", Some(&upper), &rules, &CancelToken::new());
+        assert_eq!(fell_back.text, "falha em cinquenta por cento");
+        let off = prepare_chunk(2, "em 50%", None, &rules, &CancelToken::new());
+        assert_eq!(off.text, "em cinquenta por cento");
+    }
+
     #[test]
     fn prepare_chunk_reports_fallback_reason() {
         let mut upper = Upper::new();

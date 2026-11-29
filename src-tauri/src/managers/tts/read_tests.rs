@@ -373,6 +373,7 @@ impl ReadHost for FakeHost {
         shorten_first_chunk: bool,
         limits: ChunkLimits,
         cancel: &CancelToken,
+        pt_br: bool,
     ) -> (Arc<Vec<String>>, ChunkSource) {
         let given = self
             .chunking
@@ -392,11 +393,10 @@ impl ReadHost for FakeHost {
             return (chunks, source);
         }
         segment_source(
-            request_id,
+            TextRules::new(request_id, Vec::new()).normalizing_pt_br(pt_br),
             normalized,
             shorten_first_chunk,
             limits,
-            Vec::new(),
             cancel,
             |_| self.preprocessor.clone(),
         )
@@ -570,6 +570,7 @@ impl Harness {
             true,
             STREAMING_CHUNK_LIMITS,
             &cancel,
+            false,
         );
         let ctx = ReadContext {
             slot: Arc::clone(&self.slot),
@@ -590,6 +591,7 @@ impl Harness {
             voice: "alloy".into(),
             style_index: estimate_kokoro_style_index(&chunks),
             shorten_first_chunk: true,
+            pt_br: false,
             is_preview: false,
             selection: self.selection.clone(),
             baseline: continuation::Baseline::known(String::new()),
@@ -652,6 +654,7 @@ fn normalized_chunks(text: &str) -> Vec<String> {
         true,
         STREAMING_CHUNK_LIMITS,
         &[],
+        false,
     )
 }
 

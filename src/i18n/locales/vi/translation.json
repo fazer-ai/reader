@@ -267,7 +267,12 @@
       "loadError": "Could not load the dictionary.",
       "saveError": "Could not save the rule.",
       "removeError": "Could not remove the rule.",
-      "listenError": "Could not read the example."
+      "listenError": "Could not read the example.",
+      "ptBr": {
+        "group": "Đọc tiếng Bồ Đào Nha (Brazil)",
+        "title": "Viết ra để đọc",
+        "description": "Trước khi giọng tiếng Bồ Đào Nha Brazil đọc, viết ra số tiền, số, ngày, giờ, đơn vị, từ viết tắt và địa chỉ theo cách nói. Hoạt động mà không cần khóa LLM."
+      }
     },
     "preprocess": {
       "title": "LLM preprocessing",

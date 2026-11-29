@@ -267,7 +267,12 @@
       "loadError": "Could not load the dictionary.",
       "saveError": "Could not save the rule.",
       "removeError": "Could not remove the rule.",
-      "listenError": "Could not read the example."
+      "listenError": "Could not read the example.",
+      "ptBr": {
+        "group": "Читання бразильською португальською",
+        "title": "Записувати словами",
+        "description": "Перед читанням голосом бразильською португальською записує суми, числа, дати, час, одиниці, абревіатури й адреси так, як їх вимовляють. Працює без ключа LLM."
+      }
     },
     "preprocess": {
       "title": "LLM preprocessing",

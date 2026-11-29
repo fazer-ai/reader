@@ -267,7 +267,12 @@
       "loadError": "Could not load the dictionary.",
       "saveError": "Could not save the rule.",
       "removeError": "Could not remove the rule.",
-      "listenError": "Could not read the example."
+      "listenError": "Could not read the example.",
+      "ptBr": {
+        "group": "Čtení v brazilské portugalštině",
+        "title": "Rozepsat pro čtení",
+        "description": "Než hlas v brazilské portugalštině začne číst, rozepíše částky, čísla, data, časy, jednotky, zkratky a adresy tak, jak se vyslovují. Funguje bez klíče LLM."
+      }
     },
     "preprocess": {
       "title": "LLM preprocessing",

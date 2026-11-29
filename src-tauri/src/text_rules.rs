@@ -14,6 +14,8 @@ use crate::pronunciation::{self, PronunciationRule};
 pub struct TextRules {
     request_id: u64,
     dictionary: Vec<PronunciationRule>,
+    /// The read speaks pt-BR and the normalizer is on.
+    pt_br: bool,
 }
 
 impl TextRules {
@@ -21,7 +23,21 @@ impl TextRules {
         Self {
             request_id,
             dictionary,
+            pt_br: false,
         }
+    }
+
+    /// Spell out money, numbers, dates and the rest in pt-BR before the
+    /// dictionary (see [`crate::pt_br_normalizer`]).
+    pub fn normalizing_pt_br(mut self, pt_br: bool) -> Self {
+        self.pt_br = pt_br;
+        self
+    }
+
+    /// Whether the read is normalized as pt-BR (the chunker then keeps what
+    /// the normalizer reads together whole).
+    pub fn pt_br(&self) -> bool {
+        self.pt_br
     }
 
     /// The dictionary rules of the read (the chunker keeps their terms whole).
@@ -38,6 +54,21 @@ impl TextRules {
 
 /// Returns the text the engine will speak for one chunk of the read.
 pub fn apply_text_rules(text: &str, rules: &TextRules) -> String {
+    let normalized;
+    let text = if rules.pt_br {
+        normalized = normalize_outside_dictionary(text, &rules.dictionary);
+        if normalized != text {
+            log::debug!(
+                "pt-BR normalizer rewrote {} chars into {} chars (read {})",
+                text.chars().count(),
+                normalized.chars().count(),
+                rules.request_id
+            );
+        }
+        normalized.as_str()
+    } else {
+        text
+    };
     if rules.dictionary.is_empty() {
         return text.to_string();
     }
@@ -51,6 +82,14 @@ pub fn apply_text_rules(text: &str, rules: &TextRules) -> String {
         );
     }
     output
+}
+
+/// The pt-BR normalizer on the whole chunk, with the dictionary's terms
+/// shielded: they still count as the words around a match ("às 14h30" is a
+/// clock time), but reach the dictionary exactly as written.
+fn normalize_outside_dictionary(text: &str, dictionary: &[PronunciationRule]) -> String {
+    let spans = pronunciation::match_spans(text, dictionary);
+    crate::pt_br_normalizer::normalize_shielded(text, &spans)
 }
 
 #[cfg(test)]
@@ -84,5 +123,67 @@ mod tests {
             "Veja o fazer ponto ei ai hoje."
         );
         assert_eq!(apply_text_rules("Nada aqui.", &rules), "Nada aqui.");
+    }
+
+    #[test]
+    fn the_pt_br_normalizer_runs_only_when_the_read_speaks_pt_br() {
+        let text = "Custa R$ 1.234,56 desde 27/11/2026.";
+        assert_eq!(apply_text_rules(text, &TextRules::none()), text);
+        let pt_br = TextRules::none().normalizing_pt_br(true);
+        assert_eq!(
+            apply_text_rules(text, &pt_br),
+            "Custa mil duzentos e trinta e quatro reais e cinquenta e seis centavos \
+             desde vinte e sete de novembro de dois mil e vinte e seis."
+        );
+    }
+
+    /// The dictionary keeps the last word: its terms reach it as written,
+    /// and the normalizer handles the text around them.
+    #[test]
+    fn dictionary_terms_are_left_to_the_dictionary() {
+        let rules = TextRules::new(
+            1,
+            vec![rule("fazer.ai", "fêizer ei ai"), rule("IBGE", "IBGE")],
+        )
+        .normalizing_pt_br(true);
+        assert_eq!(
+            apply_text_rules("A fazer.ai e o IBGE cobram R$ 10.", &rules),
+            "A fêizer ei ai e o IBGE cobram dez reais."
+        );
+    }
+
+    /// A dictionary term inside an amount (here only its scale) keeps the
+    /// whole amount as written: reading the rest would change its value.
+    #[test]
+    fn a_dictionary_term_inside_an_amount_keeps_the_amount_whole() {
+        let rules = TextRules::new(1, vec![rule("mil", "mil")]).normalizing_pt_br(true);
+        assert_eq!(
+            apply_text_rules("Custa R$ 2 mil.", &rules),
+            "Custa R$ 2 mil."
+        );
+        let rules = TextRules::new(1, vec![rule("milhões", "milhões")]).normalizing_pt_br(true);
+        assert_eq!(
+            apply_text_rules("Faturou R$ 2,5 milhões e R$ 3", &rules),
+            "Faturou R$ 2,5 milhões e três reais"
+        );
+    }
+
+    /// The normalizer reads the whole chunk, dictionary terms included, so
+    /// a term can still decide a reading around it, but it never edits
+    /// inside one.
+    #[test]
+    fn dictionary_terms_keep_their_context_for_the_normalizer() {
+        let rules = TextRules::new(1, vec![rule("às", "às")]).normalizing_pt_br(true);
+        assert_eq!(
+            apply_text_rules("Chegou às 14h30", &rules),
+            "Chegou às catorze e trinta"
+        );
+        let rules = TextRules::new(1, vec![rule("pessoas", "pessoas")]).normalizing_pt_br(true);
+        assert_eq!(apply_text_rules("2 pessoas", &rules), "duas pessoas");
+        let rules = TextRules::new(1, vec![rule("R$ 5", "cinco pila")]).normalizing_pt_br(true);
+        assert_eq!(
+            apply_text_rules("Custa R$ 5 ou R$ 6", &rules),
+            "Custa cinco pila ou seis reais"
+        );
     }
 }

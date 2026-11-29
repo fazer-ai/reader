@@ -1010,7 +1010,12 @@ const BARE_CURRENCY_PATTERN: &str = r"(R\$|US\$|U\$|€)\s?(milhões|milhão|bil
 fn money(text: &str) -> String {
     static AMOUNT: Lazy<Regex> = Lazy::new(|| re(AMOUNT_PATTERN));
     static BARE: Lazy<Regex> = Lazy::new(|| re(BARE_CURRENCY_PATTERN));
-    let text = replace_caps(text, &AMOUNT, |text, c| {
+    // An amount in digits of another script ("US$ １２", "R$ -١٢") is not
+    // read, and its symbol stays with it: no later rule reads "US" apart.
+    static OTHER_SCRIPT: Lazy<Regex> =
+        Lazy::new(|| re(r"(?:R\$|US\$|U\$|€|\$)\s?[-+]?\s?[\p{N}&&[^0-9]][\p{N}.,]*"));
+    let text = replace_checked(text, &OTHER_SCRIPT, |_, m| Some(protect(m.as_str())));
+    let text = replace_caps(&text, &AMOUNT, |text, c| {
         let m = c.get(0)?;
         let symbol = c.get(2)?;
         let before = char_before(text, m.start());
@@ -1453,7 +1458,59 @@ fn month_number(word: &str) -> Option<u64> {
 const WRITTEN_DATE_PATTERN: &str =
     r"\b(\d{1,2})(?:\s+de)?\s+(\p{L}{3,9})(\.)?(?:\s+de)?\s+(\d{4})\b";
 
+/// A date glued to an identifier ("pedido-2026-11-28", "lote 2026-11-28-b",
+/// "relatorio_27/11/2026.pdf") is part of the identifier: the whole token
+/// is kept as written, so no later rule reads its pieces.
+fn dated_identifiers(text: &str) -> String {
+    static DATE_SHAPE: Lazy<Regex> = Lazy::new(|| re(r"\d{1,2}/\d{1,2}/\d{4}|\d{4}-\d{2}-\d{2}"));
+    let in_token = |c: char| is_word_char(c) || "-_/.".contains(c);
+    // A letter (or '_') right next to the date, or behind one joiner. A
+    // digit there is another number ("2026-11-28-2026-12-01"), not a name.
+    let glued = |next: Option<char>, beyond: Option<char>| match next {
+        Some(c) if c.is_alphabetic() || c == '_' => true,
+        Some(c) if "-/.".contains(c) => beyond.is_some_and(|b| b.is_alphabetic() || b == '_'),
+        _ => false,
+    };
+    let mut out = String::with_capacity(text.len());
+    let mut last = 0;
+    for m in DATE_SHAPE.find_iter(text) {
+        if m.start() < last {
+            continue;
+        }
+        let mut back = text[..m.start()].chars().rev();
+        let mut ahead = text[m.end()..].chars();
+        let before = glued(back.next(), back.next());
+        let after = glued(ahead.next(), ahead.next());
+        if !before && !after {
+            continue;
+        }
+        let start = text[..m.start()]
+            .char_indices()
+            .rev()
+            .take_while(|&(_, c)| in_token(c))
+            .last()
+            .map_or(m.start(), |(i, _)| i);
+        let tail: usize = text[m.end()..]
+            .chars()
+            .take_while(|&c| in_token(c))
+            .map(char::len_utf8)
+            .sum();
+        // A '.' that ends the sentence is not part of the token.
+        let end = m.end() + text[m.end()..m.end() + tail].trim_end_matches('.').len();
+        if start < last {
+            continue;
+        }
+        out.push_str(&text[last..start]);
+        out.push_str(&protect(&text[start..end]));
+        last = end;
+    }
+    out.push_str(&text[last..]);
+    out
+}
+
 fn dates(text: &str) -> String {
+    let text = dated_identifiers(text);
+    let text = text.as_str();
     static NUMERIC: Lazy<Regex> = Lazy::new(|| re(r"\b(\d{1,2})/(\d{1,2})/(\d{4})\b"));
     static ISO: Lazy<Regex> = Lazy::new(|| re(r"\b(\d{4})-(\d{2})-(\d{2})\b"));
     static WRITTEN: Lazy<Regex> = Lazy::new(|| re(WRITTEN_DATE_PATTERN));
@@ -1533,7 +1590,31 @@ const VERSION_PATTERN: &str = r"(?i)\b(?:(?:versão|versao|versões|versoes|vers
 /// as a pt-BR number it would become "um milhão dois mil e três".
 fn versions(text: &str) -> String {
     static VERSION: Lazy<Regex> = Lazy::new(|| re(VERSION_PATTERN));
-    replace_caps(text, &VERSION, |text, c| {
+    // A version word the dictionary shields ("Version" → "Version") still
+    // makes the number after it a version.
+    static SHIELDED_CUE: Lazy<Regex> = Lazy::new(|| {
+        re(&format!(
+            r"{SHIELD_OPEN}[a-j]+{SHIELD_CLOSE}(\s*v?)(\d+(?:[.,]\d+)+)"
+        ))
+    });
+    static CUE_WORD: Lazy<Regex> = Lazy::new(|| {
+        re(
+            r"(?i)^(?:versão|versao|versões|versoes|version|versions|versión|versiones|release|build|ver\.)$",
+        )
+    });
+    let text = replace_caps(text, &SHIELDED_CUE, |text, c| {
+        let m = c.get(0)?;
+        let number = c.get(2)?;
+        if char_after(text, m.end()).is_some_and(is_word_char) {
+            return None;
+        }
+        let cue = text.get(m.start()..c.get(1)?.start())?;
+        if !CUE_WORD.is_match(unshield_word(cue).trim()) {
+            return None;
+        }
+        Some(format!("{cue}{}{}", &c[1], protect(number.as_str())))
+    });
+    replace_caps(&text, &VERSION, |text, c| {
         let m = c.get(0)?;
         let number = c.get(1)?;
         if char_after(text, m.end()).is_some_and(is_word_char) {
@@ -2265,6 +2346,17 @@ mod tests {
             "Ela disse: \"Version 1.250 is ready.\"",
         ),
         ("SKU_123", "SKU_123"),
+        // Digits of another script after a bare symbol: not an amount.
+        ("Custa R$ １２ hoje", "Custa R$ １２ hoje"),
+        ("Custa R$１２", "Custa R$１２"),
+        ("Saldo R$ -１２", "Saldo R$ -１２"),
+        ("Custa US$ １２ e U$ ١٢", "Custa US$ １２ e U$ ١٢"),
+        ("Custa € +１２", "Custa € +１２"),
+        // A date inside an identifier is part of the identifier.
+        ("o pedido-2026-11-28 chegou", "o pedido-2026-11-28 chegou"),
+        ("arquivo relatorio_27/11/2026.pdf", "arquivo relatorio_27/11/2026.pdf"),
+        ("lote 2026-11-28-b saiu", "lote 2026-11-28-b saiu"),
+        ("backup-27/11/2026 ok", "backup-27/11/2026 ok"),
         ("o campo id_2026 e o 2026_id", "o campo id_2026 e o 2026_id"),
         ("e\u{301}12 e 12e\u{301}", "e\u{301}12 e 12e\u{301}"),
         ("demiº_99.de", "demiº_99.de"),

@@ -190,6 +190,52 @@ export function parsePrintUris(output: string): SourceFile[] {
   return files;
 }
 
+export type ReadText = (path: string) => string;
+
+const readText: ReadText = (path) => readFileSync(path, "utf8");
+
+/** Hosts of the Ubuntu archive itself, preferred over a cloud mirror so the
+ *  recorded URL stays valid outside the build machine. */
+const CANONICAL_ARCHIVES = new Set([
+  "archive.ubuntu.com",
+  "ports.ubuntu.com",
+  "security.ubuntu.com",
+]);
+
+/** apt's `mirror+file:<list>/<path>` URI as a downloadable one: `<path>`
+ *  under the canonical Ubuntu archive in `<list>`, or under its first
+ *  mirror. GitHub's x64 runners configure apt this way. Other URIs are
+ *  returned as they are. */
+export function resolveMirrorUri(
+  url: string,
+  read: ReadText = readText,
+): string {
+  const match = url.match(/^mirror\+file:(\/.+)$/);
+  if (!match) return url;
+  const rest = match[1];
+  // The list is the longest prefix of the path that is a readable file.
+  const parts = rest.split("/");
+  for (let i = parts.length - 1; i > 1; i--) {
+    const list = parts.slice(0, i).join("/");
+    let text: string;
+    try {
+      text = read(list);
+    } catch {
+      continue;
+    }
+    const mirrors = text
+      .split("\n")
+      .map((line) => line.trim().split(/\s+/)[0] ?? "")
+      .filter((entry) => /^https?:\/\//.test(entry));
+    const mirror =
+      mirrors.find((m) => CANONICAL_ARCHIVES.has(new URL(m).hostname)) ??
+      mirrors[0];
+    if (!mirror) fail(`${list} lists no http(s) mirror for ${url}`);
+    return `${mirror.replace(/\/+$/, "")}/${parts.slice(i).join("/")}`;
+  }
+  fail(`no readable mirror list in ${url}`);
+}
+
 /** Debian package that owns a file, trying both spellings of the path
  *  (with merged /usr a package may register it under /lib). */
 export function debianOwner(realPath: string, run: Run): string {
@@ -217,6 +263,7 @@ export function debianComponent(
   files: string[],
   run: Run,
   describe: (source: string, pkg: string) => { name: string; license: string },
+  read: ReadText = readText,
 ): Component {
   const fields = run([
     "dpkg-query",
@@ -229,7 +276,7 @@ export function debianComponent(
   const key = `${source}=${sourceVersion}`;
   const uris = parsePrintUris(
     run(["apt-get", "source", "--print-uris", "-qq", key]),
-  );
+  ).map((u) => ({ ...u, url: resolveMirrorUri(u.url, read) }));
   if (!uris.some((u) => u.file.endsWith(".dsc"))) {
     fail(`${key}: apt-get source found no .dsc (is deb-src enabled?)`);
   }
@@ -254,6 +301,7 @@ export function debianComponent(
 export function debianProvenance(
   copied: Record<string, string>,
   run: Run,
+  read: ReadText = readText,
 ): Provenance {
   const byPackage = new Map<string, string[]>();
   for (const [file, realPath] of Object.entries(copied)) {
@@ -263,8 +311,12 @@ export function debianProvenance(
   // Packages built from the same source package are one component.
   const bySource = new Map<string, Component>();
   for (const [pkg, files] of byPackage) {
-    const c = debianComponent(pkg, files, run, (source) =>
-      componentFor(source),
+    const c = debianComponent(
+      pkg,
+      files,
+      run,
+      (source) => componentFor(source),
+      read,
     );
     const key = c.recipe;
     const existing = bySource.get(key);

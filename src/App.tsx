@@ -12,6 +12,10 @@ import { Sidebar, SidebarSection, SECTIONS_CONFIG } from "./components/Sidebar";
 import { useSettings } from "./hooks/useSettings";
 import { useSettingsStore } from "./stores/settingsStore";
 import { commands } from "@/bindings";
+import {
+  errorKey,
+  readHostedError,
+} from "@/components/settings/models/hostedVoice";
 import { getLanguageDirection, initializeRTL } from "@/lib/utils/rtl";
 
 type OnboardingStep = "accessibility" | "model" | "done";
@@ -49,8 +53,15 @@ function App() {
   useEffect(() => {
     const unlistenPromise = Promise.all([
       listen("tts-error", (event) => {
-        const message =
-          typeof event.payload === "string"
+        // A read on the fazer.ai voice carries a code the person can act on
+        // (no minutes, no connection, sign in again).
+        const hosted = readHostedError(event.payload);
+        const message = hosted
+          ? i18n.t(errorKey(hosted.code), {
+              detail: hosted.detail,
+              status: hosted.detail,
+            })
+          : typeof event.payload === "string"
             ? event.payload
             : i18n.t("errors.ttsFailed");
         toast.error(message);

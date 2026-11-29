@@ -5,6 +5,7 @@ pub mod audio_toolkit;
 mod cli;
 mod commands;
 mod helpers;
+mod hosted;
 mod input;
 mod managers;
 mod model_families;
@@ -176,6 +177,14 @@ fn initialize_core_logic(
         TTSManager::new(app_handle, model_manager.clone(), espeak_paths)
             .expect("Failed to initialize speech manager"),
     );
+
+    // An expired fazer.ai sign-in tells the account screen.
+    if let Some(account) = hosted::installed() {
+        let app = app_handle.clone();
+        account.set_on_change(move || {
+            let _ = app.emit(commands::hosted::ACCOUNT_EVENT, ());
+        });
+    }
 
     // Add managers to Tauri's managed state
     app_handle.manage(model_manager.clone());
@@ -365,6 +374,16 @@ fn specta_builder() -> Builder<tauri::Wry> {
         commands::remote_engine::save_remote_engine_config,
         commands::remote_engine::remove_remote_engine_config,
         commands::remote_engine::test_remote_engine_config,
+        commands::hosted::get_hosted_account,
+        commands::hosted::sign_in_hosted,
+        commands::hosted::cancel_hosted_sign_in,
+        commands::hosted::sign_out_hosted,
+        commands::hosted::get_hosted_usage,
+        commands::hosted::get_hosted_voices,
+        commands::hosted::set_hosted_voice,
+        commands::hosted::open_hosted_checkout,
+        commands::hosted::open_hosted_portal,
+        commands::hosted::refresh_hosted_billing,
         commands::get_model_status,
         commands::preload_tts_model,
         commands::toggle_tts_pause,

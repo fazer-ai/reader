@@ -69,6 +69,12 @@ pub async fn delete_model(
     {
         return Err("The remote engine is removed from its settings in Models".into());
     }
+    if model_manager
+        .get_model_info(&model_id)
+        .is_some_and(|m| m.engine_type == EngineType::FazerAiHosted)
+    {
+        return Err("The fazer.ai voice is removed by signing out in Models".into());
+    }
 
     // If deleting the active model, clear the selection the way a switch
     // does (read stopped, selection and engine changed under the dispatch

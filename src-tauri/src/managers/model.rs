@@ -23,6 +23,18 @@ pub enum EngineType {
     Kokoro,
     Piper,
     OpenAiCompatible,
+    /// The fazer.ai hosted voice, through the signed-in account.
+    FazerAiHosted,
+}
+
+impl EngineType {
+    /// Whether the text leaves this computer to be read.
+    pub fn is_remote(&self) -> bool {
+        matches!(
+            self,
+            EngineType::OpenAiCompatible | EngineType::FazerAiHosted
+        )
+    }
 }
 
 const HF_BASE_URL: &str = "https://huggingface.co";
@@ -145,6 +157,18 @@ impl ModelManager {
         }
         sync_openai_compatible(&mut available_models, &models_dir);
 
+        // The fazer.ai account lives next to the models: its file, and its
+        // refresh token in the credential store.
+        let hosted_account = crate::hosted::install(Arc::new(
+            crate::hosted::HostedAccount::new(
+                &models_dir.join(crate::hosted::MODEL_ID),
+                &crate::hosted::configured_origin(),
+                Arc::new(crate::secrets::KeyringBackend),
+            )
+            .map_err(|e| anyhow::anyhow!("fazer.ai account: {e}"))?,
+        ));
+        sync_hosted(&mut available_models, hosted_account.is_listed());
+
         for model in load_cached_huggingface_models(&models_dir) {
             available_models.entry(model.id.clone()).or_insert(model);
         }
@@ -242,7 +266,12 @@ impl ModelManager {
         let mut models = self.available_models.lock().unwrap();
 
         for model in models.values_mut() {
-            if model.engine_type == EngineType::OpenAiCompatible {
+            if model.engine_type == EngineType::FazerAiHosted {
+                // Ready exactly while a session of this gateway exists.
+                model.is_downloaded = crate::hosted::installed().is_some_and(|a| a.is_listed());
+                model.is_downloading = false;
+                model.partial_size = 0;
+            } else if model.engine_type == EngineType::OpenAiCompatible {
                 // Ready exactly while its config exists; never downloaded.
                 model.is_downloaded = model_families::remote_config::config_is_usable(
                     &self.models_dir.join(&model.filename),
@@ -355,6 +384,14 @@ impl ModelManager {
         sync_openai_compatible(&mut models, &self.models_dir)
     }
 
+    /// List or drop the hosted voice to match the account's session.
+    /// Returns whether the model list changed.
+    pub fn refresh_hosted(&self) -> bool {
+        let listed = crate::hosted::installed().is_some_and(|a| a.is_listed());
+        let mut models = self.available_models.lock().unwrap();
+        sync_hosted(&mut models, listed)
+    }
+
     pub async fn download_model(&self, model_id: &str) -> Result<()> {
         let model_info = {
             let models = self.available_models.lock().unwrap();
@@ -365,6 +402,9 @@ impl ModelManager {
             model_info.ok_or_else(|| anyhow::anyhow!("Model not found: {}", model_id))?;
         if model_info.engine_type == EngineType::OpenAiCompatible {
             anyhow::bail!("The OpenAI-compatible engine is removed by deleting its config.json");
+        }
+        if model_info.engine_type == EngineType::FazerAiHosted {
+            anyhow::bail!("The fazer.ai voice is added by signing in, not downloaded");
         }
 
         // Multi-component model (e.g. Kokoro): download each file individually into a
@@ -1168,6 +1208,42 @@ fn openai_compatible_entry() -> ModelInfo {
     }
 }
 
+fn hosted_entry() -> ModelInfo {
+    ModelInfo {
+        id: crate::hosted::MODEL_ID.to_string(),
+        name: "fazer.ai voice".to_string(),
+        description: "Hosted voice of your fazer.ai account".to_string(),
+        filename: crate::hosted::MODEL_ID.to_string(),
+        url: None,
+        size_mb: 0,
+        is_downloaded: true,
+        is_downloading: false,
+        partial_size: 0,
+        is_directory: true,
+        engine_type: EngineType::FazerAiHosted,
+        accuracy_score: 0.0,
+        speed_score: 0.0,
+        is_recommended: false,
+        supported_languages: vec!["pt".to_string(), "en".to_string()],
+        is_custom: false,
+        components: Vec::new(),
+    }
+}
+
+/// Add or drop the hosted voice entry: listed while a session exists.
+/// Returns whether the list changed.
+pub(crate) fn sync_hosted(models: &mut HashMap<String, ModelInfo>, listed: bool) -> bool {
+    if listed {
+        let was = models
+            .get(crate::hosted::MODEL_ID)
+            .is_some_and(|m| m.is_downloaded && m.engine_type == EngineType::FazerAiHosted);
+        models.insert(crate::hosted::MODEL_ID.to_string(), hosted_entry());
+        !was
+    } else {
+        models.remove(crate::hosted::MODEL_ID).is_some()
+    }
+}
+
 /// Add or drop the remote engine entry so it matches its `config.json`.
 /// Returns whether the list changed.
 pub(crate) fn sync_openai_compatible(
@@ -1188,7 +1264,7 @@ pub(crate) fn sync_openai_compatible(
 
 /// The model that should be selected given the current selection: the same
 /// one while it is listed, otherwise a downloaded local model (never the
-/// remote engine, so text only leaves the machine after the user picks it),
+/// remote engines, so text only leaves the machine after the user picks one),
 /// otherwise nothing.
 pub(crate) fn resolve_selection(models: &HashMap<String, ModelInfo>, selected: &str) -> String {
     if !selected.is_empty() && models.contains_key(selected) {
@@ -1196,7 +1272,7 @@ pub(crate) fn resolve_selection(models: &HashMap<String, ModelInfo>, selected: &
     }
     models
         .values()
-        .filter(|m| m.is_downloaded && m.engine_type != EngineType::OpenAiCompatible)
+        .filter(|m| m.is_downloaded && !m.engine_type.is_remote())
         // Recommended first, then by id so the pick does not depend on map order.
         .min_by(|a, b| {
             b.is_recommended
@@ -1383,6 +1459,31 @@ mod openai_compatible_tests {
         // Deterministic among non-recommended models.
         let two = by_id(vec![local("hf-z", true, false), local("hf-a", true, false)]);
         assert_eq!(resolve_selection(&two, "gone"), "hf-a");
+    }
+
+    #[test]
+    fn the_hosted_voice_is_listed_while_signed_in_and_never_picked_on_its_own() {
+        let mut models = by_id(vec![local("kokoro", false, true)]);
+        assert!(sync_hosted(&mut models, true));
+        assert!(!sync_hosted(&mut models, true));
+        let hosted = &models[crate::hosted::MODEL_ID];
+        assert_eq!(hosted.engine_type, EngineType::FazerAiHosted);
+        assert!(hosted.is_downloaded);
+        // Kept while selected, never chosen when nothing is.
+        assert_eq!(
+            resolve_selection(&models, crate::hosted::MODEL_ID),
+            crate::hosted::MODEL_ID
+        );
+        assert_eq!(resolve_selection(&models, ""), "");
+        // Signed out while selected: back to a local model.
+        let mut with_local = by_id(vec![local("kokoro", true, true)]);
+        sync_hosted(&mut with_local, true);
+        assert!(sync_hosted(&mut with_local, false));
+        assert!(!with_local.contains_key(crate::hosted::MODEL_ID));
+        assert_eq!(
+            resolve_selection(&with_local, crate::hosted::MODEL_ID),
+            "kokoro"
+        );
     }
 }
 

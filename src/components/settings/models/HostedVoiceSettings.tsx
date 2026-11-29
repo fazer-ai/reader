@@ -1,0 +1,476 @@
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
+import { ask } from "@tauri-apps/plugin-dialog";
+import { listen } from "@tauri-apps/api/event";
+import { Loader2, Sparkles } from "lucide-react";
+import {
+  commands,
+  type AccountStatus,
+  type UiError,
+  type Usage,
+  type Voice,
+} from "@/bindings";
+import { useModelStore } from "@/stores/modelStore";
+import Badge from "../../ui/Badge";
+import { Button } from "../../ui/Button";
+import { Dropdown } from "../../ui/Dropdown";
+import { balanceView, errorKey, HOSTED_MODEL_ID } from "./hostedVoice";
+
+const HV = "settings.models.hosted";
+
+/** Seconds after coming back from Stripe at which the balance is read again. */
+const RETURN_RELOADS_MS = [0, 3000, 10000, 30000];
+
+type Failure = { code: string; params: Record<string, string> };
+
+const failure = (error: unknown): Failure => {
+  if (
+    typeof error === "object" &&
+    error !== null &&
+    typeof (error as UiError).code === "string"
+  ) {
+    const params = Object.fromEntries(
+      Object.entries((error as UiError).params ?? {}).filter(
+        (entry): entry is [string, string] => entry[1] !== undefined,
+      ),
+    );
+    return { code: (error as UiError).code, params };
+  }
+  return { code: "internal", params: { detail: String(error) } };
+};
+
+type Busy = "signIn" | "signOut" | "checkout" | "portal" | null;
+
+export const HostedVoiceSettings: React.FC = () => {
+  const { t, i18n } = useTranslation();
+  const currentModel = useModelStore((s) => s.currentModel);
+  const selectModel = useModelStore((s) => s.selectModel);
+  const loadModels = useModelStore((s) => s.loadModels);
+  const loadCurrentModel = useModelStore((s) => s.loadCurrentModel);
+  const [account, setAccount] = useState<AccountStatus | null>(null);
+  const [usage, setUsage] = useState<Usage | null>(null);
+  const [voices, setVoices] = useState<Voice[]>([]);
+  const [error, setError] = useState<Failure | null>(null);
+  const [busy, setBusy] = useState<Busy>(null);
+  // Checkout or the portal was opened: the balance is read again when the
+  // window gets the focus back.
+  const awaitingReturn = useRef(false);
+  const reloadTimers = useRef<ReturnType<typeof setTimeout>[]>([]);
+
+  const signedIn = account?.state === "signed_in";
+
+  const loadUsage = useCallback(async () => {
+    try {
+      const result = await commands.getHostedUsage();
+      if (result.status === "ok") {
+        setUsage(result.data);
+        setError(null);
+      } else {
+        setError(failure(result.error));
+      }
+    } catch (err) {
+      setError(failure(err));
+    }
+  }, []);
+
+  const loadVoices = useCallback(async () => {
+    try {
+      const result = await commands.getHostedVoices();
+      if (result.status === "ok") setVoices(result.data);
+    } catch {
+      // The balance read reports the problem.
+    }
+  }, []);
+
+  const loadAccount = useCallback(async () => {
+    try {
+      const result = await commands.getHostedAccount();
+      if (result.status === "ok") {
+        setAccount(result.data);
+        return result.data;
+      }
+      setError(failure(result.error));
+    } catch (err) {
+      setError(failure(err));
+    }
+    return null;
+  }, []);
+
+  const refreshAll = useCallback(async () => {
+    const status = await loadAccount();
+    if (status?.state === "signed_in") {
+      await Promise.all([loadUsage(), loadVoices()]);
+    } else {
+      setUsage(null);
+    }
+  }, [loadAccount, loadUsage, loadVoices]);
+
+  useEffect(() => {
+    void refreshAll();
+    const unlisten = listen("hosted-account-changed", () => {
+      void refreshAll();
+      void loadModels();
+    });
+    return () => {
+      void unlisten.then((stop) => stop());
+    };
+  }, [refreshAll, loadModels]);
+
+  // Back from Checkout or the portal: ask the gateway to read Stripe again,
+  // then the balance a few times, as the webhook can be late.
+  useEffect(() => {
+    const onFocus = () => {
+      if (!awaitingReturn.current) return;
+      awaitingReturn.current = false;
+      reloadTimers.current.forEach(clearTimeout);
+      void commands
+        .refreshHostedBilling()
+        .catch(() => undefined)
+        .finally(() => {
+          reloadTimers.current = RETURN_RELOADS_MS.map((ms) =>
+            setTimeout(() => void loadUsage(), ms),
+          );
+        });
+    };
+    window.addEventListener("focus", onFocus);
+    return () => {
+      window.removeEventListener("focus", onFocus);
+      reloadTimers.current.forEach(clearTimeout);
+    };
+  }, [loadUsage]);
+
+  const handleSignIn = async () => {
+    setBusy("signIn");
+    setError(null);
+    setAccount((prev) => (prev ? { ...prev, signing_in: true } : prev));
+    try {
+      const result = await commands.signInHosted({
+        title: t(`${HV}.callback.title`),
+        message: t(`${HV}.callback.message`),
+      });
+      if (result.status === "ok") {
+        setAccount(result.data);
+        await Promise.all([
+          loadUsage(),
+          loadVoices(),
+          loadModels(),
+          loadCurrentModel(),
+        ]);
+      } else {
+        setError(failure(result.error));
+        await loadAccount();
+      }
+    } catch (err) {
+      setError(failure(err));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleCancel = async () => {
+    await commands.cancelHostedSignIn().catch(() => undefined);
+  };
+
+  const handleSignOut = async () => {
+    const confirmed = await ask(t(`${HV}.signOutConfirm`), {
+      title: t(`${HV}.signOutTitle`),
+      kind: "warning",
+    });
+    if (!confirmed) return;
+    setBusy("signOut");
+    try {
+      const result = await commands.signOutHosted();
+      if (result.status === "error") setError(failure(result.error));
+      else setError(null);
+    } catch (err) {
+      setError(failure(err));
+    } finally {
+      setUsage(null);
+      await Promise.all([loadAccount(), loadModels(), loadCurrentModel()]);
+      setBusy(null);
+    }
+  };
+
+  const openStripe = async (which: "checkout" | "portal") => {
+    setBusy(which);
+    setError(null);
+    try {
+      const result =
+        which === "checkout"
+          ? await commands.openHostedCheckout()
+          : await commands.openHostedPortal();
+      if (result.status === "ok") awaitingReturn.current = true;
+      else setError(failure(result.error));
+    } catch (err) {
+      setError(failure(err));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleVoice = async (voice: string) => {
+    try {
+      const result = await commands.setHostedVoice(voice);
+      if (result.status === "ok") setAccount(result.data);
+      else setError(failure(result.error));
+    } catch (err) {
+      setError(failure(err));
+    }
+  };
+
+  const formatDate = (date: Date | null) =>
+    date
+      ? new Intl.DateTimeFormat(i18n.language, { dateStyle: "long" }).format(
+          date,
+        )
+      : "";
+
+  const balance = usage ? balanceView(usage) : null;
+  const inUse = currentModel === HOSTED_MODEL_ID;
+  const signingIn = busy === "signIn" || account?.signing_in === true;
+  const selectedVoice = account?.voice ?? voices[0]?.id ?? null;
+
+  const renderBalance = () => {
+    if (!balance) {
+      return error ? null : (
+        <p className="text-sm text-text/50">{t(`${HV}.balance.loading`)}</p>
+      );
+    }
+    const date = formatDate(balance.resetsAt);
+    return (
+      <div className="flex flex-col gap-2" data-testid="hosted-balance">
+        <div className="flex items-baseline justify-between gap-2">
+          <span className="text-sm font-medium">
+            {t(`${HV}.balance.title`)}
+          </span>
+          {balance.limitMinutes > 0 && (
+            <span className="text-sm text-text/70">
+              {t(`${HV}.balance.remaining`, {
+                count: balance.remainingMinutes,
+              })}
+            </span>
+          )}
+        </div>
+        {balance.limitMinutes > 0 && (
+          <>
+            <div
+              className="h-2 bg-mid-gray/20 rounded-full overflow-hidden"
+              role="progressbar"
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={Math.round(balance.percent)}
+            >
+              <div
+                className={`h-full rounded-full ${balance.exhausted ? "bg-red-400" : "bg-logo-primary"}`}
+                style={{ width: `${balance.percent}%` }}
+              />
+            </div>
+            <p className="text-sm text-text/70">
+              {t(`${HV}.balance.used`, {
+                used: balance.usedMinutes,
+                limit: balance.limitMinutes,
+              })}
+            </p>
+          </>
+        )}
+        {balance.origin && (
+          <p className="text-sm text-text/70">
+            {t(`${HV}.origin.${balance.origin}`)}
+          </p>
+        )}
+        {balance.limitMinutes <= 0 ? (
+          <p className="text-sm text-yellow-500" role="status">
+            {t(`${HV}.balance.none`)}
+          </p>
+        ) : balance.exhausted ? (
+          <p className="text-sm text-yellow-500" role="status">
+            {t(`${HV}.balance.exhausted`, { date })}
+          </p>
+        ) : (
+          date && (
+            <p className="text-xs text-text/50">
+              {t(`${HV}.balance.resets`, { date })}
+            </p>
+          )
+        )}
+        {balance.subscriptionState === "canceling" && (
+          <p className="text-sm text-text/70">
+            {t(`${HV}.subscription.canceling`, {
+              date: formatDate(
+                usage?.subscription?.currentPeriodEnd
+                  ? new Date(usage.subscription.currentPeriodEnd)
+                  : null,
+              ),
+            })}
+          </p>
+        )}
+        {balance.subscriptionState === "pastDue" && (
+          <p className="text-sm text-yellow-500" role="status">
+            {t(`${HV}.subscription.pastDue`)}
+          </p>
+        )}
+        <div className="flex flex-wrap items-center gap-2 pt-1">
+          {balance.canSubscribe && (
+            <Button
+              variant="primary"
+              onClick={() => void openStripe("checkout")}
+              disabled={busy !== null}
+            >
+              {busy === "checkout" ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                t(`${HV}.subscribe`)
+              )}
+            </Button>
+          )}
+          {balance.canManage && (
+            <Button
+              variant="secondary"
+              onClick={() => void openStripe("portal")}
+              disabled={busy !== null}
+            >
+              {busy === "portal" ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                t(`${HV}.manage`)
+              )}
+            </Button>
+          )}
+          <span className="text-xs text-text/50">{t(`${HV}.browserHint`)}</span>
+        </div>
+      </div>
+    );
+  };
+
+  return (
+    <div
+      className="flex flex-col gap-3 rounded-xl px-4 py-3 border-2 border-mid-gray/20"
+      data-testid="hosted-voice"
+    >
+      <div className="flex items-start justify-between gap-3">
+        <div className="flex flex-col gap-1 min-w-0">
+          <div className="flex items-center gap-2 flex-wrap">
+            <Sparkles className="w-4 h-4 text-logo-primary shrink-0" />
+            <h3 className="text-base font-semibold">{t(`${HV}.section`)}</h3>
+            {signedIn && inUse && (
+              <Badge variant="primary">{t(`${HV}.inUse`)}</Badge>
+            )}
+          </div>
+          <p className="text-sm text-text/60">{t(`${HV}.description`)}</p>
+        </div>
+        {signedIn && !inUse && (
+          <Button
+            variant="primary-soft"
+            size="sm"
+            className="shrink-0"
+            onClick={() => void selectModel(HOSTED_MODEL_ID)}
+            disabled={busy !== null}
+          >
+            {t(`${HV}.use`)}
+          </Button>
+        )}
+      </div>
+
+      {account?.custom_origin && (
+        <p className="text-xs text-yellow-500 font-mono break-all">
+          {t(`${HV}.devOrigin`, { origin: account.origin })}
+        </p>
+      )}
+
+      {account && account.state !== "signed_in" && (
+        <div className="flex flex-col gap-2">
+          {account.state === "expired" && (
+            <p className="text-sm text-yellow-500" role="status">
+              {t(`${HV}.expired`)}
+            </p>
+          )}
+          {signingIn ? (
+            <div className="flex items-center gap-2">
+              <Loader2 className="w-4 h-4 animate-spin text-logo-primary" />
+              <p className="text-sm text-text/70">{t(`${HV}.waiting`)}</p>
+              <Button
+                variant="ghost"
+                size="sm"
+                className="ml-auto"
+                onClick={() => void handleCancel()}
+              >
+                {t(`${HV}.cancel`)}
+              </Button>
+            </div>
+          ) : (
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                variant="primary"
+                onClick={() => void handleSignIn()}
+                disabled={busy !== null}
+              >
+                {account.state === "expired"
+                  ? t(`${HV}.signInAgain`)
+                  : t(`${HV}.signIn`)}
+              </Button>
+              <span className="text-xs text-text/50">
+                {t(`${HV}.signInHint`)}
+              </span>
+            </div>
+          )}
+        </div>
+      )}
+
+      {signedIn && (
+        <div className="flex flex-col gap-3">
+          <p className="text-sm text-green-500">{t(`${HV}.signedIn`)}</p>
+          {renderBalance()}
+          <div className="flex flex-col gap-1">
+            <span className="text-sm font-medium">{t(`${HV}.voice`)}</span>
+            {voices.length > 0 ? (
+              <Dropdown
+                className="w-64"
+                options={voices.map((v) => ({
+                  value: v.id,
+                  label: v.name || v.id,
+                }))}
+                selectedValue={selectedVoice}
+                onSelect={(value) => void handleVoice(value)}
+                disabled={busy !== null}
+              />
+            ) : (
+              <p className="text-sm text-text/50">{t(`${HV}.noVoices`)}</p>
+            )}
+          </div>
+        </div>
+      )}
+
+      {error && error.code !== "signInCancelled" && (
+        <p className="text-sm text-red-400 break-words" role="alert">
+          {t(errorKey(error.code), error.params)}
+        </p>
+      )}
+
+      {signedIn && (
+        <div className="flex items-center gap-2">
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => void refreshAll()}
+            disabled={busy !== null}
+          >
+            {t(`${HV}.refresh`)}
+          </Button>
+          <Button
+            variant="danger-ghost"
+            size="sm"
+            className="ml-auto"
+            onClick={() => void handleSignOut()}
+            disabled={busy !== null}
+          >
+            {busy === "signOut" ? (
+              <Loader2 className="w-4 h-4 animate-spin" />
+            ) : (
+              t(`${HV}.signOut`)
+            )}
+          </Button>
+        </div>
+      )}
+    </div>
+  );
+};

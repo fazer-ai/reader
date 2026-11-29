@@ -458,6 +458,31 @@ describe("build.yml", () => {
     expect(mac).toContain("codesign --force --sign -");
   });
 
+  // The runner image can ship a package version the archive has since
+  // superseded (elfutils 0.190-1.1ubuntu0.1 on the ARM64 image in nov/2026),
+  // and then `apt-get source pkg=<installed version>` finds nothing.
+  test("Ubuntu upgrades the installed packages to the index before the build", () => {
+    const ubuntu = step("Bundle espeak-ng binary (Ubuntu)");
+    const debSrc = ubuntu.indexOf(
+      "deb-src/' /etc/apt/sources.list.d/ubuntu.sources",
+    );
+    const update = ubuntu.indexOf("sudo apt-get update", debSrc);
+    const upgrade = ubuntu.indexOf("apt-get upgrade", update);
+    expect(debSrc).toBeGreaterThan(0);
+    expect(update).toBeGreaterThan(debSrc);
+    expect(upgrade).toBeGreaterThan(update);
+    expect(ubuntu.indexOf("apt-get install -y espeak-ng")).toBeGreaterThan(
+      upgrade,
+    );
+    expect(
+      steps.findIndex((s) =>
+        s.includes("- name: Bundle espeak-ng binary (Ubuntu)"),
+      ),
+    ).toBeLessThan(
+      steps.findIndex((s) => s.includes("- name: Build with Tauri")),
+    );
+  });
+
   test("every platform records provenance, writes the licenses and runs espeak-ng", () => {
     for (const [name, origin] of [
       ["Bundle espeak-ng binary (macOS)", "homebrew"],

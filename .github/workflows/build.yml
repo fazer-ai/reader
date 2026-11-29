@@ -489,6 +489,13 @@ jobs:
             grep '^deb ' /etc/apt/sources.list | sed 's/^deb /deb-src /' | sudo tee /etc/apt/sources.list.d/deb-src.list > /dev/null
           fi
           sudo apt-get update
+          # The runner image can hold a package version the archive has since
+          # superseded, and apt-get source cannot fetch the exact source of
+          # that version any more. Upgrading to the index first keeps every
+          # library the AppImage copies in step with a source apt can fetch.
+          # Phased updates are taken too, or apt holds back the newer version.
+          sudo DEBIAN_FRONTEND=noninteractive apt-get upgrade -y -o Dpkg::Options::=--force-confold \
+            -o APT::Get::Always-Include-Phased-Updates=true
           sudo apt-get install -y espeak-ng libespeak-ng1 patchelf
           DEST="src-tauri/resources/espeak-ng"
           mkdir -p "$DEST"

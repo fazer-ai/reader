@@ -125,10 +125,12 @@ impl SpeechEngine for HostedEngine {
                 if !account.is_session(&token_account) {
                     return Err(HostedError::SignedOut.read_message());
                 }
-                engine.set_api_key(renewed);
+                engine.set_api_key(renewed.clone());
                 let second = engine.stream_checked(text, speed, on_audio, control);
                 if matches!(second, Err(FetchError::Status(401))) {
-                    tauri::async_runtime::block_on(account.expire(&token_account));
+                    tauri::async_runtime::block_on(
+                        account.expire_if_rejected_current(&token_account, &renewed),
+                    );
                 }
                 second
             }

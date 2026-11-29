@@ -95,9 +95,11 @@ describe("balance", () => {
   });
 
   test("an allowance under a minute still counts", () => {
-    const view = balanceView(usage({ limitSeconds: 45 }));
+    const view = balanceView(usage({ limitSeconds: 30, usedSeconds: 10 }));
     expect(view.hasAllowance).toBe(true);
-    expect(view.limitMinutes).toBe(0);
+    expect(view.limitMinutes).toBe(0.5);
+    expect(view.usedMinutes).toBe(0.2);
+    expect(view.remainingMinutes).toBe(0.3);
     expect(view.exhausted).toBe(false);
   });
 

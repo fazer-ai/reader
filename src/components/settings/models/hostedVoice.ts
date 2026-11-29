@@ -42,6 +42,14 @@ export const parseDate = (value: string | null | undefined): Date | null => {
   return Number.isNaN(parsed.getTime()) ? null : parsed;
 };
 
+/** Whole minutes, or tenths of a minute when the allowance is under ten
+ * minutes, so a small allowance never reads as "1 of 0". */
+const minutes = (
+  seconds: number,
+  limit: number,
+  round: (n: number) => number,
+): number => (limit < 600 ? round(seconds / 6) / 10 : round(seconds / 60));
+
 export function balanceView(usage: Usage): BalanceView {
   const used = Math.max(0, usage.usedSeconds ?? 0);
   const limit = Math.max(0, usage.limitSeconds ?? 0);
@@ -59,10 +67,10 @@ export function balanceView(usage: Usage): BalanceView {
   return {
     // A minute started counts as used, so "left" never promises a minute
     // that is not there.
-    usedMinutes: Math.ceil(used / 60),
-    limitMinutes: Math.floor(limit / 60),
+    usedMinutes: minutes(used, limit, Math.ceil),
+    limitMinutes: minutes(limit, limit, Math.floor),
     hasAllowance: limit > 0,
-    remainingMinutes: Math.max(0, Math.floor((limit - used) / 60)),
+    remainingMinutes: Math.max(0, minutes(limit - used, limit, Math.floor)),
     percent: limit > 0 ? Math.min(100, (used / limit) * 100) : 100,
     exhausted: limit <= 0 || used >= limit,
     origin,

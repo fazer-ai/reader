@@ -395,6 +395,11 @@ impl HostedAccount {
         let url =
             self.gateway
                 .connect_url(&redirect_uri, &pkce.challenge, &pkce.state, device_name);
+        // Cancelled or replaced while the listener was set up: no browser
+        // tab for a sign-in that cannot finish.
+        if !self.attempt_current(seq) {
+            return Err(HostedError::SignInCancelled);
+        }
         open(&url).map_err(HostedError::Internal)?;
         let (code, reply) = tokio::select! {
             back = listener.wait(&pkce.state) => back,
@@ -701,6 +706,21 @@ impl HostedAccount {
         }
     }
 
+    /// [`HostedAccount::expire`], unless another call already holds a newer
+    /// token of the same session than the one refused (a late 401 never
+    /// ends a session that works). With the cache busy, it does not expire.
+    pub(crate) async fn expire_if_rejected_current(&self, token_account: &str, rejected: &str) {
+        let newer = match self.token.try_lock() {
+            Ok(cached) => cached
+                .as_ref()
+                .is_some_and(|t| t.token_account == token_account && t.access_token != rejected),
+            Err(_) => true,
+        };
+        if !newer {
+            self.expire(token_account).await;
+        }
+    }
+
     /// Drops the cached access token (the gateway refused it).
     #[cfg(test)]
     pub async fn invalidate_access_token(&self) {
@@ -744,9 +764,10 @@ impl HostedAccount {
         let outcome = match call(token.clone()).await {
             Err(HostedError::SessionExpired) => {
                 let renewed = self.renew_after_rejection(&token, &token_account).await?;
-                match call(renewed).await {
+                match call(renewed.clone()).await {
                     Err(HostedError::SessionExpired) => {
-                        self.expire(&token_account).await;
+                        self.expire_if_rejected_current(&token_account, &renewed)
+                            .await;
                         Err(HostedError::SessionExpired)
                     }
                     other => other,

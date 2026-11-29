@@ -94,6 +94,13 @@ describe("balance", () => {
     expect(view.remainingMinutes).toBe(9);
   });
 
+  test("an allowance under a minute still counts", () => {
+    const view = balanceView(usage({ limitSeconds: 45 }));
+    expect(view.hasAllowance).toBe(true);
+    expect(view.limitMinutes).toBe(0);
+    expect(view.exhausted).toBe(false);
+  });
+
   test("a malformed date is no date", () => {
     const view = balanceView(
       usage({

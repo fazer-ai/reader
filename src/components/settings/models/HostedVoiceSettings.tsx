@@ -60,14 +60,20 @@ export const HostedVoiceSettings: React.FC = () => {
   // backend) and on unmount: an answer started before it is dropped.
   const generation = useRef(0);
   const mounted = useRef(true);
+  const usageSeq = useRef(0);
 
   const signedIn = account?.state === "signed_in";
 
   const loadUsage = useCallback(async () => {
     const asked = generation.current;
+    // Only the newest read of the balance is applied: polls and a manual
+    // refresh can overlap.
+    const seq = ++usageSeq.current;
+    const current = () =>
+      asked === generation.current && seq === usageSeq.current;
     try {
       const result = await commands.getHostedUsage();
-      if (asked !== generation.current) return;
+      if (!current()) return;
       if (result.status === "ok") {
         setUsage(result.data);
         setError(null);
@@ -75,7 +81,7 @@ export const HostedVoiceSettings: React.FC = () => {
         setError(failure(result.error));
       }
     } catch (err) {
-      if (asked === generation.current) setError(failure(err));
+      if (current()) setError(failure(err));
     }
   }, []);
 
@@ -216,7 +222,9 @@ export const HostedVoiceSettings: React.FC = () => {
       setError(failure(err));
     } finally {
       newSession();
-      await Promise.all([loadAccount(), loadModels(), loadCurrentModel()]);
+      // Also when the sign-out failed: a session still there gets its
+      // balance back.
+      await Promise.all([refreshAll(), loadModels(), loadCurrentModel()]);
       setBusy(null);
     }
   };
@@ -224,14 +232,20 @@ export const HostedVoiceSettings: React.FC = () => {
   const openStripe = async (which: "checkout" | "portal") => {
     setBusy(which);
     setError(null);
+    // Armed before the browser opens: the window may lose and regain the
+    // focus before the command answers.
+    awaitingReturn.current = true;
     try {
       const result =
         which === "checkout"
           ? await commands.openHostedCheckout()
           : await commands.openHostedPortal();
-      if (result.status === "ok") awaitingReturn.current = true;
-      else setError(failure(result.error));
+      if (result.status !== "ok") {
+        awaitingReturn.current = false;
+        setError(failure(result.error));
+      }
     } catch (err) {
+      awaitingReturn.current = false;
       setError(failure(err));
     } finally {
       setBusy(null);
@@ -276,7 +290,7 @@ export const HostedVoiceSettings: React.FC = () => {
           <span className="text-sm font-medium">
             {t(`${HV}.balance.title`)}
           </span>
-          {balance.limitMinutes > 0 && (
+          {balance.hasAllowance && (
             <span className="text-sm text-text/70">
               {t(`${HV}.balance.remaining`, {
                 count: balance.remainingMinutes,
@@ -284,7 +298,7 @@ export const HostedVoiceSettings: React.FC = () => {
             </span>
           )}
         </div>
-        {balance.limitMinutes > 0 && (
+        {balance.hasAllowance && (
           <>
             <div
               className="h-2 bg-mid-gray/20 rounded-full overflow-hidden"
@@ -311,7 +325,7 @@ export const HostedVoiceSettings: React.FC = () => {
             {t(`${HV}.origin.${balance.origin}`)}
           </p>
         )}
-        {balance.limitMinutes <= 0 ? (
+        {!balance.hasAllowance ? (
           <p className="text-sm text-yellow-500" role="status">
             {t(`${HV}.balance.none`)}
           </p>

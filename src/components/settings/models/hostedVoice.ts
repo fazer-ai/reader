@@ -10,6 +10,8 @@ export type SubscriptionState = "none" | "active" | "canceling" | "pastDue";
 export interface BalanceView {
   usedMinutes: number;
   limitMinutes: number;
+  /** The account has seconds this period, however few. */
+  hasAllowance: boolean;
   remainingMinutes: number;
   /** How much of the month is used, 0 to 100. */
   percent: number;
@@ -59,6 +61,7 @@ export function balanceView(usage: Usage): BalanceView {
     // that is not there.
     usedMinutes: Math.ceil(used / 60),
     limitMinutes: Math.floor(limit / 60),
+    hasAllowance: limit > 0,
     remainingMinutes: Math.max(0, Math.floor((limit - used) / 60)),
     percent: limit > 0 ? Math.min(100, (used / limit) * 100) : 100,
     exhausted: limit <= 0 || used >= limit,

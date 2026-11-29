@@ -30,7 +30,7 @@ A session belongs to the gateway origin that issued it: an app pointed at anothe
 
 ## Signing out
 
-`sign_out_hosted` first forgets the session locally under the same protocol as removing the remote server (the active read stops, the engine is dropped, the selection moves to a local voice), with no network and no credential store inside it. The same write moves the session to a pending revocation in `account.json`. Then it revokes the device at `POST /api/v1/auth/revoke`, only at the gateway that issued the token, and deletes the refresh token. A sign-out cut short by a quit is finished by the next sign-out or sign-in. Offline, the revocation fails quietly and the token is still deleted here. The chosen voice is kept for the next sign-in.
+`sign_out_hosted` first forgets the session locally under the same protocol as removing the remote server (the active read stops, the engine is dropped, the selection moves to a local voice), with no network and no credential store inside it. The same write moves the session to a pending revocation in `account.json`. Then it revokes the device at `POST /api/v1/auth/revoke`, only at the gateway that issued the token, and deletes the refresh token. A sign-out cut short by a quit is finished by the next sign-out or sign-in against the same gateway (a development build pointed elsewhere leaves it pending). Offline, the revocation fails quietly and the token is still deleted here. The chosen voice is kept for the next sign-in.
 
 ## Reading
 

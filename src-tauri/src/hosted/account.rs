@@ -505,7 +505,12 @@ impl HostedAccount {
             self.read_state().pending_revocations
         };
         for entry in pending {
-            if entry.origin == self.gateway.origin() {
+            // Another gateway's sign-out waits until the app runs against
+            // the gateway that issued it, which alone can revoke it.
+            if entry.origin != self.gateway.origin() {
+                continue;
+            }
+            {
                 match self.secret_get(&entry.token_account).await {
                     Ok(Some(refresh)) => {
                         if let Err(e) = self.gateway.revoke(&refresh).await {
@@ -584,8 +589,10 @@ impl HostedAccount {
         });
         match marked {
             Ok(true) => {
+                // The refresh token is on the deletion list: the next
+                // sign-in or sign-out deletes it. Not here, where a locked
+                // credential store would hold up a read's engine.
                 log::info!("The fazer.ai sign-in expired");
-                self.clean_stale_tokens().await;
                 self.changed();
             }
             Ok(false) => {}
@@ -633,7 +640,7 @@ impl HostedAccount {
         Fut: std::future::Future<Output = Result<T, HostedError>>,
     {
         let (token, token_account) = self.bound_access_token().await?;
-        match call(token.clone()).await {
+        let outcome = match call(token.clone()).await {
             Err(HostedError::SessionExpired) => {
                 let renewed = self.renew_after_rejection(&token, &token_account).await?;
                 match call(renewed).await {
@@ -645,7 +652,19 @@ impl HostedAccount {
                 }
             }
             other => other,
+        };
+        // An answer for a session that ended meanwhile (a Checkout link, a
+        // balance) is not handed to the screen.
+        if outcome.is_ok() && !self.is_session(&token_account) {
+            return Err(HostedError::SignedOut);
         }
+        outcome
+    }
+
+    /// Whether `token_account` is still the session of this gateway.
+    pub fn is_session(&self, token_account: &str) -> bool {
+        self.session()
+            .is_some_and(|s| s.token_account == token_account && !s.expired)
     }
 
     pub async fn usage(&self) -> Result<Usage, HostedError> {
@@ -1123,7 +1142,8 @@ mod tests {
         assert_eq!(f.account.status().state, AccountState::Expired);
         // Still listed, so the selection stays and the screen asks to sign in.
         assert!(f.account.is_listed());
-        assert!(stored_tokens(&f).is_empty());
+        // The dead token is on the deletion list for the next sign-in.
+        assert!(file(&f).contains("stale_token_accounts"));
         assert_eq!(changed.load(Ordering::SeqCst), 1);
         // And it does not ask the gateway again.
         let asked = f.server.recorded().len();
@@ -1136,6 +1156,7 @@ mod tests {
         f.refresh_ok.store(true, Ordering::SeqCst);
         signed_in(&f).await;
         assert_eq!(f.account.status().state, AccountState::SignedIn);
+        assert_eq!(stored_tokens(&f).len(), 1);
     }
 
     #[tokio::test]
@@ -1199,8 +1220,15 @@ mod tests {
             .recorded()
             .iter()
             .all(|r| !r.body.contains("rdr_rt_")));
-        // The token is still deleted here.
+        // Left for the gateway that issued it, which revokes it.
+        assert_eq!(stored_tokens(&f).len(), 1);
+        f.account.finish_sign_out().await;
         assert!(stored_tokens(&f).is_empty());
+        assert!(f
+            .server
+            .paths()
+            .iter()
+            .any(|p| p == "POST /api/v1/auth/revoke"));
     }
 
     #[tokio::test]

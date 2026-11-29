@@ -96,3 +96,7 @@ The pipeline cannot produce a transition build either: one that embeds the new p
 ## Retired speech models
 
 OpenAI shuts down `tts-1`, `tts-1-hd` and `gpt-4o-mini-tts` (with its dated snapshots) on 2027-01-06. The app knows this from one list, kept in two places that a test holds equal: `src-tauri/src/model_families/retired_models.rs` and `src/components/settings/models/retiredModels.ts`. Before the date, a saved server with one of these models shows a warning in the settings. From the date on, a 4xx from OpenAI for that model is shown as a plain sentence instead of the status code. A release cut after 2027-01-06 needs no change for this. When another provider announces a shutdown, add it to both lists with its date and source.
+
+## Turning on the fazer.ai voice
+
+Release builds hide the fazer.ai voice (its section in Settings, Models, its entry in the model selector and its account) while `RELEASE_ENABLED` in `src-tauri/src/hosted/mod.rs` is `false`. Debug builds always show it. On the day the gateway at `https://reader.fazer.ai` is live and answers sign-in, set `RELEASE_ENABLED` to `true`, merge, and cut a release as usual. That is the only change: the screen asks the backend (`hosted_voice_offered`) and the model list follows the same value.

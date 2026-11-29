@@ -20,7 +20,17 @@ use crate::model_families::remote_config::UiError;
 pub const ACCOUNT_EVENT: &str = "hosted-account-changed";
 
 fn account() -> Result<Arc<HostedAccount>, UiError> {
+    if !hosted::offered() {
+        return Err(HostedError::Internal("the fazer.ai voice is not in this build".into()).into());
+    }
     hosted::installed().ok_or_else(|| HostedError::Internal("account not ready".into()).into())
+}
+
+/// Whether this build offers the fazer.ai voice (see `hosted::RELEASE_ENABLED`).
+#[tauri::command]
+#[specta::specta]
+pub fn hosted_voice_offered() -> bool {
+    hosted::offered()
 }
 
 fn internal(e: impl ToString) -> UiError {

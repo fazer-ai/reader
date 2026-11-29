@@ -6,7 +6,7 @@ import type { ModelCardStatus } from "@/components/onboarding";
 import { ModelCard } from "@/components/onboarding";
 import { useModelStore } from "@/stores/modelStore";
 import { LANGUAGES } from "@/lib/constants/languages.ts";
-import type { ModelInfo } from "@/bindings";
+import { commands, type ModelInfo } from "@/bindings";
 import { HostedVoiceSettings } from "./HostedVoiceSettings";
 import { RemoteEngineSettings } from "./RemoteEngineSettings";
 
@@ -28,6 +28,21 @@ const modelSupportsLanguage = (model: ModelInfo, langCode: string): boolean => {
 export const ModelsSettings: React.FC = () => {
   const { t } = useTranslation();
   const [switchingModelId, setSwitchingModelId] = useState<string | null>(null);
+  // Off in a release build until the fazer.ai gateway is live
+  // (hosted::RELEASE_ENABLED).
+  const [hostedOffered, setHostedOffered] = useState(false);
+  useEffect(() => {
+    let active = true;
+    commands
+      .hostedVoiceOffered()
+      .then((offered) => {
+        if (active) setHostedOffered(offered === true);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
   const [languageFilter, setLanguageFilter] = useState("all");
   const [languageDropdownOpen, setLanguageDropdownOpen] = useState(false);
   const [languageSearch, setLanguageSearch] = useState("");
@@ -346,12 +361,14 @@ export const ModelsSettings: React.FC = () => {
         </div>
 
         {/* The fazer.ai voice, next to the local ones */}
-        <div className="space-y-3">
-          <h2 className="text-sm font-medium text-text/60">
-            {t("settings.models.hosted.section")}
-          </h2>
-          <HostedVoiceSettings />
-        </div>
+        {hostedOffered && (
+          <div className="space-y-3">
+            <h2 className="text-sm font-medium text-text/60">
+              {t("settings.models.hosted.section")}
+            </h2>
+            <HostedVoiceSettings />
+          </div>
+        )}
 
         {/* Available Models Section */}
         {availableModels.length > 0 && (

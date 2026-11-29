@@ -167,7 +167,10 @@ impl ModelManager {
             )
             .map_err(|e| anyhow::anyhow!("fazer.ai account: {e}"))?,
         ));
-        sync_hosted(&mut available_models, hosted_account.is_listed());
+        sync_hosted(
+            &mut available_models,
+            crate::hosted::lists_voice(hosted_account.is_listed()),
+        );
 
         for model in load_cached_huggingface_models(&models_dir) {
             available_models.entry(model.id.clone()).or_insert(model);
@@ -268,7 +271,9 @@ impl ModelManager {
         for model in models.values_mut() {
             if model.engine_type == EngineType::FazerAiHosted {
                 // Ready exactly while a session of this gateway exists.
-                model.is_downloaded = crate::hosted::installed().is_some_and(|a| a.is_listed());
+                model.is_downloaded = crate::hosted::lists_voice(
+                    crate::hosted::installed().is_some_and(|a| a.is_listed()),
+                );
                 model.is_downloading = false;
                 model.partial_size = 0;
             } else if model.engine_type == EngineType::OpenAiCompatible {
@@ -391,7 +396,7 @@ impl ModelManager {
         // refresh at once cannot leave the list on a stale answer.
         let mut models = self.available_models.lock().unwrap();
         let listed = crate::hosted::installed().is_some_and(|a| a.is_listed());
-        sync_hosted(&mut models, listed)
+        sync_hosted(&mut models, crate::hosted::lists_voice(listed))
     }
 
     pub async fn download_model(&self, model_id: &str) -> Result<()> {

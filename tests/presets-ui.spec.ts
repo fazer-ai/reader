@@ -158,6 +158,8 @@ test.describe("ready-made services", () => {
         pcm_sample_rate: 24000,
       },
     });
+    // Before OpenAI's shutdown, whatever day the test runs.
+    await page.clock.setFixedTime(new Date("2026-12-01T12:00:00Z"));
     await page.goto("/");
     await page.getByText("Models", { exact: true }).first().click();
     await page

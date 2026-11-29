@@ -14,8 +14,8 @@ export interface RetiredModel {
 }
 
 const OPENAI_HOST = "api.openai.com";
-const OPENAI_SHUTDOWN = "2027-01-06";
-const OPENAI_RETIRED = [
+export const OPENAI_SHUTDOWN = "2027-01-06";
+export const OPENAI_RETIRED = [
   "tts-1",
   "tts-1-hd",
   "gpt-4o-mini-tts",
@@ -28,13 +28,21 @@ export const retiredModel = (
   baseUrl: string,
   model: string,
 ): RetiredModel | null => {
-  let host: string;
+  let url: URL;
   try {
-    host = new URL(baseUrl.trim()).hostname.toLowerCase();
+    url = new URL(baseUrl.trim());
   } catch {
     return null;
   }
-  if (host !== OPENAI_HOST) return null;
+  // OpenAI's API answers on HTTPS at the default port (which URL reports
+  // as ""): any other address on that host is another service.
+  if (
+    url.protocol !== "https:" ||
+    url.port !== "" ||
+    url.hostname.toLowerCase() !== OPENAI_HOST
+  ) {
+    return null;
+  }
   const typed = model.trim().toLowerCase();
   const found = OPENAI_RETIRED.find((name) => name === typed);
   return found ? { model: found, shutdown: OPENAI_SHUTDOWN } : null;
@@ -59,3 +67,15 @@ export const retirementNotice = (
   now: Date = new Date(),
 ): "upcoming" | "past" =>
   now.toISOString().slice(0, 10) >= retired.shutdown ? "past" : "upcoming";
+
+/**
+ * Message parameters with a shutdown `date` (YYYY-MM-DD) written out in
+ * `language`. Other parameters pass through.
+ */
+export const withShutdownDate = (
+  params: Record<string, string> | undefined,
+  language: string,
+): Record<string, string> | undefined =>
+  params && /^\d{4}-\d{2}-\d{2}$/.test(params.date ?? "")
+    ? { ...params, date: formatShutdown(params.date, language) }
+    : params;

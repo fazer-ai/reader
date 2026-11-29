@@ -65,6 +65,14 @@ describe("speech server presets", () => {
     });
   });
 
+  // AssemblyAI refuses any speed other than 1: the request leaves it out,
+  // so a read at another speed is read at normal speed instead of failing.
+  test("AssemblyAI is never sent a speed", () => {
+    const assemblyai = ENGINE_PRESETS.find((p) => p.id === "assemblyai")!;
+    const form = applyEnginePreset(emptyForm(), assemblyai);
+    expect(JSON.parse(form.extraJson)).toEqual({ speed: null });
+  });
+
   // Instructions and extra fields belong to the server they were written
   // for: another server may reject them.
   test("picking a service drops the instructions and extra fields", () => {

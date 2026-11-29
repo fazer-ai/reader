@@ -33,6 +33,8 @@ export interface EnginePreset {
   pcmSampleRate: number;
   /** Runs on a paid service that asks for an API key. */
   needsKey: boolean;
+  /** Extra request fields the service needs, as typed in the form. */
+  extraJson?: string;
 }
 
 /** Kokoro voices for the languages the app supports, Brazilian first. */
@@ -77,6 +79,9 @@ export const ENGINE_PRESETS: EnginePreset[] = [
     responseFormat: "pcm",
     pcmSampleRate: 24000,
     needsKey: true,
+    // AssemblyAI refuses any speed other than 1, so the request leaves it
+    // out and reads at normal speed.
+    extraJson: '{"speed": null}',
   },
   {
     id: "kokoro-fastapi",
@@ -108,8 +113,9 @@ const sameServer = (a: string, b: string): boolean =>
 
 /**
  * The form with the preset's server, model, voice and audio format. The
- * instructions and extra fields are dropped: they were written for the
- * server the form pointed at before, and the preset's may reject them.
+ * instructions and extra fields give way to the preset's own (usually
+ * none): they were written for the server the form pointed at before, and
+ * the preset's may reject them.
  * The picker only applies a preset that is not already the checked one.
  */
 export const applyEnginePreset = (
@@ -123,7 +129,7 @@ export const applyEnginePreset = (
   responseFormat: preset.responseFormat,
   pcmSampleRate: String(preset.pcmSampleRate),
   instructions: "",
-  extraJson: "",
+  extraJson: preset.extraJson ?? "",
 });
 
 /** The preset whose server the form points at, or `null` for a custom one. */

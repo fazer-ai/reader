@@ -30,6 +30,7 @@ import {
   formatShutdown,
   retiredModel,
   retirementNotice,
+  withShutdownDate,
 } from "./retiredModels";
 import { PresetPicker } from "../PresetPicker";
 
@@ -648,7 +649,10 @@ export const RemoteEngineSettings: React.FC<RemoteEngineSettingsProps> = ({
               {t(status.key, {
                 ...status.params,
                 error: status.detail
-                  ? t(status.detail.key, status.detail.params)
+                  ? t(
+                      status.detail.key,
+                      withShutdownDate(status.detail.params, i18n.language),
+                    )
                   : "",
               })}
             </p>

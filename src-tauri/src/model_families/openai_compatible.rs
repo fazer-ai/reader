@@ -166,6 +166,22 @@ impl RemoteEngine {
         )
     }
 
+    /// An engine for a config built in code (the hosted voice), with no
+    /// `config.json` behind it.
+    pub(crate) fn from_config(config: RemoteConfig) -> Result<Self, String> {
+        Self::new(config, None)
+    }
+
+    /// The Bearer token of the next requests (the hosted voice renews its
+    /// access token between chunks).
+    pub(crate) fn set_api_key(&mut self, key: String) {
+        self.config.api_key = Some(key);
+    }
+
+    pub(crate) fn timeout_secs(&self) -> u64 {
+        self.config.timeout_secs
+    }
+
     /// An engine for `config`, for tests outside this module.
     #[cfg(test)]
     pub(crate) fn for_tests(config: RemoteConfig) -> Result<Self, String> {
@@ -305,7 +321,7 @@ pub type AudioSink<'a> = dyn FnMut(Vec<f32>, u32) + 'a;
 const PCM_BATCH_MS: u64 = 40;
 
 #[derive(Debug)]
-enum FetchError {
+pub(crate) enum FetchError {
     Unreachable(String),
     Timeout,
     Cancelled,
@@ -344,7 +360,7 @@ fn today() -> NaiveDate {
 }
 
 impl FetchError {
-    fn into_engine_error(self, timeout_secs: u64) -> String {
+    pub(crate) fn into_engine_error(self, timeout_secs: u64) -> String {
         match self {
             FetchError::Unreachable(detail) => format!("speech endpoint unreachable: {detail}"),
             FetchError::Timeout => format!("speech endpoint timed out after {timeout_secs}s"),
@@ -822,12 +838,28 @@ impl SpeechEngine for RemoteEngine {
         on_audio: &mut AudioSink<'_>,
         control: &StreamControl<'_>,
     ) -> Result<(), String> {
+        let timeout_secs = self.config.timeout_secs;
+        self.stream_checked(text, speed, on_audio, control)
+            .map_err(|e| e.into_engine_error(timeout_secs))
+    }
+}
+
+impl RemoteEngine {
+    /// [`SpeechEngine::synthesize_streaming`], with the failure as it
+    /// happened, for an engine that wraps this one and reads the status.
+    pub(crate) fn stream_checked(
+        &mut self,
+        text: &str,
+        speed: f32,
+        on_audio: &mut AudioSink<'_>,
+        control: &StreamControl<'_>,
+    ) -> Result<(), FetchError> {
         if let Some(path) = self.config_path.as_deref() {
             if !path.is_file() {
-                return Err(format!(
+                return Err(FetchError::BadAudio(format!(
                     "remote engine disabled: {} was removed",
                     path.display()
-                ));
+                )));
             }
         }
         let deadline = Duration::from_secs(self.config.timeout_secs);
@@ -891,7 +923,6 @@ impl SpeechEngine for RemoteEngine {
             deadline,
             control.keep_going,
         ))
-        .map_err(|e| e.into_engine_error(self.config.timeout_secs))
     }
 }
 

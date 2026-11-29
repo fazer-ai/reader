@@ -14,6 +14,10 @@ import { Sidebar, SidebarSection, SECTIONS_CONFIG } from "./components/Sidebar";
 import { useSettings } from "./hooks/useSettings";
 import { useSettingsStore } from "./stores/settingsStore";
 import { commands } from "@/bindings";
+import {
+  errorKey,
+  readHostedError,
+} from "@/components/settings/models/hostedVoice";
 import { getLanguageDirection, initializeRTL } from "@/lib/utils/rtl";
 
 type OnboardingStep = "accessibility" | "model" | "done";
@@ -51,19 +55,25 @@ function App() {
   useEffect(() => {
     const unlistenPromise = Promise.all([
       listen("tts-error", (event) => {
-        if (typeof event.payload !== "string") {
-          toast.error(i18n.t("errors.ttsFailed"));
-          return;
-        }
-        const explained = readError(event.payload);
-        toast.error(
-          explained
-            ? i18n.t(explained.key, {
-                ...explained.params,
-                date: formatShutdown(explained.params.date, i18n.language),
+        // A read on the fazer.ai voice carries a code the person can act on
+        // (no minutes, no connection, sign in again).
+        const hosted = readHostedError(event.payload);
+        const retired =
+          typeof event.payload === "string" ? readError(event.payload) : null;
+        const message = hosted
+          ? i18n.t(errorKey(hosted.code), {
+              detail: hosted.detail,
+              status: /\b\d{3}\b/.exec(hosted.detail)?.[0] ?? hosted.detail,
+            })
+          : retired
+            ? i18n.t(retired.key, {
+                ...retired.params,
+                date: formatShutdown(retired.params.date, i18n.language),
               })
-            : event.payload,
-        );
+            : typeof event.payload === "string"
+              ? event.payload
+              : i18n.t("errors.ttsFailed");
+        toast.error(message);
       }),
       listen("tts-no-selection", () => {
         toast.error(i18n.t("errors.noSelection"));

@@ -57,7 +57,7 @@ rubato = "0.16.2"
 hound = "3.5.1"
 log = "0.4.25"
 env_filter = "0.1.0"
-tokio = { version = "1.43.0", features = ["sync"] }
+tokio = { version = "1.43.0", features = ["sync", "net", "io-util", "time"] }
 enigo = "0.6.1"
 rodio = "0.22.1"
 reqwest = { version = "0.12", features = ["json", "stream", "blocking"] }
@@ -73,6 +73,9 @@ specta = "=2.0.0-rc.22"
 specta-typescript = "0.0.9"
 tauri-specta = { version = "=2.0.0-rc.21", features = ["derive", "typescript"] }
 tauri-plugin-dialog = "2"
+# PKCE verifier and state of the hosted voice sign-in.
+getrandom = "0.3"
+base64 = "0.22"
 # System credential store (macOS Keychain, Windows Credential Manager,
 # Secret Service over pure-Rust D-Bus on Linux) for API keys.
 sha2 = "0.10"
@@ -108,7 +111,7 @@ gtk = "0.18"
 
 [dev-dependencies]
 tempfile = "3"
-base64 = "0.22"
+tokio = { version = "1.43.0", features = ["macros", "rt-multi-thread"] }
 minisign-verify = "0.2.4"
 
 [profile.release]

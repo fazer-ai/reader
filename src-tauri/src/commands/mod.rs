@@ -1,5 +1,6 @@
 pub mod audio;
 pub mod history;
+pub mod hosted;
 pub mod models;
 pub mod preprocess;
 pub mod pronunciation;

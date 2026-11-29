@@ -364,7 +364,7 @@ thread_local! {
 
 /// Replace `name` in `dir` with `contents`, atomically through a temp file
 /// unique to this write, readable only by the owner.
-fn write_file(dir: &Path, name: &str, json: &str) -> Result<(), UiError> {
+pub(crate) fn write_file(dir: &Path, name: &str, json: &str) -> Result<(), UiError> {
     use std::io::Write;
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(0);

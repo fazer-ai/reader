@@ -26,6 +26,11 @@ import {
   ENGINE_PRESETS,
   matchEnginePreset,
 } from "./remoteEnginePresets";
+import {
+  formatShutdown,
+  retiredModel,
+  retirementNotice,
+} from "./retiredModels";
 import { PresetPicker } from "../PresetPicker";
 
 // Messages are kept as translation keys and translated at render time, so
@@ -99,7 +104,7 @@ export const RemoteEngineSettings: React.FC<RemoteEngineSettingsProps> = ({
   defaultOpen = false,
   onSaved,
 }) => {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const idPrefix = useId();
   const loadModels = useModelStore((state) => state.loadModels);
   const loadCurrentModel = useModelStore((state) => state.loadCurrentModel);
@@ -183,6 +188,7 @@ export const RemoteEngineSettings: React.FC<RemoteEngineSettingsProps> = ({
   const input = () => toInput(form, hasStoredKey, keyMode, newKey);
 
   const preset = matchEnginePreset(form);
+  const retired = retiredModel(form.baseUrl, form.model);
   const voiceFromList = preset !== null && !typingVoice;
 
   const choosePreset = (id: string) => {
@@ -516,6 +522,19 @@ export const RemoteEngineSettings: React.FC<RemoteEngineSettingsProps> = ({
               )}
             </Field>
           </div>
+          {retired && (
+            <p className="text-sm text-yellow-500" role="status">
+              {t(
+                retirementNotice(retired) === "past"
+                  ? `${RE}.modelRetired`
+                  : `${RE}.modelRetiring`,
+                {
+                  model: retired.model,
+                  date: formatShutdown(retired.shutdown, i18n.language),
+                },
+              )}
+            </p>
+          )}
           <Field
             id={fieldId("instructions")}
             label={t("settings.models.remoteEngine.instructions")}

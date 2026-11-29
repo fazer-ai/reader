@@ -244,9 +244,12 @@
           "responseTooLarge": "A resposta do servidor é grande demais.",
           "badAudio": "O servidor não devolveu um áudio WAV válido ({{detail}}).",
           "noAudio": "O servidor não devolveu áudio.",
-          "internal": "Erro inesperado ({{detail}})."
+          "internal": "Erro inesperado ({{detail}}).",
+          "modelRetired": "A OpenAI desligou o {{model}} em {{date}}. Escolha outro serviço ou modelo."
         },
-        "pendingRemoval": "O servidor foi removido, mas uma chave ainda não pôde ser apagada do cofre de senhas do sistema. Clique em Remover servidor para tentar de novo."
+        "pendingRemoval": "O servidor foi removido, mas uma chave ainda não pôde ser apagada do cofre de senhas do sistema. Clique em Remover servidor para tentar de novo.",
+        "modelRetiring": "A OpenAI desliga o {{model}} em {{date}}. Depois disso, este servidor para de ler em voz alta. Escolha outro serviço ou modelo antes dessa data.",
+        "modelRetired": "A OpenAI desligou o {{model}} em {{date}}, e este servidor não lê mais em voz alta. Escolha outro serviço ou modelo."
       }
     },
     "pronunciation": {
@@ -577,7 +580,8 @@
     "ttsFailed": "A leitura em voz alta falhou.",
     "noSelection": "Selecione um texto e depois pressione o atalho.",
     "loadAppDirectory": "Não foi possível carregar a pasta do app",
-    "loadLogDirectory": "Não foi possível carregar a pasta de logs"
+    "loadLogDirectory": "Não foi possível carregar a pasta de logs",
+    "modelRetired": "Esta voz não funciona mais: a OpenAI desligou o {{model}} em {{date}}. Escolha outro serviço em Modelos."
   },
   "appLanguage": {
     "title": "Idioma do app",

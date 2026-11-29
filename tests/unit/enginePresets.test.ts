@@ -30,9 +30,11 @@ const noMovingTarget = (url: string) => {
 };
 
 describe("speech server presets", () => {
-  test("cover OpenAI and the common local servers", () => {
+  // OpenAI's speech models are shut down on 2027-01-06 (retiredModels.ts),
+  // so the catalog does not send new users to them.
+  test("cover AssemblyAI and the common local servers", () => {
     expect(ENGINE_PRESETS.map((p) => p.id)).toEqual([
-      "openai",
+      "assemblyai",
       "kokoro-fastapi",
       "speaches",
     ]);
@@ -48,18 +50,19 @@ describe("speech server presets", () => {
     }
   });
 
-  test("OpenAI reads gpt-4o-mini-tts with its voices, as 24 kHz PCM", () => {
-    const openai = ENGINE_PRESETS.find((p) => p.id === "openai")!;
-    expect(openai).toMatchObject({
-      baseUrl: "https://api.openai.com/v1",
-      model: "gpt-4o-mini-tts",
+  // Checked on 2026-11-29: OpenAI-compatible route, 5,000 characters per
+  // request (the app sends 260 to 360), PCM at 24 kHz, US$ 15 per million
+  // characters, and a Brazilian Portuguese voice.
+  test("AssemblyAI reads Brazilian Portuguese as 24 kHz PCM", () => {
+    const assemblyai = ENGINE_PRESETS.find((p) => p.id === "assemblyai")!;
+    expect(assemblyai).toMatchObject({
+      baseUrl: "https://tts.us.assemblyai.com/v1/openai",
+      model: "assemblyai-tts-1",
+      voice: "aai-nelson",
       responseFormat: "pcm",
       pcmSampleRate: 24000,
       needsKey: true,
     });
-    for (const voice of ["alloy", "coral", "marin", "cedar"]) {
-      expect(openai.voices).toContain(voice);
-    }
   });
 
   // Instructions and extra fields belong to the server they were written

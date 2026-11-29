@@ -244,9 +244,12 @@
           "responseTooLarge": "The server's answer is too large.",
           "badAudio": "The server did not return valid WAV audio ({{detail}}).",
           "noAudio": "The server returned no audio.",
-          "internal": "Unexpected error ({{detail}})."
+          "internal": "Unexpected error ({{detail}}).",
+          "modelRetired": "OpenAI shut down {{model}} on {{date}}. Pick another service or model."
         },
-        "pendingRemoval": "The server was removed, but a key could not be deleted from the system credential store yet. Click Remove server to try again."
+        "pendingRemoval": "The server was removed, but a key could not be deleted from the system credential store yet. Click Remove server to try again.",
+        "modelRetiring": "OpenAI shuts down {{model}} on {{date}}. After that, this server stops reading aloud. Pick another service or model before then.",
+        "modelRetired": "OpenAI shut down {{model}} on {{date}}, so this server no longer reads aloud. Pick another service or model."
       }
     },
     "pronunciation": {
@@ -577,7 +580,8 @@
     "ttsFailed": "Text-to-speech failed.",
     "noSelection": "Select text first, then press the shortcut.",
     "loadAppDirectory": "Failed to load app directory",
-    "loadLogDirectory": "Failed to load log directory"
+    "loadLogDirectory": "Failed to load log directory",
+    "modelRetired": "This voice no longer works: OpenAI shut down {{model}} on {{date}}. Pick another service in Models."
   },
   "appLanguage": {
     "title": "Anwendungssprache",

@@ -1,4 +1,6 @@
 import { useEffect, useState, useRef } from "react";
+import { readError } from "./lib/ttsErrors";
+import { formatShutdown } from "./components/settings/models/retiredModels";
 import { Toaster, toast } from "sonner";
 import { useTranslation } from "react-i18next";
 import { platform } from "@tauri-apps/plugin-os";
@@ -49,11 +51,19 @@ function App() {
   useEffect(() => {
     const unlistenPromise = Promise.all([
       listen("tts-error", (event) => {
-        const message =
-          typeof event.payload === "string"
-            ? event.payload
-            : i18n.t("errors.ttsFailed");
-        toast.error(message);
+        if (typeof event.payload !== "string") {
+          toast.error(i18n.t("errors.ttsFailed"));
+          return;
+        }
+        const explained = readError(event.payload);
+        toast.error(
+          explained
+            ? i18n.t(explained.key, {
+                ...explained.params,
+                date: formatShutdown(explained.params.date, i18n.language),
+              })
+            : event.payload,
+        );
       }),
       listen("tts-no-selection", () => {
         toast.error(i18n.t("errors.noSelection"));

@@ -41,7 +41,7 @@ export const retiredModel = (
     url.protocol !== "https:" ||
     url.port !== "" ||
     url.hostname.toLowerCase() !== OPENAI_HOST ||
-    url.pathname.replace(/\/+$/, "") !== "/v1"
+    (url.pathname !== "/v1" && url.pathname !== "/v1/")
   ) {
     return null;
   }

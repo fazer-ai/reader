@@ -42,7 +42,7 @@ pub fn retired_model(base_url: &str, model: &str) -> Option<RetiredModel> {
     if url.scheme() != "https"
         || url.port_or_known_default() != Some(443)
         || !url.host_str()?.eq_ignore_ascii_case(OPENAI_HOST)
-        || url.path().trim_end_matches('/') != "/v1"
+        || !matches!(url.path(), "/v1" | "/v1/")
     {
         return None;
     }
@@ -107,6 +107,7 @@ mod tests {
         assert_eq!(retired_model("http://api.openai.com/v1", "tts-1"), None);
         assert_eq!(retired_model("https://api.openai.com/v1/v1", "tts-1"), None);
         assert_eq!(retired_model("https://api.openai.com/", "tts-1"), None);
+        assert_eq!(retired_model("https://api.openai.com/v1//", "tts-1"), None);
         assert_eq!(
             retired_model("https://api.openai.com:8443/v1", "tts-1"),
             None

@@ -515,6 +515,15 @@
           "details": "O Parrot é um fork do Handy, de CJ Pais. Obrigado por construir a base que tornou o Parrot possível."
         }
       }
+    },
+    "presets": {
+      "label": "Começar por um serviço",
+      "custom": "Personalizado",
+      "needsKey": "Este serviço pede uma chave de API. Cole a sua no campo abaixo.",
+      "local": "Roda no seu computador. Abra o {{name}} antes de testar.",
+      "localModel": "Troque o modelo por um que você baixou no {{name}}.",
+      "voiceOther": "Outra voz…",
+      "voiceList": "Escolher da lista"
     }
   },
   "footer": {

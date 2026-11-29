@@ -8,6 +8,12 @@ import { SettingsGroup } from "../../ui/SettingsGroup";
 import { Textarea } from "../../ui/Textarea";
 import { ToggleSwitch } from "../../ui/ToggleSwitch";
 import { PreprocessCacheSettings } from "./PreprocessCacheSettings";
+import { PresetPicker } from "../PresetPicker";
+import {
+  applyPreprocessPreset,
+  matchPreprocessPreset,
+  PREPROCESS_PRESETS,
+} from "./preprocessPresets";
 import {
   ALLOWED_EXTRA_PARAMS,
   type KeyDraft,
@@ -59,6 +65,15 @@ const Field: React.FC<{
 
 const editForm = (patch: Partial<PreprocessFormState>) =>
   editPreprocessDraft((d) => ({ ...d, form: { ...d.form, ...patch } }));
+
+const choosePreset = (id: string) => {
+  const preset = PREPROCESS_PRESETS.find((p) => p.id === id);
+  if (!preset) return;
+  editPreprocessDraft((d) => ({
+    ...d,
+    form: applyPreprocessPreset(d.form, preset),
+  }));
+};
 
 export const PreprocessSettings: React.FC = () => {
   const { t } = useTranslation();
@@ -333,6 +348,13 @@ export const PreprocessSettings: React.FC = () => {
               {t("common.loading")}
             </p>
           )}
+          <PresetPicker
+            presets={PREPROCESS_PRESETS}
+            selectedId={matchPreprocessPreset(form)?.id ?? null}
+            onSelect={choosePreset}
+            localModelHint
+            disabled={disabled}
+          />
           <Field
             id={fieldId("baseUrl")}
             label={t(`${P}.baseUrl`)}

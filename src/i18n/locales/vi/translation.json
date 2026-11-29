@@ -515,6 +515,15 @@
           "details": "Parrot là một nhánh của Handy bởi CJ Pais. Cảm ơn vì đã xây dựng nền tảng đã làm cho Parrot trở nên khả thi."
         }
       }
+    },
+    "presets": {
+      "label": "Start from a service",
+      "custom": "Custom",
+      "needsKey": "This service needs an API key. Paste yours in the field below.",
+      "local": "Runs on your computer. Open {{name}} before testing.",
+      "localModel": "Change the model to one you downloaded in {{name}}.",
+      "voiceOther": "Other voice…",
+      "voiceList": "Choose from the list"
     }
   },
   "footer": {

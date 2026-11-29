@@ -515,6 +515,15 @@
           "details": "Parrot est un fork de Handy par CJ Pais. Merci d'avoir construit la base qui a rendu Parrot possible."
         }
       }
+    },
+    "presets": {
+      "label": "Start from a service",
+      "custom": "Custom",
+      "needsKey": "This service needs an API key. Paste yours in the field below.",
+      "local": "Runs on your computer. Open {{name}} before testing.",
+      "localModel": "Change the model to one you downloaded in {{name}}.",
+      "voiceOther": "Other voice…",
+      "voiceList": "Choose from the list"
     }
   },
   "footer": {

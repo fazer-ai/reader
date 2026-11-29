@@ -20,6 +20,12 @@ import {
   toInput,
   validateForm,
 } from "./remoteEngineForm";
+import {
+  applyEnginePreset,
+  ENGINE_PRESETS,
+  matchEnginePreset,
+} from "./remoteEnginePresets";
+import { PresetPicker } from "../PresetPicker";
 
 // Messages are kept as translation keys and translated at render time, so
 // switching the app language neither loses them nor reloads the form.
@@ -54,6 +60,9 @@ const Field: React.FC<{
 );
 
 const RE = "settings.models.remoteEngine";
+
+/** The voice option that switches to typing the voice. */
+const OTHER_VOICE = "\u0000other";
 
 const isUiError = (value: unknown): value is UiError =>
   typeof value === "object" &&
@@ -92,6 +101,8 @@ export const RemoteEngineSettings: React.FC<RemoteEngineSettingsProps> = ({
   const [keyMode, setKeyMode] = useState<ApiKeyMode>("replace");
   const [newKey, setNewKey] = useState("");
   const [status, setStatus] = useState<Status>({ kind: "idle" });
+  // The voice is typed instead of picked from the preset's list.
+  const [typingVoice, setTypingVoice] = useState(false);
 
   const applyView = useCallback((view: RemoteConfigView | null) => {
     setSaved(view);
@@ -141,6 +152,18 @@ export const RemoteEngineSettings: React.FC<RemoteEngineSettingsProps> = ({
   const busy = status.kind === "busy" || !loaded;
   const fieldId = (name: string) => `${idPrefix}-${name}`;
   const input = () => toInput(form, hasStoredKey, keyMode, newKey);
+
+  const preset = matchEnginePreset(form);
+  const voiceFromList =
+    preset !== null && !typingVoice && preset.voices.includes(form.voice);
+
+  const choosePreset = (id: string) => {
+    const chosen = ENGINE_PRESETS.find((p) => p.id === id);
+    if (!chosen) return;
+    setForm((prev) => applyEnginePreset(prev, chosen));
+    setTypingVoice(false);
+    setStatus({ kind: "idle" });
+  };
 
   const update =
     (key: keyof RemoteEngineFormState) =>
@@ -360,6 +383,12 @@ export const RemoteEngineSettings: React.FC<RemoteEngineSettingsProps> = ({
           <p className="text-xs text-text/60 pt-2">
             {t("settings.models.remoteEngine.privacyNote")}
           </p>
+          <PresetPicker
+            presets={ENGINE_PRESETS}
+            selectedId={preset?.id ?? null}
+            onSelect={choosePreset}
+            disabled={busy}
+          />
           <Field
             id={fieldId("baseUrl")}
             label={t("settings.models.remoteEngine.baseUrl")}
@@ -392,13 +421,55 @@ export const RemoteEngineSettings: React.FC<RemoteEngineSettingsProps> = ({
               id={fieldId("voice")}
               label={t("settings.models.remoteEngine.voice")}
             >
-              <Input
-                id={fieldId("voice")}
-                spellCheck={false}
-                value={form.voice}
-                onChange={update("voice")}
-                disabled={busy}
-              />
+              {voiceFromList ? (
+                <Dropdown
+                  options={[
+                    ...preset.voices.map((voice) => ({
+                      value: voice,
+                      label: voice,
+                    })),
+                    {
+                      value: OTHER_VOICE,
+                      label: t("settings.presets.voiceOther"),
+                    },
+                  ]}
+                  selectedValue={form.voice}
+                  onSelect={(value) => {
+                    if (value === OTHER_VOICE) {
+                      setTypingVoice(true);
+                    } else {
+                      setForm((prev) => ({ ...prev, voice: value }));
+                    }
+                  }}
+                  disabled={busy}
+                />
+              ) : (
+                <div className="flex items-center gap-2">
+                  <Input
+                    id={fieldId("voice")}
+                    spellCheck={false}
+                    value={form.voice}
+                    onChange={update("voice")}
+                    className="flex-1"
+                    disabled={busy}
+                  />
+                  {preset !== null && (
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => {
+                        setTypingVoice(false);
+                        if (!preset.voices.includes(form.voice)) {
+                          setForm((prev) => ({ ...prev, voice: preset.voice }));
+                        }
+                      }}
+                      disabled={busy}
+                    >
+                      {t("settings.presets.voiceList")}
+                    </Button>
+                  )}
+                </div>
+              )}
             </Field>
           </div>
           <Field

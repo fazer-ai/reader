@@ -37,6 +37,9 @@ impl ModelFamily for FazerHosted {
     }
 
     fn load(&self, _ctx: &LoadContext) -> Result<Box<dyn SpeechEngine>, String> {
+        if !crate::hosted::offered() {
+            return Err("the fazer.ai voice is not in this build".into());
+        }
         let account = crate::hosted::installed().ok_or("the fazer.ai account is not ready")?;
         Ok(Box::new(HostedEngine::new(account)))
     }

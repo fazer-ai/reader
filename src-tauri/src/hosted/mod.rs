@@ -32,6 +32,31 @@ pub use error::HostedError;
 /// the models directory.
 pub const MODEL_ID: &str = "fazer-ai-voice";
 
+/// Whether a release build offers the fazer.ai voice. Off until the
+/// gateway at [`DEFAULT_ORIGIN`] is live: turning it on is the one change on
+/// the day the hosted voice is deployed (RELEASING.md). A debug build always
+/// offers it.
+pub const RELEASE_ENABLED: bool = false;
+
+/// Whether this build offers the fazer.ai voice: its section in Models, its
+/// entry in the model list and its account.
+pub fn offered() -> bool {
+    offered_in(cfg!(debug_assertions))
+}
+
+pub(crate) fn offered_in(debug_build: bool) -> bool {
+    debug_build || RELEASE_ENABLED
+}
+
+/// Whether the model list shows the voice: offered and signed in.
+pub fn lists_voice(signed_in: bool) -> bool {
+    lists_voice_in(cfg!(debug_assertions), signed_in)
+}
+
+pub(crate) fn lists_voice_in(debug_build: bool, signed_in: bool) -> bool {
+    offered_in(debug_build) && signed_in
+}
+
 /// The production gateway. The app's OpenAI base URL is this plus `/api/v1`,
 /// and the consent page is `/connect/reader`.
 pub const DEFAULT_ORIGIN: &str = "https://reader.fazer.ai";
@@ -90,6 +115,18 @@ pub fn installed() -> Option<Arc<HostedAccount>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A debug build always offers the voice. A release build follows
+    /// RELEASE_ENABLED, off until the gateway is live.
+    #[test]
+    fn a_release_build_offers_the_voice_only_once_it_is_turned_on() {
+        assert!(offered_in(true));
+        assert_eq!(offered_in(false), RELEASE_ENABLED);
+        // Signed in or not, a build that does not offer the voice lists nothing.
+        assert!(!lists_voice_in(false, true) || RELEASE_ENABLED);
+        assert!(lists_voice_in(true, true));
+        assert!(!lists_voice_in(true, false));
+    }
 
     #[test]
     fn origins_are_normalized_and_checked() {

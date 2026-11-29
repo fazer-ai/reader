@@ -101,10 +101,34 @@ async function mockEvents(page: Page) {
 const section = (page: Page) => page.getByTestId("hosted-voice");
 
 test.describe("fazer.ai voice", () => {
+  // A release build until the gateway is live: no section, nothing asked
+  // of the account.
+  test("a build that does not offer it shows no fazer.ai voice", async ({
+    page,
+  }) => {
+    await mockTauri(page, {
+      hosted_voice_offered: false,
+      get_available_models: [kokoro],
+      get_current_model: { model_id: "kokoro", revision: 1 },
+      get_hosted_account: account("signed_out"),
+    });
+    await page.goto("/");
+    await page.getByText("Models", { exact: true }).first().click();
+    await expect(page.getByText("Kokoro-82M").first()).toBeVisible();
+    await expect(section(page)).toHaveCount(0);
+    await expect(
+      page.getByRole("heading", { name: "fazer.ai voice" }),
+    ).toHaveCount(0);
+    const calls = await invokeCalls(page);
+    expect(calls.map((c) => c.cmd)).toContain("hosted_voice_offered");
+    expect(calls.some((c) => c.cmd.includes("hosted_account"))).toBe(false);
+  });
+
   test("signed out, it offers to sign in through the browser", async ({
     page,
   }) => {
     await mockTauri(page, {
+      hosted_voice_offered: true,
       get_available_models: [kokoro],
       get_current_model: { model_id: "kokoro", revision: 1 },
       get_hosted_account: account("signed_out"),
@@ -140,6 +164,7 @@ test.describe("fazer.ai voice", () => {
     page,
   }) => {
     await mockTauri(page, {
+      hosted_voice_offered: true,
       get_available_models: [kokoro, hostedModel],
       get_current_model: { model_id: "kokoro", revision: 1 },
       get_hosted_account: account("signed_in"),
@@ -172,6 +197,7 @@ test.describe("fazer.ai voice", () => {
     page,
   }) => {
     await mockTauri(page, {
+      hosted_voice_offered: true,
       get_available_models: [kokoro, hostedModel],
       get_current_model: { model_id: "kokoro", revision: 1 },
       get_hosted_account: account("signed_in"),
@@ -202,6 +228,7 @@ test.describe("fazer.ai voice", () => {
 
   test("out of minutes, it says so", async ({ page }) => {
     await mockTauri(page, {
+      hosted_voice_offered: true,
       get_available_models: [kokoro, hostedModel],
       get_hosted_account: account("signed_in"),
       get_hosted_usage: usage({ usedSeconds: 3600 }),
@@ -217,6 +244,7 @@ test.describe("fazer.ai voice", () => {
     page,
   }) => {
     await mockTauri(page, {
+      hosted_voice_offered: true,
       get_available_models: [kokoro, hostedModel],
       get_hosted_account: account("signed_in"),
       get_hosted_usage: usage({
@@ -240,6 +268,7 @@ test.describe("fazer.ai voice", () => {
 
   test("offline, it shows a clear error", async ({ page }) => {
     await mockTauri(page, {
+      hosted_voice_offered: true,
       get_available_models: [kokoro, hostedModel],
       get_hosted_account: account("signed_in"),
       get_hosted_usage: { __error: { code: "offline", params: {} } },
@@ -255,6 +284,7 @@ test.describe("fazer.ai voice", () => {
 
   test("an expired session asks to sign in again", async ({ page }) => {
     await mockTauri(page, {
+      hosted_voice_offered: true,
       get_available_models: [kokoro, hostedModel],
       get_current_model: { model_id: "fazer-ai-voice", revision: 1 },
       get_hosted_account: account("expired"),
@@ -278,6 +308,7 @@ test.describe("fazer.ai voice", () => {
 
   test("uses the voice, chooses one and signs out", async ({ page }) => {
     await mockTauri(page, {
+      hosted_voice_offered: true,
       get_available_models: [kokoro, hostedModel],
       get_current_model: { model_id: "kokoro", revision: 1 },
       get_hosted_account: account("signed_in", { voice: "ryan" }),
@@ -314,6 +345,7 @@ test.describe("fazer.ai voice", () => {
     page,
   }) => {
     await mockTauri(page, {
+      hosted_voice_offered: true,
       get_available_models: [kokoro, hostedModel],
       get_hosted_account: account("signed_in", { voice: "gone" }),
       // The catalog loaded with the account no longer offers "gone".
@@ -335,6 +367,7 @@ test.describe("fazer.ai voice", () => {
     page,
   }) => {
     await mockTauri(page, {
+      hosted_voice_offered: true,
       get_available_models: [kokoro, hostedModel],
       get_hosted_account: account("signed_in", { voice: "ryan" }),
       get_hosted_usage: usage({ subscription: null, origin: "plan" }),
@@ -365,6 +398,7 @@ test.describe("fazer.ai voice", () => {
     page,
   }) => {
     await mockTauri(page, {
+      hosted_voice_offered: true,
       get_available_models: [kokoro, hostedModel],
       get_hosted_account: account("signed_in"),
       get_hosted_usage: usage({ subscription: null, origin: "plan" }),
@@ -392,6 +426,7 @@ test.describe("fazer.ai voice", () => {
 
   test("a development gateway is named on screen", async ({ page }) => {
     await mockTauri(page, {
+      hosted_voice_offered: true,
       get_available_models: [kokoro],
       get_hosted_account: account("signed_out", {
         origin: "http://127.0.0.1:3000",

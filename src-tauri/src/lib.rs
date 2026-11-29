@@ -374,6 +374,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
         commands::remote_engine::save_remote_engine_config,
         commands::remote_engine::remove_remote_engine_config,
         commands::remote_engine::test_remote_engine_config,
+        commands::hosted::hosted_voice_offered,
         commands::hosted::get_hosted_account,
         commands::hosted::sign_in_hosted,
         commands::hosted::cancel_hosted_sign_in,

@@ -543,6 +543,12 @@ async testRemoteEngineConfig(input: RemoteConfigInput, text: string) : Promise<R
     else return { status: "error", error: e  as any };
 }
 },
+/**
+ * Whether this build offers the fazer.ai voice (see `hosted::RELEASE_ENABLED`).
+ */
+async hostedVoiceOffered() : Promise<boolean> {
+    return await TAURI_INVOKE("hosted_voice_offered");
+},
 async getHostedAccount() : Promise<Result<AccountStatus, UiError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("get_hosted_account") };

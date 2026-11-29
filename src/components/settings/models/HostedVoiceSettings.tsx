@@ -114,7 +114,10 @@ export const HostedVoiceSettings: React.FC = () => {
   }, []);
 
   const refreshAll = useCallback(async () => {
+    const asked = generation.current;
     const status = await loadAccount();
+    // A session change meanwhile: its own refresh decides.
+    if (asked !== generation.current) return;
     if (status?.state === "signed_in") {
       await Promise.all([loadUsage(), loadVoices()]);
     } else {
@@ -314,7 +317,9 @@ export const HostedVoiceSettings: React.FC = () => {
           </p>
         ) : balance.exhausted ? (
           <p className="text-sm text-yellow-500" role="status">
-            {t(`${HV}.balance.exhausted`, { date })}
+            {date
+              ? t(`${HV}.balance.exhausted`, { date })
+              : t(`${HV}.balance.exhaustedNoDate`)}
           </p>
         ) : (
           date && (

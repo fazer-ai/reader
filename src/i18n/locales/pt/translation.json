@@ -278,7 +278,8 @@
           "resets": "Renova em {{date}}",
           "none": "Sua conta ainda não tem minutos. Assine para usar a voz da fazer.ai.",
           "exhausted": "Os minutos deste mês acabaram. Eles voltam em {{date}}.",
-          "loading": "Carregando seus minutos..."
+          "loading": "Carregando seus minutos...",
+          "exhaustedNoDate": "Os minutos deste período acabaram."
         },
         "origin": {
           "paid_plan": "Seus minutos vêm do plano pago.",

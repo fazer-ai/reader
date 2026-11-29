@@ -148,26 +148,26 @@ pub async fn sign_out_hosted(
     let tts = Arc::clone(tts_manager.inner());
     let local = Arc::clone(&account);
     let handle = app.clone();
-    let refresh = tauri::async_runtime::spawn_blocking(move || {
+    tauri::async_runtime::spawn_blocking(move || {
         // Same protocol as removing the remote server: no read uses the
         // session once this returns.
         let _guard = REMOTE_CONFIG_LOCK.lock().unwrap_or_else(|p| p.into_inner());
-        let refresh = tts.reconfigure_engine(MODEL_ID, || {
-            let refresh = tauri::async_runtime::block_on(local.forget_session());
+        let forgotten = tts.reconfigure_engine(MODEL_ID, || {
+            let forgotten = tauri::async_runtime::block_on(local.forget_session());
             model_manager.refresh_hosted();
             model_manager.reconcile_selection();
-            refresh
+            forgotten
         });
         if !selected_model_id(&handle).is_empty() {
             tts.initiate_model_load();
         }
-        refresh
+        forgotten
     })
     .await
     .map_err(internal)??;
     notify_models_changed(&app, &tts_manager);
     notify_account(&app);
-    account.finish_sign_out(refresh).await;
+    account.finish_sign_out().await;
     Ok(())
 }
 

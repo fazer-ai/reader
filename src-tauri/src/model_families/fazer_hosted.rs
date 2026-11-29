@@ -7,6 +7,7 @@
 //! toast translates.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use super::openai_compatible::{AudioSink, FetchError, RemoteConfig, RemoteEngine};
 use super::{HfRepo, LoadContext, ModelFamily, SpeechEngine, StreamControl};
@@ -104,8 +105,7 @@ impl SpeechEngine for HostedEngine {
         control: &StreamControl<'_>,
     ) -> Result<(), String> {
         let account = Arc::clone(&self.account);
-        let ((token, token_account), model, voice) =
-            tauri::async_runtime::block_on(prepare(&account)).map_err(|e| e.read_message())?;
+        let ((token, token_account), model, voice) = bounded(control, prepare(&account))?;
         let engine = self.engine_for(&model, &voice)?;
         engine.set_api_key(token.clone());
         let first = engine.stream_checked(text, speed, on_audio, control);
@@ -113,20 +113,16 @@ impl SpeechEngine for HostedEngine {
             // Refused before any audio: renew the token of the same session
             // and try once more. Refused again, the session is expired.
             Err(FetchError::Status(401)) => {
-                let renewed = tauri::async_runtime::block_on(
+                let renewed = bounded(
+                    control,
                     account.renew_after_rejection(&token, &token_account),
                 );
-                match renewed {
-                    Ok(token) => {
-                        engine.set_api_key(token);
-                        let second = engine.stream_checked(text, speed, on_audio, control);
-                        if matches!(second, Err(FetchError::Status(401))) {
-                            tauri::async_runtime::block_on(account.expire(&token_account));
-                        }
-                        second
-                    }
-                    Err(e) => return Err(e.read_message()),
+                engine.set_api_key(renewed?);
+                let second = engine.stream_checked(text, speed, on_audio, control);
+                if matches!(second, Err(FetchError::Status(401))) {
+                    tauri::async_runtime::block_on(account.expire(&token_account));
                 }
+                second
             }
             other => other,
         };
@@ -139,14 +135,14 @@ impl SpeechEngine for HostedEngine {
                 self.account.forget_model_id();
                 self.inner = None;
                 let account = Arc::clone(&self.account);
-                tauri::async_runtime::block_on(async move {
-                    if let (Some(chosen), Ok(voices)) = (account.voice(), account.voices().await) {
-                        if !voices.iter().any(|v| v.id == chosen) {
-                            log::info!("The fazer.ai voice {chosen} is no longer offered");
-                            let _ = account.set_voice("");
-                        }
+                if let (Some(chosen), Ok(voices)) =
+                    (account.voice(), bounded(control, account.voices()))
+                {
+                    if !voices.iter().any(|v| v.id == chosen) {
+                        log::info!("The fazer.ai voice {chosen} is no longer offered");
+                        let _ = account.forget_voice_if(&chosen);
                     }
-                });
+                }
                 HostedError::Gateway(400).read_message()
             }
             Some(HostedError::SessionExpired) => HostedError::SessionExpired.read_message(),
@@ -177,6 +173,36 @@ impl HostedEngine {
         }
         Ok(&mut self.inner.as_mut().expect("just built").2)
     }
+}
+
+/// Longest wait for what a chunk needs before its request (a token renewal,
+/// the model, the voices): past it, the gateway counts as unreachable.
+const PREPARE_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Runs `work` until it ends, the read stops or [`PREPARE_TIMEOUT`] passes,
+/// so a stalled renewal never holds up a stop, a model switch or a sign-out.
+fn bounded<T>(
+    control: &StreamControl<'_>,
+    work: impl std::future::Future<Output = Result<T, HostedError>>,
+) -> Result<T, String> {
+    let keep_going = control.keep_going;
+    tauri::async_runtime::block_on(async {
+        let stop = std::pin::pin!(async {
+            while keep_going() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        });
+        let work = std::pin::pin!(tokio::time::timeout(PREPARE_TIMEOUT, work));
+        match futures_util::future::select(stop, work).await {
+            futures_util::future::Either::Left(_) => Err("cancelled".to_string()),
+            futures_util::future::Either::Right((Ok(result), _)) => {
+                result.map_err(|e| e.read_message())
+            }
+            futures_util::future::Either::Right((Err(_), _)) => {
+                Err(HostedError::Offline.read_message())
+            }
+        }
+    })
 }
 
 /// The access token, the model and the voice of the next chunk. Signed out,
@@ -342,6 +368,29 @@ mod tests {
         assert_eq!(account.voice(), None);
         // The next read takes the gateway's first voice.
         read(&mut engine).unwrap();
+    }
+
+    #[test]
+    fn a_stop_ends_a_stalled_token_renewal() {
+        let server = TestServer::start(|r| {
+            if r.path == "/api/v1/auth/token" {
+                std::thread::sleep(std::time::Duration::from_secs(3));
+            }
+            Reply::json(404, json!({}))
+        });
+        let (_dir, account) = signed_in_account(&server.origin);
+        let mut engine = HostedEngine::new(Arc::new(account));
+        let started = std::time::Instant::now();
+        let keep_going = || started.elapsed() < std::time::Duration::from_millis(100);
+        let control = StreamControl {
+            keep_going: &keep_going,
+            has_room: &|| true,
+        };
+        let err = engine
+            .synthesize_streaming("oi", "", 0, 1.0, &mut |_, _| {}, &control)
+            .unwrap_err();
+        assert_eq!(err, "cancelled");
+        assert!(started.elapsed() < std::time::Duration::from_secs(1));
     }
 
     #[test]

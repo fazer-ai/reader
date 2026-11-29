@@ -278,7 +278,8 @@
           "resets": "Renews on {{date}}",
           "none": "Your account has no minutes yet. Subscribe to use the fazer.ai voice.",
           "exhausted": "This month's minutes are used up. They come back on {{date}}.",
-          "loading": "Loading your minutes..."
+          "loading": "Loading your minutes...",
+          "exhaustedNoDate": "This period's minutes are used up."
         },
         "origin": {
           "paid_plan": "Your minutes come from your paid plan.",

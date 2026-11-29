@@ -30,11 +30,11 @@ A session belongs to the gateway origin that issued it: an app pointed at anothe
 
 ## Signing out
 
-`sign_out_hosted` first forgets the session locally under the same protocol as removing the remote server (the active read stops, the engine is dropped, the selection moves to a local voice), with no network and no credential store inside it. Then it revokes the device at `POST /api/v1/auth/revoke` and deletes the refresh token. Offline, the revocation fails quietly and the token is still deleted here. The chosen voice is kept for the next sign-in.
+`sign_out_hosted` first forgets the session locally under the same protocol as removing the remote server (the active read stops, the engine is dropped, the selection moves to a local voice), with no network and no credential store inside it. The same write moves the session to a pending revocation in `account.json`. Then it revokes the device at `POST /api/v1/auth/revoke`, only at the gateway that issued the token, and deletes the refresh token. A sign-out cut short by a quit is finished by the next sign-out or sign-in. Offline, the revocation fails quietly and the token is still deleted here. The chosen voice is kept for the next sign-in.
 
 ## Reading
 
-`HostedEngine` wraps the OpenAI-compatible engine (`openai_compatible.rs`) with `<origin>/api/v1` as its base URL, `pcm` at 24 kHz, the model the gateway lists in `GET /api/v1/models` (asked once per run) and the chosen voice (or the first in `GET /api/v1/voices`). Before every chunk it takes a fresh access token. Signed out, nothing is sent. Failures the person can act on come back as `[hosted:<code>] ...`, which the toast translates (`readHostedError` in `hostedVoice.ts`):
+`HostedEngine` wraps the OpenAI-compatible engine (`openai_compatible.rs`) with `<origin>/api/v1` as its base URL, `pcm` at 24 kHz, the model the gateway lists in `GET /api/v1/models` (asked once per run) and the chosen voice (or the first in `GET /api/v1/voices`). Before every chunk it takes a fresh access token. That preparation (and a renewal after a 401) ends when the read stops or after 30 seconds, so a stalled renewal never holds up a stop, a switch or a sign-out. Signed out, nothing is sent. Failures the person can act on come back as `[hosted:<code>] ...`, which the toast translates (`readHostedError` in `hostedVoice.ts`):
 
 | Gateway answer                 | Code               | What the person reads            |
 | ------------------------------ | ------------------ | -------------------------------- |

@@ -38,6 +38,17 @@ struct StoredState {
     /// retried on every sign-in and sign-out.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     stale_token_accounts: Vec<String>,
+    /// Sessions signed out whose refresh token still has to be revoked at
+    /// the gateway that issued it, then deleted. Kept here so a sign-out
+    /// interrupted by a quit is finished by the next one or the next sign-in.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pending_revocations: Vec<PendingRevocation>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct PendingRevocation {
+    origin: String,
+    token_account: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -215,6 +226,16 @@ impl HostedAccount {
         self.update_state(|state| state.voice = (!voice.is_empty()).then_some(voice))
     }
 
+    /// Forgets the chosen voice only if it is still `voice`: one chosen
+    /// meanwhile is kept.
+    pub fn forget_voice_if(&self, voice: &str) -> Result<(), HostedError> {
+        self.update_state(|state| {
+            if state.voice.as_deref() == Some(voice) {
+                state.voice = None;
+            }
+        })
+    }
+
     /// Runs `call` on the credential store off the async workers: it may
     /// block (a locked keychain, Secret Service over D-Bus).
     async fn keychain<T: Send + 'static>(
@@ -295,7 +316,8 @@ impl HostedAccount {
             }
         }
         outcome?;
-        self.clean_stale_tokens().await;
+        // Finishes a sign-out a quit interrupted, then old tokens.
+        self.finish_sign_out().await;
         Ok(self.status())
     }
 
@@ -443,50 +465,68 @@ impl HostedAccount {
     /// it in two around the engine change (`commands::hosted`).
     #[cfg(test)]
     pub async fn sign_out(&self) -> Result<(), HostedError> {
-        let forgotten = self.forget_session().await?;
-        self.finish_sign_out(forgotten).await;
+        self.forget_session().await?;
+        self.finish_sign_out().await;
         Ok(())
     }
 
     /// The local half of a sign-out, quick, with no network and no
     /// credential store: no read can use the session once it returns.
-    /// Answers the credential store account of its refresh token, for
-    /// [`HostedAccount::finish_sign_out`].
-    pub async fn forget_session(&self) -> Result<Option<String>, HostedError> {
+    /// The session moves to `pending_revocations` in the same write, for
+    /// [`HostedAccount::finish_sign_out`]. Answers whether there was one.
+    pub async fn forget_session(&self) -> Result<bool, HostedError> {
         self.cancel_sign_in();
         // Not behind the token mutex: a renewal in flight holds it across a
         // request. The cached token names its session, so once the session
         // is gone no call can use it (`bound_access_token` checks).
-        let session = self.update_state(|state| state.session.take())?;
+        let forgot = self.update_state(|state| match state.session.take() {
+            Some(session) => {
+                state.pending_revocations.push(PendingRevocation {
+                    origin: session.origin,
+                    token_account: session.token_account,
+                });
+                true
+            }
+            None => false,
+        })?;
         if let Ok(mut cached) = self.token.try_lock() {
             *cached = None;
         }
-        // A session of another gateway is not revoked from here, but its
-        // token is still deleted.
-        Ok(session.map(|s| s.token_account))
+        Ok(forgot)
     }
 
-    /// The other half: reads the refresh token, revokes the device at the
-    /// gateway and deletes the refresh tokens left in the credential store.
-    pub async fn finish_sign_out(&self, token_account: Option<String>) {
-        if let Some(account) = token_account {
-            match self.secret_get(&account).await {
-                Ok(Some(refresh)) => {
-                    if let Err(e) = self.gateway.revoke(&refresh).await {
-                        log::warn!("Could not revoke the fazer.ai sign-in at the gateway: {e}");
+    /// The other half, for every pending sign-out: reads the refresh token,
+    /// revokes it at the gateway that issued it (never another one: a
+    /// development build does not send a production token to its own
+    /// gateway), and deletes it.
+    pub async fn finish_sign_out(&self) {
+        let pending = {
+            let _guard = self.file_lock.lock().unwrap_or_else(|p| p.into_inner());
+            self.read_state().pending_revocations
+        };
+        for entry in pending {
+            if entry.origin == self.gateway.origin() {
+                match self.secret_get(&entry.token_account).await {
+                    Ok(Some(refresh)) => {
+                        if let Err(e) = self.gateway.revoke(&refresh).await {
+                            log::warn!("Could not revoke the fazer.ai sign-in at the gateway: {e}");
+                        }
                     }
+                    Ok(None) => {}
+                    Err(e) => log::warn!("Could not read the fazer.ai sign-in to revoke it: {e}"),
                 }
-                Ok(None) => {}
-                Err(e) => log::warn!("Could not read the fazer.ai sign-in to revoke it: {e}"),
             }
-            // Only now on the shared retry list, so no cleanup deletes it
-            // before it is revoked.
-            let _ = self.update_state(|state| state.stale_token_accounts.push(account));
+            // Revoked (or tried): the token joins the deletion retry list.
+            let _ = self.update_state(|state| {
+                state.pending_revocations.retain(|p| p != &entry);
+                state.stale_token_accounts.push(entry.token_account.clone());
+            });
         }
         self.clean_stale_tokens().await;
     }
 
     /// A valid access token, renewed when it is about to expire.
+    #[cfg(test)]
     pub async fn access_token(&self) -> Result<String, HostedError> {
         self.bound_access_token().await.map(|(token, _)| token)
     }
@@ -554,6 +594,7 @@ impl HostedAccount {
     }
 
     /// Drops the cached access token (the gateway refused it).
+    #[cfg(test)]
     pub async fn invalidate_access_token(&self) {
         *self.token.lock().await = None;
     }
@@ -1148,6 +1189,41 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn signing_out_from_another_gateway_never_sends_it_the_token() {
+        let f = fixture();
+        signed_in(&f).await;
+        let other_server = fake_gateway(Arc::new(std::sync::atomic::AtomicBool::new(true)));
+        let other = HostedAccount::new(&f.dir, &other_server.origin, f.secrets.clone()).unwrap();
+        other.sign_out().await.unwrap();
+        assert!(other_server
+            .recorded()
+            .iter()
+            .all(|r| !r.body.contains("rdr_rt_")));
+        // The token is still deleted here.
+        assert!(stored_tokens(&f).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_sign_out_cut_short_is_finished_later() {
+        let f = fixture();
+        signed_in(&f).await;
+        // The app quit between the two halves.
+        assert!(f.account.forget_session().await.unwrap());
+        assert!(file(&f).contains("pending_revocations"));
+        let again = HostedAccount::new(&f.dir, &f.server.origin, f.secrets.clone()).unwrap();
+        again.finish_sign_out().await;
+        assert!(stored_tokens(&f).is_empty());
+        assert!(!file(&f).contains("pending_revocations"));
+        let revoke = f
+            .server
+            .recorded()
+            .into_iter()
+            .find(|r| r.path == "/api/v1/auth/revoke")
+            .expect("revoked");
+        assert!(revoke.body.contains("rdr_rt_0"));
+    }
+
+    #[tokio::test]
     async fn a_session_of_another_gateway_is_not_used() {
         let f = fixture();
         signed_in(&f).await;
@@ -1326,7 +1402,7 @@ mod tests {
         let forgotten = tokio::time::timeout(Duration::from_secs(2), f.account.forget_session())
             .await
             .expect("sign-out waited for the token mutex");
-        assert!(forgotten.unwrap().is_some());
+        assert!(forgotten.unwrap());
         assert_eq!(f.account.status().state, AccountState::SignedOut);
     }
 

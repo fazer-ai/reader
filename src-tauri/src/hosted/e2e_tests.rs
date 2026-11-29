@@ -190,8 +190,8 @@ fn sign_in_read_balance_and_sign_out_against_a_local_gateway() {
     // Sign out: the device is revoked at the gateway, the token is gone here.
     let refresh = stored.values().next().unwrap().clone();
     tauri::async_runtime::block_on(async {
-        let token = account.forget_session().await.unwrap();
-        account.finish_sign_out(token).await;
+        assert!(account.forget_session().await.unwrap());
+        account.finish_sign_out().await;
     });
     assert_eq!(account.status().state, AccountState::SignedOut);
     assert!(secrets.values.lock().unwrap().is_empty());

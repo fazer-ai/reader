@@ -112,7 +112,8 @@ test.describe("fazer.ai voice", () => {
       get_current_model: { model_id: "kokoro", revision: 1 },
       get_hosted_account: account("signed_out"),
     });
-    await openModels(page);
+    await page.goto("/");
+    await page.getByText("Models", { exact: true }).first().click();
     await expect(page.getByText("Kokoro-82M").first()).toBeVisible();
     await expect(section(page)).toHaveCount(0);
     await expect(

@@ -158,19 +158,22 @@ impl ModelManager {
         sync_openai_compatible(&mut available_models, &models_dir);
 
         // The fazer.ai account lives next to the models: its file, and its
-        // refresh token in the credential store.
-        let hosted_account = crate::hosted::install(Arc::new(
-            crate::hosted::HostedAccount::new(
-                &models_dir.join(crate::hosted::MODEL_ID),
-                &crate::hosted::configured_origin(),
-                Arc::new(crate::secrets::KeyringBackend),
-            )
-            .map_err(|e| anyhow::anyhow!("fazer.ai account: {e}"))?,
-        ));
-        sync_hosted(
-            &mut available_models,
-            crate::hosted::lists_voice(hosted_account.is_listed()),
-        );
+        // refresh token in the credential store. A build that does not offer
+        // the voice leaves both alone (a debug build may have written them).
+        if crate::hosted::offered() {
+            let hosted_account = crate::hosted::install(Arc::new(
+                crate::hosted::HostedAccount::new(
+                    &models_dir.join(crate::hosted::MODEL_ID),
+                    &crate::hosted::configured_origin(),
+                    Arc::new(crate::secrets::KeyringBackend),
+                )
+                .map_err(|e| anyhow::anyhow!("fazer.ai account: {e}"))?,
+            ));
+            sync_hosted(
+                &mut available_models,
+                crate::hosted::lists_voice(hosted_account.is_listed()),
+            );
+        }
 
         for model in load_cached_huggingface_models(&models_dir) {
             available_models.entry(model.id.clone()).or_insert(model);
@@ -1301,6 +1304,15 @@ pub(crate) fn resolve_selection(models: &HashMap<String, ModelInfo>, selected: &
         .unwrap_or_default()
 }
 
+/// Entries the Hugging Face cache never brings back: the fazer.ai voice and
+/// the remote engine, whose presence follows their own state.
+fn cache_excludes(model: &ModelInfo) -> bool {
+    matches!(
+        model.engine_type,
+        EngineType::FazerAiHosted | EngineType::OpenAiCompatible
+    ) || is_protected_dir(&model.id)
+}
+
 fn load_cached_huggingface_models(models_dir: &Path) -> Vec<ModelInfo> {
     let mut models = Vec::new();
     if let Ok(json) = fs::read_to_string(models_dir.join(HF_MODELS_FILE)) {
@@ -1310,6 +1322,9 @@ fn load_cached_huggingface_models(models_dir: &Path) -> Vec<ModelInfo> {
                 added
                     .into_iter()
                     .filter(|m| m.engine_type != EngineType::Piper)
+                    // The fazer.ai voice and the remote engine are listed
+                    // from their own state, never from this cache.
+                    .filter(|m| !cache_excludes(m))
                     // Hugging Face import is not offered in the UI, so only keep
                     // models the user already has on disk.
                     .filter(|m| model_files_present(models_dir, m))
@@ -1604,5 +1619,29 @@ mod huggingface_tests {
             .collect();
         fs::remove_dir_all(&dir).unwrap();
         assert_eq!(ids, vec!["hf-me--kokoro"]);
+    }
+
+    /// A cache edited by hand cannot list the fazer.ai voice: whether it is
+    /// listed follows the build and the account, not this file.
+    #[test]
+    fn the_cache_never_brings_back_the_fazer_ai_voice() {
+        let dir = std::env::temp_dir().join(format!("parrot-hf-hosted-{}", std::process::id()));
+        fs::create_dir_all(dir.join(crate::hosted::MODEL_ID)).unwrap();
+        let mut hosted = hosted_entry();
+        hosted.is_downloaded = false;
+        let mut renamed = hosted_entry();
+        renamed.id = "hf-me--hosted".to_string();
+        fs::write(
+            dir.join(HF_MODELS_FILE),
+            serde_json::to_string(&vec![hosted, renamed]).unwrap(),
+        )
+        .unwrap();
+        let loaded = load_cached_huggingface_models(&dir);
+        fs::remove_dir_all(&dir).unwrap();
+        assert!(
+            loaded.is_empty(),
+            "{:?}",
+            loaded.iter().map(|m| &m.id).collect::<Vec<_>>()
+        );
     }
 }

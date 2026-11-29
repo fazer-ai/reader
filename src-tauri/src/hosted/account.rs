@@ -276,6 +276,9 @@ impl HostedAccount {
         let (cancel_tx, cancel_rx) = tokio::sync::oneshot::channel();
         let seq = self.sign_in_seq.fetch_add(1, Ordering::SeqCst) + 1;
         {
+            // The slot changes under the file lock, where a sign-in commits:
+            // a commit and a cancel or newer sign-in never interleave.
+            let _file = self.file_lock.lock().unwrap_or_else(|p| p.into_inner());
             let mut slot = self.sign_in.lock().unwrap_or_else(|p| p.into_inner());
             // A newer sign-in replaces one still waiting.
             if let Some((_, previous)) = slot.replace((seq, cancel_tx)) {
@@ -364,7 +367,11 @@ impl HostedAccount {
         {
             let account = token_account.clone();
             let refresh = issued.refresh_token.clone();
-            self.keychain(move |s| s.set(&account, &refresh)).await?;
+            if let Err(e) = self.keychain(move |s| s.set(&account, &refresh)).await {
+                self.discard_issued(&issued.refresh_token, Some(&token_account))
+                    .await;
+                return Err(e);
+            }
         }
         let origin = self.gateway.origin().to_string();
         // Checked again under the file lock, where a sign-out clears the
@@ -419,6 +426,8 @@ impl HostedAccount {
     }
 
     pub fn cancel_sign_in(&self) {
+        // Under the file lock, like a commit (see `sign_in`).
+        let _file = self.file_lock.lock().unwrap_or_else(|p| p.into_inner());
         if let Some((_, cancel)) = self
             .sign_in
             .lock()
@@ -445,19 +454,16 @@ impl HostedAccount {
     /// [`HostedAccount::finish_sign_out`].
     pub async fn forget_session(&self) -> Result<Option<String>, HostedError> {
         self.cancel_sign_in();
-        let mut cached = self.token.lock().await;
-        *cached = None;
-        let session = self.update_state(|state| {
-            let session = state.session.take();
-            if let Some(s) = &session {
-                state.stale_token_accounts.push(s.token_account.clone());
-            }
-            session
-        })?;
-        drop(cached);
-        Ok(session
-            .filter(|s| s.origin == self.gateway.origin())
-            .map(|s| s.token_account))
+        // Not behind the token mutex: a renewal in flight holds it across a
+        // request. The cached token names its session, so once the session
+        // is gone no call can use it (`bound_access_token` checks).
+        let session = self.update_state(|state| state.session.take())?;
+        if let Ok(mut cached) = self.token.try_lock() {
+            *cached = None;
+        }
+        // A session of another gateway is not revoked from here, but its
+        // token is still deleted.
+        Ok(session.map(|s| s.token_account))
     }
 
     /// The other half: reads the refresh token, revokes the device at the
@@ -473,6 +479,9 @@ impl HostedAccount {
                 Ok(None) => {}
                 Err(e) => log::warn!("Could not read the fazer.ai sign-in to revoke it: {e}"),
             }
+            // Only now on the shared retry list, so no cleanup deletes it
+            // before it is revoked.
+            let _ = self.update_state(|state| state.stale_token_accounts.push(account));
         }
         self.clean_stale_tokens().await;
     }
@@ -503,6 +512,10 @@ impl HostedAccount {
         };
         match self.gateway.refresh(&refresh).await {
             Ok(grant) => {
+                // The session may have ended during the request.
+                if self.session().map(|s| s.token_account) != Some(session.token_account.clone()) {
+                    return Err(HostedError::SignedOut);
+                }
                 *cached = Some(CachedToken {
                     token_account: session.token_account.clone(),
                     access_token: grant.access_token.clone(),
@@ -638,8 +651,12 @@ impl HostedAccount {
     }
 }
 
+/// Longest access token lifetime trusted from the gateway (it issues 15
+/// minutes): a larger or absurd value never overflows the clock.
+const MAX_TOKEN_LIFETIME: Duration = Duration::from_secs(24 * 60 * 60);
+
 fn renew_at(expires_in: u64) -> Instant {
-    let lifetime = Duration::from_secs(expires_in);
+    let lifetime = Duration::from_secs(expires_in).min(MAX_TOKEN_LIFETIME);
     Instant::now() + lifetime.saturating_sub(TOKEN_MARGIN)
 }
 
@@ -1273,6 +1290,44 @@ mod tests {
                 .unwrap_err(),
             HostedError::SignedOut
         );
+    }
+
+    #[test]
+    fn an_absurd_token_lifetime_does_not_overflow() {
+        let at = renew_at(u64::MAX);
+        assert!(at <= Instant::now() + MAX_TOKEN_LIFETIME);
+    }
+
+    #[tokio::test]
+    async fn a_keychain_that_fails_on_write_revokes_what_was_issued() {
+        let tmp = tempfile::tempdir().unwrap();
+        let server = fake_gateway(Arc::new(std::sync::atomic::AtomicBool::new(true)));
+        let account = HostedAccount::new(
+            &tmp.path().join("x"),
+            &server.origin,
+            Arc::new(FailingBackend),
+        )
+        .unwrap();
+        let _ = account
+            .sign_in(browser("good"), &page(), "Mac", SIGN_IN_TIMEOUT)
+            .await;
+        assert!(server
+            .paths()
+            .iter()
+            .any(|p| p == "POST /api/v1/auth/revoke"));
+    }
+
+    #[tokio::test]
+    async fn a_sign_out_does_not_wait_for_a_renewal_in_flight() {
+        let f = fixture();
+        signed_in(&f).await;
+        // A renewal holds the token mutex across its request.
+        let _held = f.account.token.lock().await;
+        let forgotten = tokio::time::timeout(Duration::from_secs(2), f.account.forget_session())
+            .await
+            .expect("sign-out waited for the token mutex");
+        assert!(forgotten.unwrap().is_some());
+        assert_eq!(f.account.status().state, AccountState::SignedOut);
     }
 
     #[test]

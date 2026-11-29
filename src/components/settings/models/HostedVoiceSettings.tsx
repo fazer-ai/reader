@@ -97,15 +97,18 @@ export const HostedVoiceSettings: React.FC = () => {
   }, []);
 
   const loadAccount = useCallback(async () => {
+    const asked = generation.current;
     try {
       const result = await commands.getHostedAccount();
+      // A session change while it was asked: the newer read wins.
+      if (asked !== generation.current) return null;
       if (result.status === "ok") {
         setAccount(result.data);
         return result.data;
       }
       setError(failure(result.error));
     } catch (err) {
-      setError(failure(err));
+      if (asked === generation.current) setError(failure(err));
     }
     return null;
   }, []);
@@ -252,7 +255,10 @@ export const HostedVoiceSettings: React.FC = () => {
   const balance = usage ? balanceView(usage) : null;
   const inUse = currentModel === HOSTED_MODEL_ID;
   const signingIn = busy === "signIn" || account?.signing_in === true;
-  const selectedVoice = account?.voice ?? voices[0]?.id ?? null;
+  // A chosen voice the gateway no longer offers shows as its first one, the
+  // voice reads use then.
+  const selectedVoice =
+    voices.find((v) => v.id === account?.voice)?.id ?? voices[0]?.id ?? null;
 
   const renderBalance = () => {
     if (!balance) {
@@ -319,13 +325,11 @@ export const HostedVoiceSettings: React.FC = () => {
         )}
         {balance.subscriptionState === "canceling" && (
           <p className="text-sm text-text/70">
-            {t(`${HV}.subscription.canceling`, {
-              date: formatDate(
-                usage?.subscription?.currentPeriodEnd
-                  ? new Date(usage.subscription.currentPeriodEnd)
-                  : null,
-              ),
-            })}
+            {balance.subscriptionEndsAt
+              ? t(`${HV}.subscription.canceling`, {
+                  date: formatDate(balance.subscriptionEndsAt),
+                })
+              : t(`${HV}.subscription.cancelingNoDate`)}
           </p>
         )}
         {balance.subscriptionState === "pastDue" && (
@@ -470,16 +474,18 @@ export const HostedVoiceSettings: React.FC = () => {
         </p>
       )}
 
-      {signedIn && (
+      {(signedIn || account?.state === "expired") && (
         <div className="flex items-center gap-2">
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => void refreshAll()}
-            disabled={busy !== null}
-          >
-            {t(`${HV}.refresh`)}
-          </Button>
+          {signedIn && (
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => void refreshAll()}
+              disabled={busy !== null}
+            >
+              {t(`${HV}.refresh`)}
+            </Button>
+          )}
           <Button
             variant="danger-ghost"
             size="sm"

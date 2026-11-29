@@ -287,7 +287,8 @@
         },
         "subscription": {
           "canceling": "Sua assinatura termina em {{date}}.",
-          "pastDue": "O pagamento da assinatura não foi aprovado. Atualize o cartão em Gerenciar assinatura."
+          "pastDue": "O pagamento da assinatura não foi aprovado. Atualize o cartão em Gerenciar assinatura.",
+          "cancelingNoDate": "Sua assinatura termina no fim do período pago."
         },
         "subscribe": "Assinar",
         "manage": "Gerenciar assinatura",

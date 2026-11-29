@@ -94,6 +94,22 @@ describe("balance", () => {
     expect(view.remainingMinutes).toBe(9);
   });
 
+  test("a malformed date is no date", () => {
+    const view = balanceView(
+      usage({
+        resetsAt: "not a date",
+        subscription: {
+          status: "active",
+          currentPeriodEnd: "garbage",
+          cancelAtPeriodEnd: true,
+        },
+      }),
+    );
+    expect(view.resetsAt).toBe(null);
+    expect(view.subscriptionEndsAt).toBe(null);
+    expect(view.subscriptionState).toBe("canceling");
+  });
+
   test("subscription states", () => {
     const sub = (status: string, cancelAtPeriodEnd = false) =>
       balanceView(

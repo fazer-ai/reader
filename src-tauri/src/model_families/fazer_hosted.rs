@@ -134,9 +134,19 @@ impl SpeechEngine for HostedEngine {
         outcome.map_err(|e| match hosted_failure(&e) {
             Some(HostedError::Gateway(400)) => {
                 // The gateway's model or voice may have changed: ask again
-                // on the next read.
+                // on the next read, and drop a chosen voice it no longer
+                // offers, so the next read takes its first one.
                 self.account.forget_model_id();
                 self.inner = None;
+                let account = Arc::clone(&self.account);
+                tauri::async_runtime::block_on(async move {
+                    if let (Some(chosen), Ok(voices)) = (account.voice(), account.voices().await) {
+                        if !voices.iter().any(|v| v.id == chosen) {
+                            log::info!("The fazer.ai voice {chosen} is no longer offered");
+                            let _ = account.set_voice("");
+                        }
+                    }
+                });
                 HostedError::Gateway(400).read_message()
             }
             Some(HostedError::SessionExpired) => HostedError::SessionExpired.read_message(),
@@ -310,6 +320,28 @@ mod tests {
             })
             .collect();
         assert_eq!(voices, vec!["\"ryan\"", "\"ana\""]);
+    }
+
+    #[test]
+    fn a_voice_the_gateway_dropped_is_forgotten() {
+        let server = gateway(|r| {
+            if r.body.contains("\"voice\":\"gone\"") {
+                Reply::json(
+                    400,
+                    json!({"error":{"code":"voice_not_found","type":"x","message":"m"}}),
+                )
+            } else {
+                Reply::bytes(200, "audio/pcm", pcm_second())
+            }
+        });
+        let (_dir, account) = signed_in_account(&server.origin);
+        let account = Arc::new(account);
+        account.set_voice("gone").unwrap();
+        let mut engine = HostedEngine::new(Arc::clone(&account));
+        assert!(read(&mut engine).is_err());
+        assert_eq!(account.voice(), None);
+        // The next read takes the gateway's first voice.
+        read(&mut engine).unwrap();
     }
 
     #[test]

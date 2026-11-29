@@ -241,6 +241,10 @@ test.describe("fazer.ai voice", () => {
     await expect(
       section(page).getByRole("button", { name: "Sign in again" }),
     ).toBeVisible();
+    // Signing out stays possible, to leave the expired session.
+    await expect(
+      section(page).getByRole("button", { name: "Sign out" }),
+    ).toBeVisible();
     const calls = await invokeCalls(page);
     expect(calls.map((c) => c.cmd)).not.toContain("get_hosted_usage");
   });

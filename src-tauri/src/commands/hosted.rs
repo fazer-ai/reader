@@ -27,13 +27,26 @@ fn internal(e: impl ToString) -> UiError {
     HostedError::Internal(e.to_string()).into()
 }
 
-/// Only an https page is opened (Stripe's), or plain http on a loopback
-/// host for a development gateway.
-fn openable(url: &str) -> Result<(), HostedError> {
+/// Only Stripe's pages (Checkout, the portal) or the gateway's own are
+/// opened, over https. Plain http on a loopback host only in a debug build,
+/// for a development gateway.
+fn openable(url: &str, gateway_origin: &str) -> Result<(), HostedError> {
     let parsed = reqwest::Url::parse(url).map_err(|_| HostedError::BadResponse)?;
+    let host = parsed.host_str().unwrap_or("").to_ascii_lowercase();
+    let gateway_host = reqwest::Url::parse(gateway_origin)
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_ascii_lowercase));
+    let trusted_host = host == "stripe.com"
+        || host.ends_with(".stripe.com")
+        || Some(&host) == gateway_host.as_ref();
     match parsed.scheme() {
-        "https" => Ok(()),
-        "http" if crate::model_families::remote_config::is_loopback(&parsed) => Ok(()),
+        "https" if trusted_host => Ok(()),
+        "http"
+            if cfg!(debug_assertions)
+                && crate::model_families::remote_config::is_loopback(&parsed) =>
+        {
+            Ok(())
+        }
         _ => Err(HostedError::BadResponse),
     }
 }
@@ -183,8 +196,9 @@ pub fn set_hosted_voice(app: AppHandle, voice: String) -> Result<AccountStatus, 
 #[tauri::command]
 #[specta::specta]
 pub async fn open_hosted_checkout(app: AppHandle) -> Result<(), UiError> {
-    let url = account()?.checkout_url().await?;
-    openable(&url)?;
+    let account = account()?;
+    let url = account.checkout_url().await?;
+    openable(&url, account.gateway().origin())?;
     open_in_browser(&app, &url).map_err(internal)
 }
 
@@ -192,8 +206,9 @@ pub async fn open_hosted_checkout(app: AppHandle) -> Result<(), UiError> {
 #[tauri::command]
 #[specta::specta]
 pub async fn open_hosted_portal(app: AppHandle) -> Result<(), UiError> {
-    let url = account()?.portal_url().await?;
-    openable(&url)?;
+    let account = account()?;
+    let url = account.portal_url().await?;
+    openable(&url, account.gateway().origin())?;
     open_in_browser(&app, &url).map_err(internal)
 }
 
@@ -210,11 +225,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_https_pages_are_opened() {
-        assert!(openable("https://checkout.stripe.com/c/pay/x").is_ok());
-        assert!(openable("http://127.0.0.1:12111/portal").is_ok());
-        assert!(openable("http://evil.example.com/").is_err());
-        assert!(openable("file:///etc/passwd").is_err());
-        assert!(openable("javascript:alert(1)").is_err());
+    fn only_stripe_and_gateway_pages_are_opened() {
+        let gw = "https://reader.fazer.ai";
+        assert!(openable("https://checkout.stripe.com/c/pay/x", gw).is_ok());
+        assert!(openable("https://billing.stripe.com/p/session/x", gw).is_ok());
+        assert!(openable("https://reader.fazer.ai/settings/reader", gw).is_ok());
+        assert!(openable("https://evil.example.com/", gw).is_err());
+        assert!(openable("https://stripe.com.evil.example/", gw).is_err());
+        assert!(openable("http://checkout.stripe.com/", gw).is_err());
+        assert!(openable("http://evil.example.com/", gw).is_err());
+        assert!(openable("file:///etc/passwd", gw).is_err());
+        assert!(openable("javascript:alert(1)", gw).is_err());
+        // Tests are a debug build: a local Stripe mock is allowed there.
+        assert!(openable("http://127.0.0.1:12111/portal", gw).is_ok());
     }
 }

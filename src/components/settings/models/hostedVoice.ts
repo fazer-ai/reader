@@ -18,6 +18,8 @@ export interface BalanceView {
   /** Minutes of the community credit while it stands, else 0. */
   creditMinutes: number;
   resetsAt: Date | null;
+  /** End of the paid period, for a subscription that ends there. */
+  subscriptionEndsAt: Date | null;
   subscriptionState: SubscriptionState;
   /** Stripe Checkout can be opened (no open subscription). */
   canSubscribe: boolean;
@@ -31,7 +33,8 @@ const ORIGINS: BalanceOrigin[] = ["paid_plan", "plan", "community_credit"];
 const ENDED = new Set(["canceled", "incomplete_expired"]);
 const OWING = new Set(["past_due", "unpaid", "incomplete"]);
 
-const date = (value: string | null | undefined): Date | null => {
+/** A date from the gateway, or null when it is missing or not a date. */
+export const parseDate = (value: string | null | undefined): Date | null => {
   if (!value) return null;
   const parsed = new Date(value);
   return Number.isNaN(parsed.getTime()) ? null : parsed;
@@ -64,7 +67,8 @@ export function balanceView(usage: Usage): BalanceView {
       credit && credit.state === "active"
         ? Math.floor((credit.seconds ?? 0) / 60)
         : 0,
-    resetsAt: date(usage.resetsAt),
+    resetsAt: parseDate(usage.resetsAt),
+    subscriptionEndsAt: parseDate(subscription?.currentPeriodEnd),
     subscriptionState,
     canSubscribe: !open,
     canManage: subscription !== null,

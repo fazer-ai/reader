@@ -287,7 +287,8 @@
         },
         "subscription": {
           "canceling": "Your subscription ends on {{date}}.",
-          "pastDue": "The subscription payment did not go through. Update your card in Manage subscription."
+          "pastDue": "The subscription payment did not go through. Update your card in Manage subscription.",
+          "cancelingNoDate": "Your subscription ends at the end of the paid period."
         },
         "subscribe": "Subscribe",
         "manage": "Manage subscription",

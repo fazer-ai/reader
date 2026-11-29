@@ -387,8 +387,10 @@ impl ModelManager {
     /// List or drop the hosted voice to match the account's session.
     /// Returns whether the model list changed.
     pub fn refresh_hosted(&self) -> bool {
-        let listed = crate::hosted::installed().is_some_and(|a| a.is_listed());
+        // Read under the model list lock, so a sign-in and a sign-out that
+        // refresh at once cannot leave the list on a stale answer.
         let mut models = self.available_models.lock().unwrap();
+        let listed = crate::hosted::installed().is_some_and(|a| a.is_listed());
         sync_hosted(&mut models, listed)
     }
 

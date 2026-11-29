@@ -1,0 +1,332 @@
+import { afterEach, describe, expect, test } from "bun:test";
+import {
+  cpSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { createHash } from "node:crypto";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import {
+  findResources,
+  parseArgs,
+  parseSums,
+  unpack,
+  verifyResources,
+  VerifyError,
+} from "../../scripts/release/verify-bundle";
+
+const root = resolve(import.meta.dir, "../..");
+const dirs: string[] = [];
+afterEach(() => {
+  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true });
+});
+
+const source = {
+  file: "espeak-ng-1.51.tar.gz",
+  url: "https://example.invalid/espeak.tar.gz",
+};
+const sourceBytes = Buffer.from("source archive");
+const data = JSON.parse(
+  readFileSync(join(root, "licenses/espeak-ng-data/source.json"), "utf8"),
+);
+const dataBytes = Buffer.from("data source archive");
+const ASSET = "fazer-ai-reader_1.0.0_aarch64-apple-darwin_gpl-sources.tar";
+const appLicense = readFileSync(join(root, "LICENSE"), "utf8");
+const onnxLicense = readFileSync(
+  join(root, "licenses/onnxruntime/1.23.2/LICENSE"),
+  "utf8",
+);
+
+/** A fake unpacked installer: real espeak-ng-data, generated notices, and a
+ *  fake espeak-ng with its license files and provenance. */
+function fakeInstaller() {
+  const dir = mkdtempSync(join(tmpdir(), "verify-"));
+  dirs.push(dir);
+  const resources = join(dir, "Contents/Resources/resources");
+  mkdirSync(join(resources, "espeak-ng"), { recursive: true });
+  cpSync(
+    join(root, "src-tauri/resources/espeak-ng-data"),
+    join(resources, "espeak-ng-data"),
+    {
+      recursive: true,
+    },
+  );
+  // The notices the build generated, and the copy the installer carries.
+  const noticesText = `fazer.ai reader: third-party software notices\n${appLicense}\neSpeak NG data\nMPL-2.0 crates\nONNX Runtime 1.23.2\n${onnxLicense}\nRust crates compiled\n`;
+  const notices = join(dir, "generated-THIRD-PARTY-NOTICES.txt");
+  writeFileSync(notices, noticesText);
+  writeFileSync(join(resources, "THIRD-PARTY-NOTICES.txt"), noticesText);
+  const espeak = join(resources, "espeak-ng");
+  for (const f of ["espeak-ng", "libespeak-ng.1.dylib"]) {
+    writeFileSync(join(espeak, f), "");
+  }
+  for (const f of [
+    "COPYING",
+    "COPYING.APACHE",
+    "COPYING.BSD2",
+    "COPYING.UCD",
+  ]) {
+    cpSync(join(root, "licenses/espeak-ng", f), join(espeak, f));
+  }
+  writeFileSync(
+    join(espeak, "SOURCE.txt"),
+    `Source: https://github.com/fazer-ai/reader/releases/download/v1.0.0/${ASSET}\n`,
+  );
+  const digest = `sha256:${createHash("sha256").update(sourceBytes).digest("hex")}`;
+  writeFileSync(
+    join(espeak, "PROVENANCE.json"),
+    JSON.stringify({
+      origin: "homebrew",
+      components: [
+        {
+          name: "eSpeak NG",
+          license: "GPL-3.0-or-later",
+          files: ["espeak-ng", "libespeak-ng.1.dylib"],
+          origin: "homebrew",
+          package: "espeak-ng",
+          packageVersion: "1.52.0",
+          upstreamVersion: "1.52.0",
+          recipe: "r",
+          sources: [{ ...source, digest }],
+        },
+      ],
+    }),
+  );
+  const sources = join(dir, ASSET);
+  mkdirSync(sources);
+  writeFileSync(join(sources, source.file), sourceBytes);
+  writeFileSync(join(sources, data.file), dataBytes);
+  const dataDigest = createHash("sha256").update(dataBytes).digest("hex");
+  return { dir, resources, sources, dataDigest, notices };
+}
+
+const runs = { code: 0, out: "t'EstSy\n" };
+const ok = { run: () => runs, resolvable: async () => true };
+/** The data source digest the fake archive carries, in place of the real one. */
+const withData = (f: { dataDigest: string; notices: string }) => ({
+  ...ok,
+  notices: f.notices,
+  dataSource: { ...data, digest: `sha256:${f.dataDigest}` },
+});
+
+describe("verify-bundle", () => {
+  test("a complete installer passes, with sources attached or reachable", async () => {
+    const f = fakeInstaller();
+    expect(findResources(f.dir)).toBe(f.resources);
+    await verifyResources(f.resources, { ...withData(f), sources: f.sources });
+    await verifyResources(f.resources, ok);
+  });
+
+  test("each missing piece fails", async () => {
+    const cases: Array<
+      [string, (f: ReturnType<typeof fakeInstaller>) => object | void]
+    > = [
+      ["notices", (f) => rmSync(join(f.resources, "THIRD-PARTY-NOTICES.txt"))],
+      [
+        "ONNX notices",
+        (f) => writeFileSync(join(f.resources, "THIRD-PARTY-NOTICES.txt"), "x"),
+      ],
+      [
+        "data",
+        (f) =>
+          writeFileSync(join(f.resources, "espeak-ng-data/pt_dict"), "changed"),
+      ],
+      ["COPYING", (f) => rmSync(join(f.resources, "espeak-ng/COPYING"))],
+      [
+        "COPYING.BSD2 missing",
+        (f) => rmSync(join(f.resources, "espeak-ng/COPYING.BSD2")),
+      ],
+      [
+        "COPYING changed",
+        (f) =>
+          writeFileSync(join(f.resources, "espeak-ng/COPYING"), "not the GPL"),
+      ],
+      [
+        "ONNX MIT text removed, heading kept",
+        (f) => {
+          const path = join(f.resources, "THIRD-PARTY-NOTICES.txt");
+          writeFileSync(
+            path,
+            readFileSync(path, "utf8").replace(onnxLicense, ""),
+          );
+        },
+      ],
+      [
+        "app license missing from the notices",
+        (f) => {
+          for (const path of [
+            join(f.resources, "THIRD-PARTY-NOTICES.txt"),
+            f.notices,
+          ])
+            writeFileSync(
+              path,
+              readFileSync(path, "utf8").replace(appLicense, ""),
+            );
+        },
+      ],
+      [
+        "uncovered lib",
+        (f) => writeFileSync(join(f.resources, "espeak-ng/libx.dylib"), ""),
+      ],
+      ["source file", (f) => rmSync(join(f.sources, source.file))],
+      [
+        "source digest",
+        (f) => writeFileSync(join(f.sources, source.file), "other"),
+      ],
+      ["data source", (f) => rmSync(join(f.sources, data.file))],
+      [
+        "data source digest",
+        (f) => writeFileSync(join(f.sources, data.file), "other"),
+      ],
+      [
+        "SOURCE.txt names another build's asset",
+        (f) =>
+          writeFileSync(
+            join(f.resources, "espeak-ng/SOURCE.txt"),
+            "Source: https://github.com/fazer-ai/reader/releases/download/v1.0.0/fazer-ai-reader_1.0.0_x86_64-pc-windows-msvc_gpl-sources.tar\n",
+          ),
+      ],
+    ];
+    for (const [name, breakIt] of cases) {
+      const f = fakeInstaller();
+      breakIt(f);
+      await expect(
+        verifyResources(f.resources, { ...withData(f), sources: f.sources }),
+        name,
+      ).rejects.toThrow();
+    }
+    const f = fakeInstaller();
+    await expect(
+      verifyResources(f.resources, { ...ok, resolvable: async () => false }),
+    ).rejects.toThrow(VerifyError);
+    await expect(
+      verifyResources(f.resources, {
+        ...ok,
+        run: () => ({ code: 1, out: "" }),
+      }),
+    ).rejects.toThrow(VerifyError);
+  });
+
+  test("the checksum manifest is read with LF or CRLF line endings", () => {
+    const line = `${"a".repeat(64)}  cmn_dict`;
+    expect(parseSums(`${line}\n`)).toEqual([["a".repeat(64), "cmn_dict"]]);
+    expect(parseSums(`${line}\r\n${line}\r\n`)).toEqual([
+      ["a".repeat(64), "cmn_dict"],
+      ["a".repeat(64), "cmn_dict"],
+    ]);
+  });
+
+  test("the eSpeak NG data tree is checked out byte for byte on every OS", () => {
+    for (const path of [
+      "src-tauri/resources/espeak-ng-data/pt_dict",
+      "src-tauri/resources/espeak-ng-data/lang/roa/pt-BR",
+      "licenses/espeak-ng-data/SHA256SUMS",
+    ]) {
+      const out = Bun.spawnSync(["git", "check-attr", "text", "--", path], {
+        cwd: root,
+      }).stdout.toString();
+      expect(out.trim()).toBe(`${path}: text: unset`);
+    }
+  });
+
+  test("an updater .app.tar.gz is unpacked and verified like the .app", async () => {
+    const f = fakeInstaller();
+    const archive = join(f.dir, "fazer.ai reader.app.tar.gz");
+    const made = Bun.spawnSync([
+      "tar",
+      "-czf",
+      archive,
+      "-C",
+      f.dir,
+      "Contents",
+    ]);
+    expect(made.exitCode).toBe(0);
+    const { dir, cleanup } = unpack(archive);
+    try {
+      const resources = findResources(dir);
+      expect(resources).not.toBeNull();
+      await verifyResources(resources!, { ...withData(f), sources: f.sources });
+    } finally {
+      cleanup();
+    }
+  });
+
+  test("findResources does not follow symlinks (a DMG links /Applications)", () => {
+    const f = fakeInstaller();
+    const mount = join(f.dir, "mount");
+    mkdirSync(mount);
+    symlinkSync(f.resources, join(mount, "Applications"));
+    expect(findResources(mount)).toBeNull();
+  });
+});
+
+describe("verify-bundle CLI arguments", () => {
+  test("one or many installers, with or without --sources", () => {
+    expect(parseArgs(["a.deb"])).toEqual({ artifacts: ["a.deb"] });
+    expect(parseArgs(["a.deb", "b.rpm"])).toEqual({
+      artifacts: ["a.deb", "b.rpm"],
+    });
+    expect(parseArgs(["a.deb", "--sources", "s.tar", "b.rpm"])).toEqual({
+      artifacts: ["a.deb", "b.rpm"],
+      sources: "s.tar",
+    });
+    expect(
+      parseArgs([
+        "--appimage-sources",
+        "x.tar",
+        "a.AppImage",
+        "--sources",
+        "s.tar",
+      ]),
+    ).toEqual({
+      artifacts: ["a.AppImage"],
+      sources: "s.tar",
+      appimageSources: "x.tar",
+    });
+    expect(parseArgs(["a.deb", "--notices", "n.txt"])).toEqual({
+      artifacts: ["a.deb"],
+      notices: "n.txt",
+    });
+  });
+
+  test("a flag without a value, or no installer, fails", () => {
+    expect(() => parseArgs(["a.deb", "--sources"])).toThrow(VerifyError);
+    expect(() => parseArgs(["--sources", "--appimage-sources", "x"])).toThrow(
+      VerifyError,
+    );
+    expect(() => parseArgs(["--sources", "s.tar"])).toThrow(VerifyError);
+    expect(() => parseArgs([])).toThrow(VerifyError);
+  });
+
+  test("the CLI verifies a single installer given without --sources", () => {
+    const f = fakeInstaller();
+    const result = Bun.spawnSync(
+      ["bun", join(root, "scripts/release/verify-bundle.ts"), f.dir],
+      { stderr: "pipe", env: { ...process.env, VERIFY_BUNDLE_OFFLINE: "1" } },
+    );
+    // Without --sources the source URLs must answer, which the offline
+    // switch refuses: the CLI got as far as checking the installer.
+    expect(result.stderr.toString()).toContain("does not answer");
+    expect(result.stderr.toString()).not.toContain("usage");
+  });
+
+  test("the CLI fails on an AppImage without --appimage-sources", () => {
+    const result = Bun.spawnSync(
+      [
+        "bun",
+        join(root, "scripts/release/verify-bundle.ts"),
+        "x.AppImage",
+        "--sources",
+        "s.tar",
+      ],
+      { stderr: "pipe" },
+    );
+    expect(result.exitCode).not.toBe(0);
+    expect(result.stderr.toString()).toContain("--appimage-sources");
+  });
+});

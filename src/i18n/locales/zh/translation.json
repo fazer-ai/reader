@@ -487,6 +487,11 @@
         "description": "查看源代码并贡献",
         "button": "在 GitHub 上查看"
       },
+      "licenses": {
+        "title": "许可证",
+        "description": "fazer.ai reader 采用 MIT 许可证发布。它附带 eSpeak NG 和 pcaudiolib (GPL-3.0-or-later)，并会下载 Kokoro 语音模型 (Apache-2.0)。",
+        "button": "查看许可证"
+      },
       "supportDevelopment": {
         "title": "支持开发",
         "description": "帮助我们继续开发 fazer.ai reader",

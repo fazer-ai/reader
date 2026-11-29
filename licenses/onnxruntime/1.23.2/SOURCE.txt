@@ -1,0 +1,3 @@
+ONNX Runtime 1.23.2, the version ort-sys 2.0.0-rc.11 links for every prebuilt target.
+LICENSE and ThirdPartyNotices.txt copied from onnxruntime-1.23.2-cp312-cp312-win_amd64.whl on PyPI (sha256 checked against PyPI).
+Source: https://github.com/microsoft/onnxruntime/tree/v1.23.2

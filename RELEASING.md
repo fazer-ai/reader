@@ -43,7 +43,7 @@ Release jobs use the environment named by the `RELEASE_ENVIRONMENT` repository v
    - reads the version and the commit SHA, and refuses a tag `v<version>` that already exists on another commit;
    - signs a probe with the updater key and verifies it against the public key in `tauri.conf.json` (Tauri CLI signs with a mismatched key and only warns);
    - creates a draft release targeting that exact SHA, refusing an existing release for the tag;
-   - builds every platform from that SHA and uploads the installers and their `.sig` files to the draft (the Linux AppImage is repacked without `libwayland-client.so` and signed again before upload, by `scripts/ci/tauri-linux.sh`);
+   - builds every platform from that SHA. tauri-action only builds: on Linux, `scripts/ci/tauri-linux.sh` repacks the AppImage without `libwayland-client.so` and with the notices of its libraries, then signs it again. Every final installer (DMG, `.app` and its updater archive, deb, rpm, AppImage, MSI, NSIS) passes `scripts/release/verify-bundle.ts`, and only then does the build upload, in this order: its source archives (named after what they hold, kept when already in the draft), a `<prefix>_sources.json` manifest mapping each installer to its sources, then the installers and their `.sig` files. See "Third-party sources" below;
    - in one job after every upload, makes `latest.json` from the uploaded assets, verifies each entry's installer type and signature against the uploaded bytes, and uploads it. If that job is rerun and the draft already has a `latest.json`, it regenerates the manifest with the same `pub_date`, and succeeds only when the bytes match and the installers verify.
 3. Make the repository public, if it is not yet. This is a manual decision.
 4. Run the **Publish release** workflow with the version. It:
@@ -51,12 +51,23 @@ Release jobs use the environment named by the `RELEASE_ENVIRONMENT` repository v
    - checks that the draft exists, targets an exact commit and has `latest.json`;
    - refuses a version that is not greater, by SemVer, than the current latest release, since publishing an older draft would move the feed backward;
    - downloads the draft's `latest.json` and the five installers it points at and verifies them again, right before publishing;
+   - checks that every installer in the draft has the source assets it points at (`scripts/release/release-manifest.ts check`);
    - publishes the draft as the latest release;
    - downloads `latest.json` with no token, as an installed app would, and requires it to be byte for byte the manifest it just verified, then downloads the macOS archive anonymously, checks its signature and checks that every feed URL answers without a token.
 
 Do not publish the draft from the GitHub UI: that skips the private-repository check and the smoke test.
 
 If the smoke test fails, the release is already published: turn it back into a draft in the GitHub UI so installed apps stop seeing it, and find out why an anonymous client cannot download it.
+
+## Third-party sources
+
+Every installer carries eSpeak NG (GPL-3.0-or-later), and the AppImage carries LGPL libraries (GStreamer, WebKitGTK, GTK). Their exact sources go to the release next to the installers:
+
+- `fazer-ai-reader_<version>_<target>_gpl-sources-<digest>.tar`: the eSpeak NG and pcaudiolib source archives of that build and the pinned source of the eSpeak NG data. `resources/espeak-ng/SOURCE.txt` in each installer points at it.
+- `fazer-ai-reader_<version>_<target>_appimage-sources-<digest>.tar` (Linux): the Ubuntu source packages of every library in the AppImage. `usr/share/doc/fazer-ai-reader/appimage/LIBRARIES.txt` inside the AppImage points at it.
+- `fazer-ai-reader_<version>_<target>_sources.json`: the build's target, the SHA-256 of each source archive, and, for each verified installer, its SHA-256 and the archives it points at.
+
+The tar is packed reproducibly (`scripts/ci/pack-sources.ts`) before any notice is written, and the digest in the name is the tar's own SHA-256 (`scripts/ci/source-asset.ts`), so a rerun with the same sources makes the same bytes and the same name and keeps the asset already in the draft, after checking its SHA-256. A rerun with different bytes, a formula revision in `PROVENANCE.json` included, adds a new asset, never replacing one an installer points at. An asset with the right name and other bytes stops the upload. The uploader refuses to change a release that is not a draft, and the Release and Publish release workflows share one concurrency group per repository, so a build rerun cannot change a draft while it is being checked and published. The Release workflow ends with a `check-sources` job, and the Publish release workflow runs the same check before publishing: every target of the release matrix has a manifest with each installer format it builds, each installer matches a name only its target produces and is claimed by one manifest, every installer is fully uploaded and has the SHA-256 its manifest recorded (GitHub's asset digest), and every installer points at one GPL sources archive (and an AppImage at one AppImage sources archive) recorded in its own target's manifest and fully uploaded with the SHA-256 recorded there.
 
 ## Caches
 

@@ -8,10 +8,10 @@ import {
   Info,
   Cpu,
   Lightbulb,
+  SlidersHorizontal,
   Sparkles,
 } from "lucide-react";
-import ParrotTextLogo from "./icons/ParrotTextLogo";
-import ParrotIcon from "./icons/ParrotIcon";
+import AppWordmark from "./icons/AppWordmark";
 import { useSettings } from "../hooks/useSettings";
 import { useOsType } from "../hooks/useOsType";
 import { formatKeyCombination, type OSType } from "../lib/utils/keyboard";
@@ -74,7 +74,7 @@ interface SectionConfig {
 export const SECTIONS_CONFIG = {
   general: {
     labelKey: "sidebar.general",
-    icon: ParrotIcon,
+    icon: SlidersHorizontal,
     component: GeneralSettings,
     enabled: () => true,
   },
@@ -142,7 +142,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   return (
     <div className="flex flex-col w-40 h-full border-e border-mid-gray/20 items-center px-2">
-      <ParrotTextLogo width={120} className="m-4" />
+      <AppWordmark className="m-4" />
       <div className="flex flex-col w-full items-center gap-1 pt-2 border-t border-mid-gray/20">
         {availableSections.map((section) => {
           const Icon = section.icon;

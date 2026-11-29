@@ -487,6 +487,11 @@
         "description": "Kaynak kodunu görüntüle ve katkıda bulun",
         "button": "GitHub'da Görüntüle"
       },
+      "licenses": {
+        "title": "Lisanslar",
+        "description": "fazer.ai reader MIT lisansı ile dağıtılır. eSpeak NG ve pcaudiolib (GPL-3.0-or-later) içerir ve Kokoro ses modelini (Apache-2.0) indirir.",
+        "button": "Lisansları görüntüle"
+      },
       "supportDevelopment": {
         "title": "Geliştirmeyi Destekle",
         "description": "fazer.ai reader'yi geliştirmeye devam etmemize yardımcı olun",

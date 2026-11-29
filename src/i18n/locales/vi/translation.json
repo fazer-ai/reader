@@ -487,6 +487,11 @@
         "description": "Xem mã nguồn và đóng góp",
         "button": "Xem trên GitHub"
       },
+      "licenses": {
+        "title": "Giấy phép",
+        "description": "fazer.ai reader được phát hành theo giấy phép MIT. Ứng dụng đi kèm eSpeak NG và pcaudiolib (GPL-3.0-or-later) và tải về mô hình giọng nói Kokoro (Apache-2.0).",
+        "button": "Xem giấy phép"
+      },
       "supportDevelopment": {
         "title": "Hỗ trợ phát triển",
         "description": "Giúp chúng tôi tiếp tục xây dựng fazer.ai reader",

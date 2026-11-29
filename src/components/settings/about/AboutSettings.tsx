@@ -8,6 +8,7 @@ import { Button } from "../../ui/Button";
 import { AppDataDirectory } from "../AppDataDirectory";
 import { AppLanguageSelector } from "../AppLanguageSelector";
 import { LogDirectory } from "../debug";
+import { SOURCE_CODE_URL, THIRD_PARTY_LICENSES_URL } from "@/lib/links";
 
 export const AboutSettings: React.FC = () => {
   const { t } = useTranslation();
@@ -48,9 +49,24 @@ export const AboutSettings: React.FC = () => {
           <Button
             variant="primary"
             size="md"
-            onClick={() => openUrl("https://github.com/rishiskhare/parrot")}
+            onClick={() => openUrl(SOURCE_CODE_URL)}
           >
             {t("settings.about.sourceCode.button")}
+          </Button>
+        </SettingContainer>
+
+        <SettingContainer
+          title={t("settings.about.licenses.title")}
+          description={t("settings.about.licenses.description")}
+          grouped={true}
+          layout="stacked"
+        >
+          <Button
+            variant="secondary"
+            size="md"
+            onClick={() => openUrl(THIRD_PARTY_LICENSES_URL)}
+          >
+            {t("settings.about.licenses.button")}
           </Button>
         </SettingContainer>
 

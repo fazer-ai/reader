@@ -22,6 +22,12 @@ permissions: {}
 # request dispatched from main can write to main's cache scope.
 cache-mode: none
 
+# Shared with "Publish release": a build rerun cannot change the draft while
+# it is being checked and published.
+concurrency:
+  group: release-${{ github.repository }}
+  cancel-in-progress: false
+
 jobs:
   prepare:
     runs-on: ubuntu-latest
@@ -286,3 +292,30 @@ jobs:
             "repos/$GITHUB_REPOSITORY/releases/assets/$id" > latest.uploaded.json
           cmp latest.json latest.uploaded.json
           echo "latest.json uploaded to the draft"
+
+  # Every installer in the draft has the source assets its SOURCE.txt and
+  # LIBRARIES.txt point at, by the manifest each build uploaded. The
+  # "Publish release" workflow runs the same check right before publishing.
+  check-sources:
+    needs: [prepare, create-release, publish-tauri]
+    runs-on: ubuntu-latest
+    permissions:
+      # Draft releases and their assets are only visible with write access.
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+          persist-credentials: false
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          no-cache: true
+
+      - name: Check every installer has its sources
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          RELEASE_ID: ${{ needs.create-release.outputs.release-id }}
+        run: bun scripts/release/release-manifest.ts check --repo "$GITHUB_REPOSITORY" --release-id "$RELEASE_ID"

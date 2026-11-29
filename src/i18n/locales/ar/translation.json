@@ -487,6 +487,11 @@
         "description": "عرض كود المصدر والمساهمة",
         "button": "عرض على GitHub"
       },
+      "licenses": {
+        "title": "التراخيص",
+        "description": "يُوزَّع fazer.ai reader بموجب ترخيص MIT. يتضمن eSpeak NG وpcaudiolib (GPL-3.0-or-later) ويُنزِّل نموذج الصوت Kokoro (Apache-2.0).",
+        "button": "عرض التراخيص"
+      },
       "supportDevelopment": {
         "title": "دعم التطوير",
         "description": "ساعدنا في مواصلة بناء fazer.ai reader",

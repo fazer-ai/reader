@@ -487,6 +487,11 @@
         "description": "Zobrazit zdrojový kód a přispět",
         "button": "Zobrazit na GitHubu"
       },
+      "licenses": {
+        "title": "Licence",
+        "description": "fazer.ai reader je šířen pod licencí MIT. Obsahuje eSpeak NG a pcaudiolib (GPL-3.0-or-later) a stahuje hlasový model Kokoro (Apache-2.0).",
+        "button": "Zobrazit licence"
+      },
       "supportDevelopment": {
         "title": "Podpořte vývoj",
         "description": "Pomozte nám pokračovat ve vývoji fazer.ai reader",

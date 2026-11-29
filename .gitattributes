@@ -1,0 +1,4 @@
+# The eSpeak NG data and its checksum manifest are verified byte for byte
+# against licenses/espeak-ng-data/SHA256SUMS: never convert line endings.
+src-tauri/resources/espeak-ng-data/** -text
+licenses/espeak-ng-data/SHA256SUMS -text

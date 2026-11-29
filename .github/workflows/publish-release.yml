@@ -3,8 +3,9 @@ name: "Publish release"
 # Takes the draft made by the Release workflow out of draft and checks the
 # published feed the way an installed app reads it: no token, no cookies.
 # Right before publishing it verifies the draft's latest.json and the five
-# installers it points at again, and refuses a version that is not newer
-# than the current latest release.
+# installers it points at again, checks that every installer has the source
+# assets it points at, and refuses a version that is not newer than the
+# current latest release.
 #
 # Installed apps download latest.json and the installers anonymously. While
 # the repository is private those downloads fail, so this workflow refuses to
@@ -21,8 +22,10 @@ permissions: {}
 
 cache-mode: none
 
+# One group per repository for building and publishing a release: a build
+# rerun cannot change the draft while it is being checked and published.
 concurrency:
-  group: publish-release
+  group: release-${{ github.repository }}
   cancel-in-progress: false
 
 jobs:
@@ -141,6 +144,19 @@ jobs:
           done < feed-assets.txt
           node scripts/release/verify-updater.mjs feed draft-assets/latest.json draft-assets "$VERSION" "$GITHUB_REPOSITORY"
           cp draft-assets/latest.json "$RUNNER_TEMP/verified-latest.json"
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          no-cache: true
+
+      # Every installer in the draft has the GPL and AppImage source assets
+      # its SOURCE.txt and LIBRARIES.txt point at (scripts/release/release-manifest.ts).
+      - name: Check every installer has its sources
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          RELEASE_ID: ${{ steps.draft.outputs.id }}
+        run: bun scripts/release/release-manifest.ts check --repo "$GITHUB_REPOSITORY" --release-id "$RELEASE_ID"
 
       - name: Publish the draft
         env:

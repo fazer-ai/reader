@@ -487,6 +487,11 @@
         "description": "Voir le code source et contribuer",
         "button": "Voir sur GitHub"
       },
+      "licenses": {
+        "title": "Licences",
+        "description": "fazer.ai reader est distribué sous licence MIT. Il inclut eSpeak NG et pcaudiolib (GPL-3.0-or-later) et télécharge le modèle de voix Kokoro (Apache-2.0).",
+        "button": "Voir les licences"
+      },
       "supportDevelopment": {
         "title": "Soutenir le développement",
         "description": "Aidez-nous à continuer à construire fazer.ai reader",

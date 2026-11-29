@@ -8,7 +8,7 @@ import {
 import { toast } from "sonner";
 import { commands } from "@/bindings";
 import { useSettingsStore } from "@/stores/settingsStore";
-import ParrotTextLogo from "../icons/ParrotTextLogo";
+import AppWordmark from "../icons/AppWordmark";
 import { Keyboard, Check, Loader2 } from "lucide-react";
 
 interface AccessibilityOnboardingProps {
@@ -175,7 +175,7 @@ const AccessibilityOnboarding: React.FC<AccessibilityOnboardingProps> = ({
   return (
     <div className="h-screen w-screen flex flex-col p-6 gap-6 items-center justify-center">
       <div className="flex flex-col items-center gap-2">
-        <ParrotTextLogo width={200} />
+        <AppWordmark size="lg" />
       </div>
 
       <div className="max-w-md w-full flex flex-col items-center gap-4">

@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
 # tauri-action runs this on Linux in place of `bun tauri`, as
 # `bash scripts/ci/tauri-linux.sh build <args>`. After the build it removes
-# libwayland-client.so from the AppImage and, when the build made updater
-# artifacts, signs the repacked AppImage again. tauri-action then uploads the
+# libwayland-client.so from the AppImage, writes the notices of every library
+# linuxdeploy copied into it (scripts/ci/appimage-licenses.ts), after packing
+# their sources into the appimage-sources release asset
+# (scripts/ci/source-asset.ts, which exports APPIMAGE_SOURCES_ASSET), and,
+# when the build made updater artifacts, signs the repacked AppImage again. tauri-action then uploads the
 # repacked bytes and puts that signature in latest.json, so the AppImage
 # people download and the one the in-app updater installs are the same file.
 set -euo pipefail
@@ -22,7 +25,9 @@ if [ -z "$appimage" ]; then
   exit 0
 fi
 
-echo "Repacking $appimage without libwayland-client.so"
+root="$(pwd)"
+main_binary="$(node -p "require('./src-tauri/tauri.conf.json').mainBinaryName")"
+echo "Repacking $appimage without libwayland-client.so, with its library notices"
 dir="$(cd "$(dirname "$appimage")" && pwd)"
 name="$(basename "$appimage")"
 (
@@ -31,6 +36,20 @@ name="$(basename "$appimage")"
   rm -rf squashfs-root
   "./$name" --appimage-extract > /dev/null
   find squashfs-root -name "libwayland-client.so*" -type f -print -delete
+
+  # Package, exact source and copyright of every bundled library. Fails
+  # when a library no Ubuntu package owns would ship. The sources tar is
+  # packed and named by its SHA-256 before the notices that point at it.
+  provenance="${RUNNER_TEMP:?}/gpl/appimage-provenance.json"
+  bun "$root/scripts/ci/appimage-licenses.ts" inventory squashfs-root "$provenance" \
+    --main-binary "$main_binary"
+  asset="$(bun "$root/scripts/ci/source-asset.ts" "$provenance" \
+    --kind appimage-sources --without-espeak-data \
+    --prefix "${SOURCE_ASSET_PREFIX:?}" \
+    --out-dir "${RUNNER_TEMP:?}/gpl" \
+    --env-out "${GITHUB_ENV:?}")"
+  bun "$root/scripts/ci/appimage-licenses.ts" notices squashfs-root "$provenance" \
+    --asset-url "${RELEASE_DOWNLOAD:?}/$asset"
 
   if [ "$(uname -m)" = "aarch64" ]; then tool_arch=aarch64; else tool_arch=x86_64; fi
   tool="appimagetool-${tool_arch}.AppImage"

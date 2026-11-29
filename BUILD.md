@@ -60,6 +60,8 @@ CMAKE_POLICY_VERSION_MINIMUM=3.5 bun run tauri dev
 bun run tauri build
 ```
 
+`tauri build` also runs `bun run notices`, which writes `src-tauri/resources/THIRD-PARTY-NOTICES.txt` with the licenses of the Rust crates, the ONNX Runtime build and the npm packages that ship for the target, so a local installer carries them too. A local build bundles only the eSpeak NG data (tracked in the repository, provenance in `licenses/espeak-ng-data/`). The `espeak-ng` program, its license texts and its source provenance are added by the CI bundle steps.
+
 No model download is required for development. On first launch, Parrot prompts the user to download the TTS model (~115 MB) automatically.
 
 ## Linting and Formatting

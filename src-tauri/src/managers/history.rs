@@ -17,7 +17,7 @@ fn history_file_name(now: DateTime<Utc>) -> String {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let seq = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     format!(
-        "parrot-{}-{:09}-{}.wav",
+        "fazer-ai-reader-{}-{:09}-{}.wav",
         now.timestamp(),
         now.timestamp_subsec_nanos(),
         seq
@@ -691,7 +691,7 @@ mod tests {
         assert_ne!(first, second);
         for name in [&first, &second] {
             assert!(
-                name.starts_with(&format!("parrot-{}-", now.timestamp())),
+                name.starts_with(&format!("fazer-ai-reader-{}-", now.timestamp())),
                 "{name}"
             );
             assert!(name.ends_with(".wav"), "{name}");

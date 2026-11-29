@@ -487,6 +487,11 @@
         "description": "ソースコードを見て貢献する",
         "button": "GitHubで見る"
       },
+      "licenses": {
+        "title": "ライセンス",
+        "description": "fazer.ai reader は MIT ライセンスで配布されています。eSpeak NG と pcaudiolib (GPL-3.0-or-later) を同梱し、音声モデル Kokoro (Apache-2.0) をダウンロードします。",
+        "button": "ライセンスを見る"
+      },
       "supportDevelopment": {
         "title": "開発を支援",
         "description": "fazer.ai readerの開発を支援してください",

@@ -17,7 +17,8 @@
     "test:unit": "bun test tests/unit",
     "test:playwright": "playwright test",
     "test:playwright:ui": "playwright test --ui",
-    "check:translations": "bun scripts/check-translations.ts"
+    "check:translations": "bun scripts/check-translations.ts",
+    "notices": "bun scripts/licenses/third-party-notices.ts"
   },
   "dependencies": {
     "@tailwindcss/vite": "^4.1.16",

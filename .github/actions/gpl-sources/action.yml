@@ -1,0 +1,35 @@
+name: "GPL sources"
+description: >-
+  Makes this build's GPL sources release asset: downloads the exact source
+  archives the eSpeak NG provenance lists (upstream tarballs and, for
+  Debian/Ubuntu, the source package with the distro patches) plus the pinned
+  source of the eSpeak NG data, checks their digests, packs them into a
+  reproducible .tar and names it after the tar's own SHA-256
+  (scripts/ci/source-asset.ts). It exports GPL_SOURCES_ASSET, which the
+  notices written next (SOURCE.txt) point at. The .tar is uploaded to the
+  release next to the installers, after verify-bundle.ts checked them
+  together.
+inputs:
+  provenance:
+    description: "provenance.json written by scripts/ci/espeak-provenance.ts"
+    required: true
+  out-dir:
+    description: "Directory the .tar is written to"
+    required: true
+  prefix:
+    description: "The build's asset prefix (app_version_target)"
+    required: true
+  kind:
+    description: "gpl-sources"
+    required: false
+    default: "gpl-sources"
+runs:
+  using: composite
+  steps:
+    - name: Download, verify, pack and name the sources
+      shell: bash
+      run: |
+        set -euo pipefail
+        bun scripts/ci/source-asset.ts "${{ inputs.provenance }}" \
+          --kind "${{ inputs.kind }}" --prefix "${{ inputs.prefix }}" \
+          --out-dir "${{ inputs.out-dir }}" --env-out "$GITHUB_ENV"

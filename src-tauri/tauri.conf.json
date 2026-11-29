@@ -1,12 +1,13 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "fazer.ai reader",
+  "mainBinaryName": "fazer-ai-reader",
   "version": "26.11.1",
   "identifier": "ai.fazer.reader",
   "build": {
     "beforeDevCommand": "bun run dev",
     "devUrl": "http://localhost:1420",
-    "beforeBuildCommand": "bun run build",
+    "beforeBuildCommand": "bun run build && bun run notices",
     "frontendDist": "../dist"
   },
   "app": {

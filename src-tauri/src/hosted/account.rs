@@ -473,8 +473,12 @@ impl HostedAccount {
             log::warn!("Could not revoke an abandoned fazer.ai sign-in: {e}");
         }
         if let Some(account) = stored_as {
-            let account = account.to_string();
-            let _ = self.keychain(move |s| s.delete(&account)).await;
+            let owned = account.to_string();
+            if self.keychain(move |s| s.delete(&owned)).await.is_err() {
+                // Retried by the next cleanup.
+                let account = account.to_string();
+                let _ = self.update_state(|state| state.stale_token_accounts.push(account));
+            }
         }
     }
 

@@ -60,6 +60,7 @@ export const HostedVoiceSettings: React.FC = () => {
   // backend) and on unmount: an answer started before it is dropped.
   const generation = useRef(0);
   const mounted = useRef(true);
+  const voicesGeneration = useRef(-1);
   const signInAttempt = useRef(0);
   const returnedWhileOpening = useRef(false);
   const voicesSeq = useRef(0);
@@ -98,15 +99,22 @@ export const HostedVoiceSettings: React.FC = () => {
     reloadTimers.current.forEach(clearTimeout);
     reloadTimers.current = [];
     setUsage(null);
+    // The catalog belongs to a session too: a new one loads its own.
+    voicesSeq.current += 1;
+    voicesGeneration.current = -1;
+    setVoices([]);
   }, []);
 
   const loadVoices = useCallback(async () => {
     // Only the newest catalog is applied.
     const seq = ++voicesSeq.current;
+    const asked = generation.current;
     try {
       const result = await commands.getHostedVoices();
-      if (result.status === "ok" && seq === voicesSeq.current)
+      if (result.status === "ok" && seq === voicesSeq.current) {
         setVoices(result.data);
+        voicesGeneration.current = asked;
+      }
     } catch {
       // The balance read reports the problem.
     }
@@ -313,11 +321,13 @@ export const HostedVoiceSettings: React.FC = () => {
       const result = await commands.setHostedVoice(voice);
       if (!current()) return;
       // Only the voice: the rest of the account comes from its own reads.
-      if (result.status === "ok")
+      if (result.status === "ok") {
         setAccount((prev) =>
           prev ? { ...prev, voice: result.data.voice } : prev,
         );
-      else setError(failure(result.error));
+        // A read that started before this write was saved must not undo it.
+        voiceSeq.current += 1;
+      } else setError(failure(result.error));
     } catch (err) {
       if (current()) setError(failure(err));
     }
@@ -327,6 +337,8 @@ export const HostedVoiceSettings: React.FC = () => {
   // the voice the dropdown shows, so reads and the screen agree.
   useEffect(() => {
     if (account?.state !== "signed_in" || voices.length === 0) return;
+    // Only against this session's own catalog.
+    if (voicesGeneration.current !== generation.current) return;
     const missing = account.voice;
     if (missing && !voices.some((v) => v.id === missing)) {
       const seq = voicesSeq.current;

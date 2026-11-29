@@ -113,6 +113,7 @@ pub fn protected_spans(text: &str) -> Vec<(usize, usize)> {
         [
             AMOUNT_PATTERN.to_string(),
             BARE_CURRENCY_PATTERN.to_string(),
+            OTHER_SCRIPT_AMOUNT_PATTERN.to_string(),
             unit_amount_pattern(),
             dimension_pattern(),
             format!(r"({NUM})\s?%"),
@@ -1007,13 +1008,17 @@ const AMOUNT_PATTERN: &str = r"(-\s?)?(R\$|US\$|U\$|€|\$)\s?(-\s?)?(\d[\d.,]*\
 /// A currency symbol without digits, as in a table header ("R$ mil").
 const BARE_CURRENCY_PATTERN: &str = r"(R\$|US\$|U\$|€)\s?(milhões|milhão|bilhões|bilhão|mil)?\b";
 
+/// An amount in digits of another script: a separator only between digits,
+/// so "R$ １２,R$ 5" leaves the comma and the next amount alone.
+const OTHER_SCRIPT_AMOUNT_PATTERN: &str =
+    r"(?:R\$|US\$|U\$|€|\$)\s?[-+]?\s?[\p{N}&&[^0-9]](?:[.,]?\p{N})*";
+
 fn money(text: &str) -> String {
     static AMOUNT: Lazy<Regex> = Lazy::new(|| re(AMOUNT_PATTERN));
     static BARE: Lazy<Regex> = Lazy::new(|| re(BARE_CURRENCY_PATTERN));
     // An amount in digits of another script ("US$ １２", "R$ -١٢") is not
     // read, and its symbol stays with it: no later rule reads "US" apart.
-    static OTHER_SCRIPT: Lazy<Regex> =
-        Lazy::new(|| re(r"(?:R\$|US\$|U\$|€|\$)\s?[-+]?\s?[\p{N}&&[^0-9]][\p{N}.,]*"));
+    static OTHER_SCRIPT: Lazy<Regex> = Lazy::new(|| re(OTHER_SCRIPT_AMOUNT_PATTERN));
     let text = replace_checked(text, &OTHER_SCRIPT, |_, m| Some(protect(m.as_str())));
     let text = replace_caps(&text, &AMOUNT, |text, c| {
         let m = c.get(0)?;
@@ -1464,11 +1469,11 @@ const WRITTEN_DATE_PATTERN: &str =
 fn dated_identifiers(text: &str) -> String {
     static DATE_SHAPE: Lazy<Regex> = Lazy::new(|| re(r"\d{1,2}/\d{1,2}/\d{4}|\d{4}-\d{2}-\d{2}"));
     let in_token = |c: char| is_word_char(c) || "-_/.".contains(c);
-    // A letter (or '_') right next to the date, or behind one joiner. A
+    // A letter, '_' or a mark right next to the date, or behind one joiner. A
     // digit there is another number ("2026-11-28-2026-12-01"), not a name.
     let glued = |next: Option<char>, beyond: Option<char>| match next {
-        Some(c) if c.is_alphabetic() || c == '_' => true,
-        Some(c) if "-/.".contains(c) => beyond.is_some_and(|b| b.is_alphabetic() || b == '_'),
+        Some(c) if is_word_char(c) && !c.is_numeric() => true,
+        Some(c) if "-/.".contains(c) => beyond.is_some_and(|b| is_word_char(b) && !b.is_numeric()),
         _ => false,
     };
     let mut out = String::with_capacity(text.len());
@@ -2352,6 +2357,9 @@ mod tests {
         ("Saldo R$ -１２", "Saldo R$ -１２"),
         ("Custa US$ １２ e U$ ١٢", "Custa US$ １２ e U$ ١٢"),
         ("Custa € +１２", "Custa € +１２"),
+        ("R$ １２,R$ 5", "R$ １２,cinco reais"),
+        ("R$ １２. Depois R$ 5", "R$ １２. Depois cinco reais"),
+        ("o cafe\u{301}-2026-11-28 saiu", "o cafe\u{301}-2026-11-28 saiu"),
         // A date inside an identifier is part of the identifier.
         ("o pedido-2026-11-28 chegou", "o pedido-2026-11-28 chegou"),
         ("arquivo relatorio_27/11/2026.pdf", "arquivo relatorio_27/11/2026.pdf"),
@@ -2363,6 +2371,20 @@ mod tests {
         ("ATENÇÃO: HOJE TEM PROVA", "ATENÇÃO: HOJE TEM PROVA"),
         ("CI/CD", "cê i/cê dê"),
     ];
+
+    /// The chunker keeps an amount in digits of another script with its
+    /// symbol, or one chunk would read "US" as an acronym.
+    #[test]
+    fn foreign_digit_amounts_are_one_span() {
+        let text = "Custa US$ -١٢ hoje";
+        let start = text.find("US$").unwrap();
+        let end = text.find(" hoje").unwrap();
+        assert!(
+            super::protected_spans(text).contains(&(start, end)),
+            "{:?}",
+            super::protected_spans(text)
+        );
+    }
 
     #[test]
     fn spells_out_the_pt_br_cases() {

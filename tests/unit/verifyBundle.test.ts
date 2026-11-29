@@ -332,33 +332,34 @@ describe("verify-bundle CLI arguments", () => {
   });
 });
 
-// GNU tar (the one in Git Bash on the Windows runners) reads "D:\\..." in
-// -f as a remote host and fails with "Cannot connect to D: resolve failed".
+// GNU tar (the one in Git Bash, first on PATH on the Windows runners) reads
+// "D:\\..." in -f as a remote host and mangles "-C C:\\..." when Bun calls it.
 describe("tarExtract", () => {
-  test("names the archive relative to its directory, never with a drive", () => {
-    const { win32 } = require("node:path");
-    const cmd = tarExtract(
-      "D:\\a\\_temp\\gpl\\sources.tar",
-      "C:\\Temp\\out",
-      false,
-      win32,
-    );
-    expect(cmd.cwd).toBe("D:\\a\\_temp\\gpl");
-    expect(cmd.argv).toEqual([
-      "tar",
+  test("Windows uses the system bsdtar with native paths", () => {
+    expect(
+      tarExtract(
+        "D:\\a\\_temp\\gpl\\sources.tar",
+        "C:\\Temp\\out",
+        false,
+        "win32",
+        "C:\\Windows",
+      ),
+    ).toEqual([
+      "C:\\Windows\\System32\\tar.exe",
       "-xf",
-      "sources.tar",
+      "D:\\a\\_temp\\gpl\\sources.tar",
       "-C",
       "C:\\Temp\\out",
     ]);
-    expect(cmd.argv.slice(0, 3).join(" ")).not.toContain(":");
   });
 
-  test("gzip archives use -xzf", () => {
-    const cmd = tarExtract("/tmp/x/app.tar.gz", "/tmp/out", true);
-    expect(cmd).toEqual({
-      argv: ["tar", "-xzf", "app.tar.gz", "-C", "/tmp/out"],
-      cwd: "/tmp/x",
-    });
+  test("elsewhere it is tar from PATH, -xzf for gzip", () => {
+    expect(tarExtract("/tmp/x/app.tar.gz", "/tmp/out", true, "linux")).toEqual([
+      "tar",
+      "-xzf",
+      "/tmp/x/app.tar.gz",
+      "-C",
+      "/tmp/out",
+    ]);
   });
 });

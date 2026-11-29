@@ -69,19 +69,22 @@ function spawn(cmd: string[], cwd?: string) {
   );
 }
 
-/** The tar command that extracts `archive` into `out`. The archive is named
- *  relative to its own directory: GNU tar, the one in Git Bash on the
- *  Windows runners, reads a drive letter in `-f D:\\...` as a remote host. */
+/** The tar command that extracts `archive` into `out`. On Windows it is the
+ *  system bsdtar: the GNU tar that Git Bash puts first on PATH reads a drive
+ *  letter as a remote host in `-f D:\\...` and mangles `-C C:\\...` when a
+ *  native process calls it. */
 export function tarExtract(
   archive: string,
   out: string,
   gzip: boolean,
-  path: Pick<typeof nodePath, "dirname" | "basename"> = nodePath,
-): { argv: string[]; cwd: string } {
-  return {
-    argv: ["tar", gzip ? "-xzf" : "-xf", path.basename(archive), "-C", out],
-    cwd: path.dirname(archive),
-  };
+  platform: NodeJS.Platform = process.platform,
+  systemRoot: string = process.env.SystemRoot ?? "C:\\Windows",
+): string[] {
+  const tar =
+    platform === "win32"
+      ? nodePath.win32.join(systemRoot, "System32", "tar.exe")
+      : "tar";
+  return [tar, gzip ? "-xzf" : "-xf", archive, "-C", out];
 }
 
 /** Unpacks an installer the way a recipient would get its files. */
@@ -96,8 +99,7 @@ export function unpack(artifact: string): {
   if (path.endsWith(".deb")) spawn(["dpkg-deb", "-x", path, out]);
   else if (path.endsWith(".rpm")) spawn(["bsdtar", "-xf", path, "-C", out]);
   else if (path.endsWith(".tar") || path.endsWith(".tar.gz")) {
-    const tar = tarExtract(path, out, path.endsWith(".tar.gz"));
-    spawn(tar.argv, tar.cwd);
+    spawn(tarExtract(path, out, path.endsWith(".tar.gz")));
   } else if (path.endsWith(".AppImage")) {
     spawn(["chmod", "+x", path]);
     spawn([path, "--appimage-extract"], out);

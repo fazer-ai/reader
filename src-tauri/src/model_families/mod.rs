@@ -9,6 +9,7 @@ pub mod fazer_hosted;
 mod kokoro;
 pub mod openai_compatible;
 pub mod remote_config;
+pub mod retired_models;
 
 use std::path::{Path, PathBuf};
 

@@ -14,6 +14,8 @@
 //! playback starts with the first bytes. A server that refuses PCM or
 //! answers in another format gets WAV for the rest of the session.
 
+use super::retired_models::{explains_status, retired_model, RetiredModel};
+use chrono::NaiveDate;
 use std::collections::BTreeSet;
 use std::io::Cursor;
 use std::path::PathBuf;
@@ -130,6 +132,10 @@ pub struct RemoteEngine {
     /// Added to each WAV decode, to test a slow one.
     #[cfg(test)]
     decode_pause: Duration,
+    /// The retired model and the day, in place of the config's and today,
+    /// to test a read after a shutdown on a local server.
+    #[cfg(test)]
+    retirement: Option<(RetiredModel, NaiveDate)>,
 }
 
 impl RemoteEngine {
@@ -143,7 +149,21 @@ impl RemoteEngine {
             max_response_bytes: MAX_RESPONSE_BYTES,
             #[cfg(test)]
             decode_pause: Duration::ZERO,
+            #[cfg(test)]
+            retirement: None,
         })
+    }
+
+    /// The retired model this engine uses, if any, and the day to judge it.
+    fn retirement(&self) -> (Option<RetiredModel>, NaiveDate) {
+        #[cfg(test)]
+        if let Some((model, day)) = &self.retirement {
+            return (Some(model.clone()), *day);
+        }
+        (
+            retired_model(&self.config.base_url, &self.config.model),
+            today(),
+        )
     }
 
     /// An engine for a config built in code (the hosted voice), with no
@@ -311,6 +331,32 @@ pub(crate) enum FetchError {
     /// A PCM request answered with another audio format, before any audio
     /// was handed over: retried as WAV.
     FormatIgnored,
+    /// The server rejected a model its provider has shut down.
+    Retired(RetiredModel),
+}
+
+/// Start of the read error for a shut-down model, followed by
+/// `<model>:<YYYY-MM-DD>`. The app shows it as a plain sentence
+/// (src/lib/ttsErrors.ts).
+pub const RETIRED_MODEL_ERROR: &str = "model-retired:";
+
+/// The server's rejection, explained as the shutdown when the config uses
+/// a model its provider shut down on or before `today`.
+fn explain_retirement(
+    err: FetchError,
+    retired: Option<&RetiredModel>,
+    today: NaiveDate,
+) -> FetchError {
+    match (err, retired) {
+        (FetchError::Status(status), Some(retired)) if explains_status(retired, status, today) => {
+            FetchError::Retired(retired.clone())
+        }
+        (other, _) => other,
+    }
+}
+
+fn today() -> NaiveDate {
+    chrono::Utc::now().date_naive()
 }
 
 impl FetchError {
@@ -323,6 +369,12 @@ impl FetchError {
             FetchError::TooLarge => "speech endpoint response too large".to_string(),
             FetchError::BadAudio(detail) => detail,
             FetchError::FormatIgnored => "speech endpoint returned an unsupported format".into(),
+            FetchError::Retired(retired) => {
+                format!(
+                    "{RETIRED_MODEL_ERROR}{}:{}",
+                    retired.model, retired.shutdown
+                )
+            }
         }
     }
 
@@ -338,6 +390,9 @@ impl FetchError {
             FetchError::FormatIgnored => {
                 UiError::new("badAudio").with("detail", "unsupported audio format")
             }
+            FetchError::Retired(retired) => UiError::new("modelRetired")
+                .with("model", retired.model)
+                .with("date", retired.shutdown),
         }
     }
 }
@@ -401,6 +456,7 @@ async fn fetch_audio<F: FnMut(Vec<f32>, u32) + ?Sized, H: Fn() -> bool + ?Sized>
     max_bytes: u64,
     on_audio: &mut F,
     has_room: &H,
+    explain: &(dyn Fn(FetchError) -> FetchError + Sync),
 ) -> Result<Fetched, FetchError> {
     if !try_pcm {
         return fetch_once(
@@ -413,8 +469,11 @@ async fn fetch_audio<F: FnMut(Vec<f32>, u32) + ?Sized, H: Fn() -> bool + ?Sized>
             on_audio,
             has_room,
         )
-        .await;
+        .await
+        .map_err(explain);
     }
+    // A retired model's rejection is the answer: retrying it as WAV would
+    // only replace it with whatever the second request gets.
     let pcm = fetch_once(
         client,
         config,
@@ -425,7 +484,8 @@ async fn fetch_audio<F: FnMut(Vec<f32>, u32) + ?Sized, H: Fn() -> bool + ?Sized>
         on_audio,
         has_room,
     )
-    .await;
+    .await
+    .map_err(explain);
     let wav_retry = match pcm {
         Err(FetchError::FormatIgnored) => true,
         Err(FetchError::Status(status)) if format_rejected(status) => true,
@@ -442,7 +502,8 @@ async fn fetch_audio<F: FnMut(Vec<f32>, u32) + ?Sized, H: Fn() -> bool + ?Sized>
         on_audio,
         has_room,
     )
-    .await?
+    .await
+    .map_err(explain)?
     {
         Fetched::Wav { bytes, .. } => Ok(Fetched::Wav {
             bytes,
@@ -682,6 +743,9 @@ pub async fn test_synthesis(config: &RemoteConfig, text: &str) -> Result<Synthes
     let deadline = Duration::from_secs(config.timeout_secs);
     let client = safe_async_client(&url, deadline)
         .map_err(|e| UiError::new("internal").with("detail", e))?;
+    let retired = retired_model(&config.base_url, &config.model);
+    let day = today();
+    let explain = |e| explain_retirement(e, retired.as_ref(), day);
     let mut samples = Vec::new();
     let mut sample_rate = 0;
     let fetched = {
@@ -701,6 +765,7 @@ pub async fn test_synthesis(config: &RemoteConfig, text: &str) -> Result<Synthes
                 MAX_TEST_RESPONSE_BYTES,
                 &mut collect,
                 &|| true,
+                &explain,
             ),
             deadline,
             &|| true,
@@ -798,6 +863,9 @@ impl RemoteEngine {
             }
         }
         let deadline = Duration::from_secs(self.config.timeout_secs);
+        let (retired, day) = self.retirement();
+        let explain = |e| explain_retirement(e, retired.as_ref(), day);
+        let explain = &explain;
         let config = &self.config;
         let client = &self.client;
         let max_bytes = self.max_response_bytes;
@@ -822,6 +890,7 @@ impl RemoteEngine {
                     max_bytes,
                     on_audio,
                     has_room,
+                    explain,
                 )
                 .await?;
                 if let Fetched::Wav { bytes, from_pcm } = fetched {
@@ -940,6 +1009,77 @@ mod tests {
     use super::*;
     use crate::model_families::remote_config::tests::config;
     use std::io::Read;
+
+    fn openai(model: &str) -> RemoteConfig {
+        let mut c = config("https://api.openai.com/v1", Some("sk"));
+        c.model = model.into();
+        c
+    }
+
+    fn day(y: i32, m: u32, d: u32) -> chrono::NaiveDate {
+        chrono::NaiveDate::from_ymd_opt(y, m, d).unwrap()
+    }
+
+    fn retired(config: &RemoteConfig) -> Option<RetiredModel> {
+        retired_model(&config.base_url, &config.model)
+    }
+
+    /// After the shutdown, the server's rejection of a retired model is
+    /// explained as the shutdown, in the settings test and in a read.
+    #[test]
+    fn a_retired_model_rejected_after_its_shutdown_says_so() {
+        let config = openai("gpt-4o-mini-tts");
+        let explained = explain_retirement(
+            FetchError::Status(404),
+            retired(&config).as_ref(),
+            day(2027, 1, 7),
+        );
+        let ui = explained.into_ui_error(30);
+        assert_eq!(ui.code, "modelRetired");
+        assert_eq!(
+            ui.params.get("model").map(String::as_str),
+            Some("gpt-4o-mini-tts")
+        );
+        assert_eq!(
+            ui.params.get("date").map(String::as_str),
+            Some("2027-01-06")
+        );
+        let read = explain_retirement(
+            FetchError::Status(404),
+            retired(&config).as_ref(),
+            day(2027, 1, 7),
+        )
+        .into_engine_error(30);
+        assert_eq!(
+            read,
+            format!("{RETIRED_MODEL_ERROR}gpt-4o-mini-tts:2027-01-06")
+        );
+    }
+
+    #[test]
+    fn other_errors_stay_as_they_are() {
+        // Before the shutdown, for another server, or an auth error.
+        let cases = [
+            (openai("gpt-4o-mini-tts"), 404, day(2027, 1, 5)),
+            (
+                config("http://127.0.0.1:8880/v1", None),
+                404,
+                day(2027, 2, 1),
+            ),
+            (openai("tts-1"), 401, day(2027, 2, 1)),
+        ];
+        for (config, status, today) in cases {
+            let err =
+                explain_retirement(FetchError::Status(status), retired(&config).as_ref(), today);
+            assert_eq!(err.into_ui_error(30).code, "httpStatus");
+        }
+        let err = explain_retirement(
+            FetchError::Timeout,
+            retired(&openai("tts-1")).as_ref(),
+            day(2027, 2, 1),
+        );
+        assert_eq!(err.into_ui_error(30).code, "testTimeout");
+    }
 
     fn wav_bytes(
         spec: hound::WavSpec,
@@ -1139,6 +1279,7 @@ mod tests {
             client: reqwest::Client::new(),
             max_response_bytes: MAX_RESPONSE_BYTES,
             decode_pause: Duration::ZERO,
+            retirement: None,
         };
         assert_eq!(engine.endpoint(), "http://x/v1/audio/speech");
         let mut with_query = engine.config.clone();
@@ -1149,6 +1290,7 @@ mod tests {
             client: reqwest::Client::new(),
             max_response_bytes: MAX_RESPONSE_BYTES,
             decode_pause: Duration::ZERO,
+            retirement: None,
         };
         assert_eq!(
             engine_q.endpoint(),
@@ -2055,6 +2197,59 @@ mod tests {
         served.recv().unwrap();
         assert!(served.recv_timeout(Duration::from_millis(300)).is_err());
         assert!(engine.streams());
+    }
+
+    /// A local server standing in for OpenAI after the shutdown.
+    fn retired_engine(url: &str, today: chrono::NaiveDate) -> RemoteEngine {
+        let mut engine = engine_for(url);
+        let model = retired(&openai("tts-1")).unwrap();
+        engine.retirement = Some((model, today));
+        engine
+    }
+
+    #[test]
+    fn a_read_after_the_shutdown_says_the_model_is_gone_without_a_wav_retry() {
+        let (url, served) = scripted_server(vec![
+            Scripted::status("404 Not Found"),
+            Scripted::ok("audio/wav", vec![(Duration::ZERO, silence_wav())]),
+        ]);
+        let mut engine = retired_engine(&url, day(2027, 1, 6));
+        let (result, _) = stream_with(&mut engine, &|| true);
+        assert_eq!(
+            result.unwrap_err(),
+            format!("{RETIRED_MODEL_ERROR}tts-1:2027-01-06")
+        );
+        served.recv().unwrap();
+        assert!(served.recv_timeout(Duration::from_millis(300)).is_err());
+        // Not taken as a server that cannot stream PCM.
+        assert!(engine.streams());
+    }
+
+    #[test]
+    fn a_rejected_pcm_request_is_still_explained_when_it_is_the_shutdown() {
+        // 422 would otherwise be read as "PCM not supported" and retried.
+        let (url, served) = scripted_server(vec![
+            Scripted::status("422 Unprocessable Entity"),
+            Scripted::ok("audio/wav", vec![(Duration::ZERO, silence_wav())]),
+        ]);
+        let mut engine = retired_engine(&url, day(2027, 2, 1));
+        let (result, _) = stream_with(&mut engine, &|| true);
+        assert!(result.unwrap_err().starts_with(RETIRED_MODEL_ERROR));
+        served.recv().unwrap();
+        assert!(served.recv_timeout(Duration::from_millis(300)).is_err());
+    }
+
+    #[test]
+    fn before_the_shutdown_a_rejected_pcm_request_still_falls_back_to_wav() {
+        let (url, served) = scripted_server(vec![
+            Scripted::status("422 Unprocessable Entity"),
+            Scripted::ok("audio/wav", vec![(Duration::ZERO, silence_wav())]),
+        ]);
+        let mut engine = retired_engine(&url, day(2027, 1, 5));
+        let (result, _) = stream_with(&mut engine, &|| true);
+        result.unwrap();
+        assert_eq!(requested_format(&served.recv().unwrap()), "pcm");
+        assert_eq!(requested_format(&served.recv().unwrap()), "wav");
     }
 
     #[test]

@@ -40,15 +40,18 @@ test.describe("ready-made services", () => {
       .click();
 
     await expect(radio(page, "Custom")).toHaveAttribute("aria-checked", "true");
-    await radio(page, "OpenAI").click();
-    await expect(radio(page, "OpenAI")).toHaveAttribute("aria-checked", "true");
+    await radio(page, "AssemblyAI").click();
+    await expect(radio(page, "AssemblyAI")).toHaveAttribute(
+      "aria-checked",
+      "true",
+    );
     await expect(page.getByLabel("Base URL")).toHaveValue(
-      "https://api.openai.com/v1",
+      "https://tts.us.assemblyai.com/v1/openai",
     );
     await expect(page.getByLabel("Model", { exact: true })).toHaveValue(
-      "gpt-4o-mini-tts",
+      "assemblyai-tts-1",
     );
-    await expect(page.getByText("marin", { exact: true })).toBeVisible();
+    await expect(page.getByText("aai-nelson", { exact: true })).toBeVisible();
     await expect(
       page.getByText("This service needs an API key."),
     ).toBeVisible();
@@ -82,18 +85,18 @@ test.describe("ready-made services", () => {
       .getByRole("button", { name: /OpenAI-compatible server/ })
       .click();
 
-    await radio(page, "OpenAI").click();
-    await page.getByPlaceholder("Paste the key").fill("sk-openai");
+    await radio(page, "AssemblyAI").click();
+    await page.getByPlaceholder("Paste the key").fill("sk-assemblyai");
     await radio(page, "Kokoro-FastAPI").click();
     await expect(page.getByPlaceholder("Paste the key")).toHaveValue("");
 
     // Editing the address by hand after typing the key asks to type it again.
-    await radio(page, "OpenAI").click();
-    await page.getByPlaceholder("Paste the key").fill("sk-openai");
+    await radio(page, "AssemblyAI").click();
+    await page.getByPlaceholder("Paste the key").fill("sk-assemblyai");
     await page.getByLabel("Base URL").fill("http://127.0.0.1:9999/v1");
     await page.getByRole("button", { name: "Test" }).click();
     await expect(page.getByRole("alert")).toContainText(
-      "The key you typed was for https://api.openai.com:443.",
+      "The key you typed was for https://tts.us.assemblyai.com:443.",
     );
     const calls = await invokeCalls(page);
     expect(calls.map((c) => c.cmd)).not.toContain("test_remote_engine_config");
@@ -113,14 +116,14 @@ test.describe("ready-made services", () => {
       .getByRole("button", { name: /OpenAI-compatible server/ })
       .click();
 
-    await radio(page, "OpenAI").click();
+    await radio(page, "AssemblyAI").click();
     await page.keyboard.press("ArrowRight");
     await expect(radio(page, "Kokoro-FastAPI")).toBeFocused();
     await expect(radio(page, "Kokoro-FastAPI")).toHaveAttribute(
       "aria-checked",
       "true",
     );
-    await expect(radio(page, "OpenAI")).toHaveAttribute("tabindex", "-1");
+    await expect(radio(page, "AssemblyAI")).toHaveAttribute("tabindex", "-1");
 
     // A typed voice survives going back to the list.
     await page.getByLabel("Voice").click();
@@ -155,13 +158,18 @@ test.describe("ready-made services", () => {
         pcm_sample_rate: 24000,
       },
     });
+    // Before OpenAI's shutdown, whatever day the test runs.
+    await page.clock.setFixedTime(new Date("2026-12-01T12:00:00Z"));
     await page.goto("/");
     await page.getByText("Models", { exact: true }).first().click();
     await page
       .getByRole("button", { name: /OpenAI-compatible server/ })
       .click();
 
-    await expect(radio(page, "OpenAI")).toHaveAttribute("aria-checked", "true");
+    await expect(radio(page, "Custom")).toHaveAttribute("aria-checked", "true");
+    await expect(
+      page.getByText("OpenAI shuts down gpt-4o-mini-tts on", { exact: false }),
+    ).toBeVisible();
     await radio(page, "Kokoro-FastAPI").click();
     await page.getByRole("button", { name: "Save" }).click();
     await expect(page.getByRole("alert")).toContainText(

@@ -1,4 +1,6 @@
 import { useEffect, useState, useRef } from "react";
+import { readError } from "./lib/ttsErrors";
+import { formatShutdown } from "./components/settings/models/retiredModels";
 import { Toaster, toast } from "sonner";
 import { useTranslation } from "react-i18next";
 import { platform } from "@tauri-apps/plugin-os";
@@ -56,14 +58,21 @@ function App() {
         // A read on the fazer.ai voice carries a code the person can act on
         // (no minutes, no connection, sign in again).
         const hosted = readHostedError(event.payload);
+        const retired =
+          typeof event.payload === "string" ? readError(event.payload) : null;
         const message = hosted
           ? i18n.t(errorKey(hosted.code), {
               detail: hosted.detail,
               status: /\b\d{3}\b/.exec(hosted.detail)?.[0] ?? hosted.detail,
             })
-          : typeof event.payload === "string"
-            ? event.payload
-            : i18n.t("errors.ttsFailed");
+          : retired
+            ? i18n.t(retired.key, {
+                ...retired.params,
+                date: formatShutdown(retired.params.date, i18n.language),
+              })
+            : typeof event.payload === "string"
+              ? event.payload
+              : i18n.t("errors.ttsFailed");
         toast.error(message);
       }),
       listen("tts-no-selection", () => {

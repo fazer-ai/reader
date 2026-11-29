@@ -3,14 +3,25 @@ import type { RemoteEngineFormState } from "./remoteEngineForm";
 
 /**
  * A speech server people commonly use, with everything but the key filled
- * in. Checked against each server's documentation (November 2026):
- * OpenAI's text-to-speech guide, Kokoro-FastAPI's README and Speaches'
- * text-to-speech page. Left out on purpose: ElevenLabs (its API is not
- * OpenAI-compatible) and Groq (its speech endpoint takes at most 200
- * characters per request, shorter than the app's passages).
+ * in. A cloud service enters only if, in its own documentation, it has an
+ * OpenAI-compatible /v1/audio/speech, takes at least the app's passages
+ * (260 to 360 characters) in one request, answers in PCM or WAV, and has a
+ * published price. Checked on 2026-11-29:
+ * - AssemblyAI: OpenAI-compatible route, 5,000 characters, PCM at 24 kHz,
+ *   US$ 15 per million characters, Brazilian voice aai-nelson. In.
+ * - OpenAI: tts-1, tts-1-hd and gpt-4o-mini-tts shut down on 2027-01-06
+ *   (retiredModels.ts), and the replacement has no /v1/audio/speech. Out.
+ * - DeepInfra (Kokoro, US$ 0.99 per million): no documented input limit.
+ * - Together AI: not documented as OpenAI-compatible, no "pcm" format, no
+ *   documented input limit.
+ * - Fireworks: no REST speech endpoint, only a voice-agent websocket.
+ * - OpenRouter: speech route with no documented input limit.
+ * - ElevenLabs: its API is not OpenAI-compatible.
+ * - Groq: at most 200 characters per request.
+ * Kokoro-FastAPI and Speaches were checked against their README and docs.
  */
 export interface EnginePreset {
-  id: "openai" | "kokoro-fastapi" | "speaches";
+  id: "assemblyai" | "kokoro-fastapi" | "speaches";
   /** Shown as is: a product name, not translated. */
   name: string;
   baseUrl: string;
@@ -22,6 +33,8 @@ export interface EnginePreset {
   pcmSampleRate: number;
   /** Runs on a paid service that asks for an API key. */
   needsKey: boolean;
+  /** Extra request fields the service needs, as typed in the form. */
+  extraJson?: string;
 }
 
 /** Kokoro voices for the languages the app supports, Brazilian first. */
@@ -55,29 +68,20 @@ const SPEACHES_VOICES = KOKORO_VOICES.filter(
 
 export const ENGINE_PRESETS: EnginePreset[] = [
   {
-    id: "openai",
-    name: "OpenAI",
-    baseUrl: "https://api.openai.com/v1",
-    model: "gpt-4o-mini-tts",
-    voice: "marin",
-    voices: [
-      "marin",
-      "cedar",
-      "alloy",
-      "ash",
-      "ballad",
-      "coral",
-      "echo",
-      "fable",
-      "nova",
-      "onyx",
-      "sage",
-      "shimmer",
-      "verse",
-    ],
+    id: "assemblyai",
+    name: "AssemblyAI",
+    baseUrl: "https://tts.us.assemblyai.com/v1/openai",
+    model: "assemblyai-tts-1",
+    // A voice's own language is the one it speaks: aai-nelson is
+    // Brazilian, aai-benicio Portuguese, aai-kyla English.
+    voice: "aai-nelson",
+    voices: ["aai-nelson", "aai-benicio", "aai-kyla"],
     responseFormat: "pcm",
     pcmSampleRate: 24000,
     needsKey: true,
+    // AssemblyAI refuses any speed other than 1, so the request leaves it
+    // out and reads at normal speed.
+    extraJson: '{"speed": null}',
   },
   {
     id: "kokoro-fastapi",
@@ -109,8 +113,9 @@ const sameServer = (a: string, b: string): boolean =>
 
 /**
  * The form with the preset's server, model, voice and audio format. The
- * instructions and extra fields are dropped: they were written for the
- * server the form pointed at before, and the preset's may reject them.
+ * instructions and extra fields give way to the preset's own (usually
+ * none): they were written for the server the form pointed at before, and
+ * the preset's may reject them.
  * The picker only applies a preset that is not already the checked one.
  */
 export const applyEnginePreset = (
@@ -124,7 +129,7 @@ export const applyEnginePreset = (
   responseFormat: preset.responseFormat,
   pcmSampleRate: String(preset.pcmSampleRate),
   instructions: "",
-  extraJson: "",
+  extraJson: preset.extraJson ?? "",
 });
 
 /** The preset whose server the form points at, or `null` for a custom one. */

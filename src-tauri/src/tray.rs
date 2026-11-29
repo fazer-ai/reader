@@ -14,7 +14,7 @@ use tauri_plugin_clipboard_manager::ClipboardExt;
 pub enum AppTheme {
     Dark,
     Light,
-    Colored, // Pink/colored theme for Linux
+    Colored, // The mark on its dark tile, for Linux panels of any color
 }
 
 /// Gets the current app theme, with Linux defaulting to Colored theme
@@ -41,7 +41,7 @@ pub fn get_icon_path(theme: AppTheme) -> &'static str {
     match theme {
         AppTheme::Dark => "resources/tray_idle.png",
         AppTheme::Light => "resources/tray_idle_dark.png",
-        AppTheme::Colored => "resources/parrot.png",
+        AppTheme::Colored => "resources/tray_colored.png",
     }
 }
 

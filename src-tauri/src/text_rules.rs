@@ -180,6 +180,16 @@ mod tests {
         );
         let rules = TextRules::new(1, vec![rule("pessoas", "pessoas")]).normalizing_pt_br(true);
         assert_eq!(apply_text_rules("2 pessoas", &rules), "duas pessoas");
+        let rules = TextRules::new(1, vec![rule("Version", "Version")]).normalizing_pt_br(true);
+        assert_eq!(
+            apply_text_rules("Version 1.250 is ready, versão 2.3 também", &rules),
+            "Version 1.250 is ready, versão 2.3 também"
+        );
+        let rules = TextRules::new(1, vec![rule("versão", "versão")]).normalizing_pt_br(true);
+        assert_eq!(
+            apply_text_rules("a versão v1.2 e a versão 3", &rules),
+            "a versão v1.2 e a versão três"
+        );
         let rules = TextRules::new(1, vec![rule("R$ 5", "cinco pila")]).normalizing_pt_br(true);
         assert_eq!(
             apply_text_rules("Custa R$ 5 ou R$ 6", &rules),

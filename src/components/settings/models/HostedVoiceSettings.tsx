@@ -60,11 +60,14 @@ export const HostedVoiceSettings: React.FC = () => {
   // backend) and on unmount: an answer started before it is dropped.
   const generation = useRef(0);
   const mounted = useRef(true);
+  const voicesSeq = useRef(0);
+  const accountState = useRef<AccountStatus["state"] | null>(null);
   const opening = useRef(false);
   const voiceSeq = useRef(0);
   const usageSeq = useRef(0);
 
   const signedIn = account?.state === "signed_in";
+  accountState.current = account?.state ?? null;
 
   const loadUsage = useCallback(async () => {
     const asked = generation.current;
@@ -96,9 +99,12 @@ export const HostedVoiceSettings: React.FC = () => {
   }, []);
 
   const loadVoices = useCallback(async () => {
+    // Only the newest catalog is applied.
+    const seq = ++voicesSeq.current;
     try {
       const result = await commands.getHostedVoices();
-      if (result.status === "ok") setVoices(result.data);
+      if (result.status === "ok" && seq === voicesSeq.current)
+        setVoices(result.data);
     } catch {
       // The balance read reports the problem.
     }
@@ -137,9 +143,18 @@ export const HostedVoiceSettings: React.FC = () => {
     mounted.current = true;
     void refreshAll();
     const unlisten = listen("hosted-account-changed", () => {
-      newSession();
-      void refreshAll();
-      void loadModels();
+      // A voice change keeps the session, its balance and a pending return
+      // from Stripe. Only a change of state (signed out, expired, signed
+      // in) starts over.
+      void (async () => {
+        const before = accountState.current;
+        const result = await commands.getHostedAccount().catch(() => null);
+        if (result?.status === "ok" && result.data.state !== before) {
+          newSession();
+        }
+        void refreshAll();
+        void loadModels();
+      })();
     });
     return () => {
       mounted.current = false;
@@ -280,8 +295,18 @@ export const HostedVoiceSettings: React.FC = () => {
   // the voice the dropdown shows, so reads and the screen agree.
   useEffect(() => {
     if (account?.state !== "signed_in" || voices.length === 0) return;
-    if (account.voice && !voices.some((v) => v.id === account.voice)) {
-      void handleVoice(voices[0].id);
+    const missing = account.voice;
+    if (missing && !voices.some((v) => v.id === missing)) {
+      const seq = voicesSeq.current;
+      // Read back first: a voice saved meanwhile is kept.
+      void commands.getHostedAccount().then((result) => {
+        if (
+          result.status === "ok" &&
+          result.data.voice === missing &&
+          seq === voicesSeq.current
+        )
+          void handleVoice(voices[0].id);
+      });
     }
   }, [account?.state, account?.voice, voices, handleVoice]);
 

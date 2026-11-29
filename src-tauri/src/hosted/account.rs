@@ -263,9 +263,20 @@ impl HostedAccount {
 
     /// Deletes every stale refresh token it can, and forgets those it did.
     async fn clean_stale_tokens(&self) {
-        let stale = {
+        let stale: Vec<String> = {
             let _guard = self.file_lock.lock().unwrap_or_else(|p| p.into_inner());
-            self.read_state().stale_token_accounts
+            let state = self.read_state();
+            // A token still waiting to be revoked is never deleted first.
+            state
+                .stale_token_accounts
+                .into_iter()
+                .filter(|a| {
+                    !state
+                        .pending_revocations
+                        .iter()
+                        .any(|p| &p.token_account == a)
+                })
+                .collect()
         };
         if stale.is_empty() {
             return;
@@ -434,11 +445,18 @@ impl HostedAccount {
                 return Err(e);
             }
         }
-        *self.token.lock().await = Some(CachedToken {
-            token_account,
-            access_token: issued.access_token,
-            renew_at: renew_at(issued.expires_in),
-        });
+        // Cached only if nothing holds the cache (a renewal of the old
+        // session may, across a request) and the session is still this one:
+        // otherwise the first call renews it.
+        if let Ok(mut cached) = self.token.try_lock() {
+            if self.is_session(&token_account) {
+                *cached = Some(CachedToken {
+                    token_account,
+                    access_token: issued.access_token,
+                    renew_at: renew_at(issued.expires_in),
+                });
+            }
+        }
         Ok(())
     }
 
@@ -488,6 +506,10 @@ impl HostedAccount {
         // is gone no call can use it (`bound_access_token` checks).
         let forgot = self.update_state(|state| match state.session.take() {
             Some(session) => {
+                // One queue per token: the revocation deletes it afterwards.
+                state
+                    .stale_token_accounts
+                    .retain(|a| a != &session.token_account);
                 state.pending_revocations.push(PendingRevocation {
                     origin: session.origin,
                     token_account: session.token_account,
@@ -1295,6 +1317,42 @@ mod tests {
             .paths()
             .iter()
             .any(|p| p == "POST /api/v1/auth/revoke"));
+    }
+
+    /// Reads fail, deletes work.
+    struct UnreadableBackend(Arc<MemoryBackend>);
+
+    impl SecretBackend for UnreadableBackend {
+        fn get(&self, _account: &str) -> Result<Option<String>, String> {
+            Err("system keychain error: locked".into())
+        }
+        fn set(&self, account: &str, value: &str) -> Result<(), String> {
+            self.0.set(account, value)
+        }
+        fn delete(&self, account: &str) -> Result<(), String> {
+            self.0.delete(account)
+        }
+    }
+
+    #[tokio::test]
+    async fn an_expired_token_waiting_for_revocation_is_not_deleted_first() {
+        let f = fixture();
+        signed_in(&f).await;
+        f.refresh_ok.store(false, Ordering::SeqCst);
+        f.account.invalidate_access_token().await;
+        let _ = f.account.usage().await;
+        assert_eq!(f.account.status().state, AccountState::Expired);
+        assert!(f.account.forget_session().await.unwrap());
+        let unreadable = HostedAccount::new(
+            &f.dir,
+            &f.server.origin,
+            Arc::new(UnreadableBackend(f.secrets.clone())),
+        )
+        .unwrap();
+        unreadable.finish_sign_out().await;
+        // Still there for the revocation a later cleanup retries.
+        assert_eq!(stored_tokens(&f).len(), 1);
+        assert!(file(&f).contains("pending_revocations"));
     }
 
     #[tokio::test]

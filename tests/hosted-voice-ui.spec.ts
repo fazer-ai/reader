@@ -71,6 +71,33 @@ async function openModels(page: Page) {
   await expect(page.getByText("fazer.ai voice").first()).toBeVisible();
 }
 
+/** Lets the test emit backend events. Layered over mockTauri. */
+async function mockEvents(page: Page) {
+  await page.addInitScript(() => {
+    const w = window as any;
+    const internals = w.__TAURI_INTERNALS__;
+    const callbacks = new Map<number, (message: unknown) => void>();
+    const listeners: { event: string; handler: number }[] = [];
+    const transform = internals.transformCallback;
+    internals.transformCallback = (cb: (message: unknown) => void) => {
+      const id = transform(cb);
+      callbacks.set(id, cb);
+      return id;
+    };
+    w.__emit = (event: string, payload: unknown) => {
+      for (const l of listeners.filter((l) => l.event === event))
+        callbacks.get(l.handler)?.({ event, id: l.handler, payload });
+    };
+    w.__listening = (event: string) => listeners.some((l) => l.event === event);
+    const invoke = internals.invoke;
+    internals.invoke = async (cmd: string, args: any) => {
+      if (cmd === "plugin:event|listen")
+        listeners.push({ event: args.event, handler: args.handler });
+      return invoke(cmd, args);
+    };
+  });
+}
+
 const section = (page: Page) => page.getByTestId("hosted-voice");
 
 test.describe("fazer.ai voice", () => {
@@ -289,6 +316,7 @@ test.describe("fazer.ai voice", () => {
     await mockTauri(page, {
       get_available_models: [kokoro, hostedModel],
       get_hosted_account: account("signed_in", { voice: "gone" }),
+      // The catalog loaded with the account no longer offers "gone".
       get_hosted_usage: usage(),
       get_hosted_voices: voices,
       set_hosted_voice: account("signed_in", { voice: "ryan" }),
@@ -299,6 +327,36 @@ test.describe("fazer.ai voice", () => {
         (await invokeCalls(page)).find((c) => c.cmd === "set_hosted_voice"),
       )
       .toMatchObject({ args: { voice: "ryan" } });
+  });
+
+  test("a voice change after opening Checkout keeps the return from Stripe", async ({
+    page,
+  }) => {
+    await mockTauri(page, {
+      get_available_models: [kokoro, hostedModel],
+      get_hosted_account: account("signed_in", { voice: "ryan" }),
+      get_hosted_usage: usage({ subscription: null, origin: "plan" }),
+      get_hosted_voices: voices,
+      set_hosted_voice: account("signed_in", { voice: "ana" }),
+    });
+    await mockEvents(page);
+    await openModels(page);
+    await page.waitForFunction(() =>
+      (window as any).__listening("hosted-account-changed"),
+    );
+    await section(page).getByRole("button", { name: "Subscribe" }).click();
+    await expect
+      .poll(async () => (await invokeCalls(page)).map((c) => c.cmd))
+      .toContain("open_hosted_checkout");
+    // The voice changes while the person is in the browser.
+    await page.evaluate(() =>
+      (window as any).__emit("hosted-account-changed", null),
+    );
+    await page.waitForTimeout(200);
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await expect
+      .poll(async () => (await invokeCalls(page)).map((c) => c.cmd))
+      .toContain("refresh_hosted_billing");
   });
 
   test("a development gateway is named on screen", async ({ page }) => {

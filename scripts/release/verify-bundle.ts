@@ -27,6 +27,7 @@ import {
   statSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
+import * as nodePath from "node:path";
 import { basename, join, resolve } from "node:path";
 import { checkAppImage } from "../ci/gpl/appimage";
 import {
@@ -68,6 +69,21 @@ function spawn(cmd: string[], cwd?: string) {
   );
 }
 
+/** The tar command that extracts `archive` into `out`. The archive is named
+ *  relative to its own directory: GNU tar, the one in Git Bash on the
+ *  Windows runners, reads a drive letter in `-f D:\\...` as a remote host. */
+export function tarExtract(
+  archive: string,
+  out: string,
+  gzip: boolean,
+  path: Pick<typeof nodePath, "dirname" | "basename"> = nodePath,
+): { argv: string[]; cwd: string } {
+  return {
+    argv: ["tar", gzip ? "-xzf" : "-xf", path.basename(archive), "-C", out],
+    cwd: path.dirname(archive),
+  };
+}
+
 /** Unpacks an installer the way a recipient would get its files. */
 export function unpack(artifact: string): {
   dir: string;
@@ -79,9 +95,10 @@ export function unpack(artifact: string): {
   const path = resolve(artifact);
   if (path.endsWith(".deb")) spawn(["dpkg-deb", "-x", path, out]);
   else if (path.endsWith(".rpm")) spawn(["bsdtar", "-xf", path, "-C", out]);
-  else if (path.endsWith(".tar")) spawn(["tar", "-xf", path, "-C", out]);
-  else if (path.endsWith(".tar.gz")) spawn(["tar", "-xzf", path, "-C", out]);
-  else if (path.endsWith(".AppImage")) {
+  else if (path.endsWith(".tar") || path.endsWith(".tar.gz")) {
+    const tar = tarExtract(path, out, path.endsWith(".tar.gz"));
+    spawn(tar.argv, tar.cwd);
+  } else if (path.endsWith(".AppImage")) {
     spawn(["chmod", "+x", path]);
     spawn([path, "--appimage-extract"], out);
   } else if (path.endsWith(".dmg")) {

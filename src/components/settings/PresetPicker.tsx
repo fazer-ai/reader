@@ -49,8 +49,14 @@ export const PresetPicker: React.FC<PresetPickerProps> = ({
     if (step === 0) return;
     event.preventDefault();
     const next = (index + step + presets.length) % presets.length;
-    onSelect(presets[next].id);
+    pick(presets[next].id);
     buttons.current[next]?.focus();
+  };
+
+  // Activating the checked preset again changes nothing: it would reset
+  // what the person edited on top of it.
+  const pick = (id: string) => {
+    if (id !== selectedId) onSelect(id);
   };
   const chip = (active: boolean) =>
     `px-3 py-1.5 text-sm rounded-lg border transition-colors ${
@@ -78,7 +84,7 @@ export const PresetPicker: React.FC<PresetPickerProps> = ({
             aria-checked={preset.id === selectedId}
             tabIndex={index === tabStop ? 0 : -1}
             className={chip(preset.id === selectedId)}
-            onClick={() => onSelect(preset.id)}
+            onClick={() => pick(preset.id)}
             onKeyDown={(event) => onKeyDown(event, index)}
             disabled={disabled}
           >

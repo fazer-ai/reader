@@ -125,11 +125,50 @@ test.describe("ready-made services", () => {
     // A typed voice survives going back to the list.
     await page.getByLabel("Voice").click();
     await page.getByRole("button", { name: "Other voice…" }).click();
-    await page.getByLabel("Voice").fill("af_heart(1)+pf_dora(1)");
+    await expect(page.getByLabel("Voice")).toBeFocused();
+    await page.keyboard.type("af_heart(1)+pf_dora(1)");
     await page.getByRole("button", { name: "Choose from the list" }).click();
+    await expect(page.getByLabel("Voice")).toBeFocused();
     await expect(page.getByLabel("Voice")).toHaveText(
       /af_heart\(1\)\+pf_dora\(1\)/,
     );
+  });
+
+  test("a saved key is not sent to the service picked after it", async ({
+    page,
+  }) => {
+    await mockTauri(page, {
+      get_available_models: [kokoro],
+      get_current_model: { model_id: "kokoro", revision: 1 },
+      get_remote_engine_config: {
+        base_url: "https://api.openai.com/v1",
+        model: "gpt-4o-mini-tts",
+        voice: "marin",
+        instructions: "",
+        has_api_key: true,
+        api_key_origin: "https://api.openai.com:443",
+        key_cleanup_pending: false,
+        pending_removal: false,
+        extra_json: "",
+        timeout_secs: 120,
+        response_format: "pcm",
+        pcm_sample_rate: 24000,
+      },
+    });
+    await page.goto("/");
+    await page.getByText("Models", { exact: true }).first().click();
+    await page
+      .getByRole("button", { name: /OpenAI-compatible server/ })
+      .click();
+
+    await expect(radio(page, "OpenAI")).toHaveAttribute("aria-checked", "true");
+    await radio(page, "Kokoro-FastAPI").click();
+    await page.getByRole("button", { name: "Save" }).click();
+    await expect(page.getByRole("alert")).toContainText(
+      "The saved key is only sent to https://api.openai.com:443.",
+    );
+    const calls = await invokeCalls(page);
+    expect(calls.map((c) => c.cmd)).not.toContain("save_remote_engine_config");
   });
 
   test("a rewriting service fills the preprocessing form", async ({ page }) => {

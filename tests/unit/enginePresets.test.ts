@@ -64,7 +64,7 @@ describe("speech server presets", () => {
 
   // Instructions and extra fields belong to the server they were written
   // for: another server may reject them.
-  test("moving to another server drops its instructions and extra fields", () => {
+  test("picking a service drops the instructions and extra fields", () => {
     const before = {
       ...applyEnginePreset(emptyForm(), ENGINE_PRESETS[0]),
       instructions: "Fale devagar.",
@@ -75,9 +75,17 @@ describe("speech server presets", () => {
     expect(moved.instructions).toBe("");
     expect(moved.extraJson).toBe("");
     expect(moved.timeoutSecs).toBe("45");
-    const same = applyEnginePreset(before, ENGINE_PRESETS[0]);
-    expect(same.instructions).toBe("Fale devagar.");
-    expect(same.extraJson).toBe('{"speed": "fast"}');
+    // Also when the address was already typed by hand: the fields were
+    // written for whatever server came before.
+    const typed = applyEnginePreset(
+      {
+        ...before,
+        baseUrl: ENGINE_PRESETS[1].baseUrl,
+        extraJson: '{"lang_code": "pt"}',
+      },
+      ENGINE_PRESETS[1],
+    );
+    expect(typed.extraJson).toBe("");
   });
 
   // Speaches' Kokoro phonemizer fails on Chinese (speaches-ai/speaches#647).

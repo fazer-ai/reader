@@ -108,26 +108,24 @@ const sameServer = (a: string, b: string): boolean =>
   a.trim().replace(/\/+$/, "") === b.replace(/\/+$/, "");
 
 /**
- * The form with the preset's server, model, voice and audio format. Moving
- * to another server also drops the instructions and extra fields, which
- * were written for the previous one and may be rejected by the new one.
+ * The form with the preset's server, model, voice and audio format. The
+ * instructions and extra fields are dropped: they were written for the
+ * server the form pointed at before, and the preset's may reject them.
+ * The picker only applies a preset that is not already the checked one.
  */
 export const applyEnginePreset = (
   form: RemoteEngineFormState,
   preset: EnginePreset,
-): RemoteEngineFormState => {
-  const moving = !sameServer(form.baseUrl, preset.baseUrl);
-  return {
-    ...form,
-    baseUrl: preset.baseUrl,
-    model: preset.model,
-    voice: preset.voice,
-    responseFormat: preset.responseFormat,
-    pcmSampleRate: String(preset.pcmSampleRate),
-    instructions: moving ? "" : form.instructions,
-    extraJson: moving ? "" : form.extraJson,
-  };
-};
+): RemoteEngineFormState => ({
+  ...form,
+  baseUrl: preset.baseUrl,
+  model: preset.model,
+  voice: preset.voice,
+  responseFormat: preset.responseFormat,
+  pcmSampleRate: String(preset.pcmSampleRate),
+  instructions: "",
+  extraJson: "",
+});
 
 /** The preset whose server the form points at, or `null` for a custom one. */
 export const matchEnginePreset = (

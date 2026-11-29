@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useId, useState } from "react";
+import React, { useCallback, useEffect, useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ask } from "@tauri-apps/plugin-dialog";
 import { ChevronDown, Loader2, Server } from "lucide-react";
@@ -119,6 +119,18 @@ export const RemoteEngineSettings: React.FC<RemoteEngineSettingsProps> = ({
   const [status, setStatus] = useState<Status>({ kind: "idle" });
   // The voice is typed instead of picked from the preset's list.
   const [typingVoice, setTypingVoice] = useState(false);
+  // Switching between the list and typing replaces the focused control:
+  // focus moves to the one that replaced it.
+  const focusVoice = useRef(false);
+  const switchVoiceMode = (typing: boolean) => {
+    focusVoice.current = true;
+    setTypingVoice(typing);
+  };
+  useEffect(() => {
+    if (!focusVoice.current) return;
+    focusVoice.current = false;
+    document.getElementById(`${idPrefix}-voice`)?.focus();
+  }, [typingVoice, idPrefix]);
 
   const applyView = useCallback((view: RemoteConfigView | null) => {
     setSaved(view);
@@ -473,7 +485,7 @@ export const RemoteEngineSettings: React.FC<RemoteEngineSettingsProps> = ({
                   selectedValue={form.voice}
                   onSelect={(value) => {
                     if (value === OTHER_VOICE) {
-                      setTypingVoice(true);
+                      switchVoiceMode(true);
                     } else {
                       setForm((prev) => ({ ...prev, voice: value }));
                     }
@@ -494,7 +506,7 @@ export const RemoteEngineSettings: React.FC<RemoteEngineSettingsProps> = ({
                     <Button
                       variant="secondary"
                       size="sm"
-                      onClick={() => setTypingVoice(false)}
+                      onClick={() => switchVoiceMode(false)}
                       disabled={busy}
                     >
                       {t("settings.presets.voiceList")}

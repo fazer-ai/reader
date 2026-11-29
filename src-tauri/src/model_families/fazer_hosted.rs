@@ -106,6 +106,10 @@ impl SpeechEngine for HostedEngine {
     ) -> Result<(), String> {
         let account = Arc::clone(&self.account);
         let ((token, token_account), model, voice) = bounded(control, prepare(&account))?;
+        // The session may have ended while the model and voices were asked.
+        if !account.is_session(&token_account) {
+            return Err(HostedError::SignedOut.read_message());
+        }
         let engine = self.engine_for(&model, &voice)?;
         engine.set_api_key(token.clone());
         let first = engine.stream_checked(text, speed, on_audio, control);
@@ -117,7 +121,11 @@ impl SpeechEngine for HostedEngine {
                     control,
                     account.renew_after_rejection(&token, &token_account),
                 );
-                engine.set_api_key(renewed?);
+                let renewed = renewed?;
+                if !account.is_session(&token_account) {
+                    return Err(HostedError::SignedOut.read_message());
+                }
+                engine.set_api_key(renewed);
                 let second = engine.stream_checked(text, speed, on_audio, control);
                 if matches!(second, Err(FetchError::Status(401))) {
                     tauri::async_runtime::block_on(account.expire(&token_account));

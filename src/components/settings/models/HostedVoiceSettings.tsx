@@ -60,6 +60,7 @@ export const HostedVoiceSettings: React.FC = () => {
   // backend) and on unmount: an answer started before it is dropped.
   const generation = useRef(0);
   const mounted = useRef(true);
+  const signInAttempt = useRef(0);
   const returnedWhileOpening = useRef(false);
   const voicesSeq = useRef(0);
   const accountState = useRef<AccountStatus["state"] | null>(null);
@@ -114,11 +115,17 @@ export const HostedVoiceSettings: React.FC = () => {
   const loadAccount = useCallback(async () => {
     const asked = generation.current;
     try {
+      const voiceAsked = voiceSeq.current;
       const result = await commands.getHostedAccount();
       // A session change while it was asked: the newer read wins.
       if (asked !== generation.current) return null;
       if (result.status === "ok") {
-        setAccount(result.data);
+        // A voice chosen while it was asked is kept on screen.
+        setAccount((prev) =>
+          voiceAsked !== voiceSeq.current && prev
+            ? { ...result.data, voice: prev.voice }
+            : result.data,
+        );
         return result.data;
       }
       setError(failure(result.error));
@@ -200,6 +207,9 @@ export const HostedVoiceSettings: React.FC = () => {
   }, [onReturn]);
 
   const handleSignIn = async () => {
+    const attempt = ++signInAttempt.current;
+    // A cancelled attempt's late answer changes nothing.
+    const current = () => attempt === signInAttempt.current;
     setBusy("signIn");
     setError(null);
     newSession();
@@ -211,6 +221,7 @@ export const HostedVoiceSettings: React.FC = () => {
         failed_title: t(`${HV}.callback.failedTitle`),
         failed_message: t(`${HV}.callback.failedMessage`),
       });
+      if (!current()) return;
       if (result.status === "ok") {
         setAccount(result.data);
         await Promise.all([
@@ -224,14 +235,20 @@ export const HostedVoiceSettings: React.FC = () => {
         await loadAccount();
       }
     } catch (err) {
-      setError(failure(err));
+      if (current()) setError(failure(err));
     } finally {
-      setBusy(null);
+      if (current()) setBusy(null);
     }
   };
 
   const handleCancel = async () => {
+    // The screen is free at once, even if the backend is still finishing
+    // an exchange it will now discard.
+    signInAttempt.current += 1;
+    setBusy(null);
+    setAccount((prev) => (prev ? { ...prev, signing_in: false } : prev));
     await commands.cancelHostedSignIn().catch(() => undefined);
+    await loadAccount();
   };
 
   const handleSignOut = async () => {
@@ -314,6 +331,7 @@ export const HostedVoiceSettings: React.FC = () => {
     if (missing && !voices.some((v) => v.id === missing)) {
       const seq = voicesSeq.current;
       const asked = generation.current;
+      const voiceAsked = voiceSeq.current;
       // Compare-and-set in the backend: a voice saved meanwhile is kept.
       void commands
         .replaceDroppedHostedVoice(missing, voices[0].id)
@@ -321,7 +339,8 @@ export const HostedVoiceSettings: React.FC = () => {
           if (
             result.status === "ok" &&
             seq === voicesSeq.current &&
-            asked === generation.current
+            asked === generation.current &&
+            voiceAsked === voiceSeq.current
           )
             setAccount((prev) =>
               prev ? { ...prev, voice: result.data.voice } : prev,

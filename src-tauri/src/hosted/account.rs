@@ -634,8 +634,9 @@ impl HostedAccount {
         }
     }
 
-    /// Marks the session expired and deletes its refresh token, if it is
-    /// still the one named `token_account`.
+    /// Marks the session expired, if it is still the one named
+    /// `token_account`. Its refresh token stays in the credential store: a
+    /// sign-out revokes and deletes it, a new sign-in queues it for deletion.
     pub(crate) async fn expire(&self, token_account: &str) {
         let marked = self.update_state(|state| match state.session.as_mut() {
             Some(s) if s.token_account == token_account && !s.expired => {

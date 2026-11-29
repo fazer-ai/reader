@@ -228,12 +228,19 @@ impl HostedAccount {
 
     /// Forgets the chosen voice only if it is still `voice`: one chosen
     /// meanwhile is kept.
-    pub fn forget_voice_if(&self, voice: &str) -> Result<(), HostedError> {
-        self.update_state(|state| {
-            if state.voice.as_deref() == Some(voice) {
+    /// Answers whether it did, and tells the screen when so.
+    pub fn forget_voice_if(&self, voice: &str) -> Result<bool, HostedError> {
+        let forgot = self.update_state(|state| {
+            let same = state.voice.as_deref() == Some(voice);
+            if same {
                 state.voice = None;
             }
-        })
+            same
+        })?;
+        if forgot {
+            self.changed();
+        }
+        Ok(forgot)
     }
 
     /// Runs `call` on the credential store off the async workers: it may
@@ -518,7 +525,12 @@ impl HostedAccount {
                         }
                     }
                     Ok(None) => {}
-                    Err(e) => log::warn!("Could not read the fazer.ai sign-in to revoke it: {e}"),
+                    Err(e) => {
+                        // Kept pending: a later cleanup retries the
+                        // revocation once the credential store answers.
+                        log::warn!("Could not read the fazer.ai sign-in to revoke it: {e}");
+                        continue;
+                    }
                 }
             }
             // Revoked (or tried): the token joins the deletion retry list.
@@ -1264,6 +1276,25 @@ mod tests {
             .find(|r| r.path == "/api/v1/auth/revoke")
             .expect("revoked");
         assert!(revoke.body.contains("rdr_rt_0"));
+    }
+
+    #[tokio::test]
+    async fn a_keychain_that_cannot_be_read_keeps_the_revocation_pending() {
+        let f = fixture();
+        signed_in(&f).await;
+        assert!(f.account.forget_session().await.unwrap());
+        let locked =
+            HostedAccount::new(&f.dir, &f.server.origin, Arc::new(FailingBackend)).unwrap();
+        locked.finish_sign_out().await;
+        assert!(file(&f).contains("pending_revocations"));
+        // Once it answers, the revocation goes through.
+        f.account.finish_sign_out().await;
+        assert!(!file(&f).contains("pending_revocations"));
+        assert!(f
+            .server
+            .paths()
+            .iter()
+            .any(|p| p == "POST /api/v1/auth/revoke"));
     }
 
     #[tokio::test]

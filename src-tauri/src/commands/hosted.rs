@@ -171,7 +171,10 @@ pub async fn sign_out_hosted(
     .map_err(internal)??;
     notify_models_changed(&app, &tts_manager);
     notify_account(&app);
-    account.finish_sign_out().await;
+    // Revocation and keychain cleanup in the background: the person is
+    // signed out already, and a locked credential store never holds up the
+    // screen.
+    tauri::async_runtime::spawn(async move { account.finish_sign_out().await });
     Ok(())
 }
 

@@ -364,8 +364,15 @@ mod tests {
         let account = Arc::new(account);
         account.set_voice("gone").unwrap();
         let mut engine = HostedEngine::new(Arc::clone(&account));
+        let told = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&told);
+        account.set_on_change(move || {
+            counter.fetch_add(1, Ordering::SeqCst);
+        });
         assert!(read(&mut engine).is_err());
         assert_eq!(account.voice(), None);
+        // The screen is told, so its dropdown follows.
+        assert_eq!(told.load(Ordering::SeqCst), 1);
         // The next read takes the gateway's first voice.
         read(&mut engine).unwrap();
     }

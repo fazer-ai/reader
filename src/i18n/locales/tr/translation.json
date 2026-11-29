@@ -31,6 +31,10 @@
       "openai-compatible": {
         "name": "Remote server",
         "description": "Voice from an OpenAI-compatible server"
+      },
+      "fazer-ai-voice": {
+        "name": "fazer.ai voice",
+        "description": "Hosted voice of your fazer.ai account"
       }
     },
     "errors": {
@@ -247,6 +251,74 @@
           "internal": "Unexpected error ({{detail}})."
         },
         "pendingRemoval": "The server was removed, but a key could not be deleted from the system credential store yet. Click Remove server to try again."
+      },
+      "hosted": {
+        "section": "fazer.ai voice",
+        "description": "A more natural voice, read on fazer.ai's servers with your account's minutes. The selected text only leaves your computer while this voice is in use.",
+        "signIn": "Sign in with your fazer.ai account",
+        "signInHint": "Opens your browser to sign in. No password is typed here.",
+        "waiting": "Continue in your browser. This screen updates by itself when you are done.",
+        "cancel": "Cancel",
+        "signedIn": "Connected to your fazer.ai account",
+        "expired": "Your session expired. Sign in again to keep using the fazer.ai voice.",
+        "signInAgain": "Sign in again",
+        "signOut": "Sign out",
+        "signOutTitle": "Sign out",
+        "signOutConfirm": "Sign out of your fazer.ai account on this computer? The local voice will be used again.",
+        "use": "Use this voice",
+        "inUse": "In use",
+        "voice": "Voice",
+        "noVoices": "No voices available right now.",
+        "refresh": "Refresh",
+        "devOrigin": "Development gateway: {{origin}}",
+        "balance": {
+          "title": "Minutes this month",
+          "used": "{{used}} of {{limit}} minutes used",
+          "remaining": "{{count}} min left",
+          "resets": "Renews on {{date}}",
+          "none": "Your account has no minutes yet. Subscribe to use the fazer.ai voice.",
+          "exhausted": "This month's minutes are used up. They come back on {{date}}.",
+          "loading": "Loading your minutes...",
+          "exhaustedNoDate": "This period's minutes are used up."
+        },
+        "origin": {
+          "paid_plan": "Your minutes come from your paid plan.",
+          "plan": "Your minutes come from your account's plan.",
+          "community_credit": "Your minutes come from the community credit."
+        },
+        "subscription": {
+          "canceling": "Your subscription ends on {{date}}.",
+          "pastDue": "The subscription payment did not go through. Update your card in Manage subscription.",
+          "cancelingNoDate": "Your subscription ends at the end of the paid period."
+        },
+        "subscribe": "Subscribe",
+        "manage": "Manage subscription",
+        "browserHint": "Subscribing and managing open in your browser.",
+        "callback": {
+          "title": "All set",
+          "message": "Your fazer.ai account is connected. You can go back to fazer.ai reader.",
+          "failedTitle": "Could not connect",
+          "failedMessage": "Your fazer.ai account was not connected. Go back to fazer.ai reader to try again."
+        },
+        "errors": {
+          "offline": "Can't reach fazer.ai. Check your internet connection and try again.",
+          "signedOut": "Sign in to your fazer.ai account to use this voice.",
+          "sessionExpired": "Your session expired. Sign in again in Models, fazer.ai voice.",
+          "quotaExceeded": "This month's minutes are used up. Subscribe or switch to the local voice.",
+          "alreadySubscribed": "You already have a subscription. Use Manage subscription.",
+          "billingUnavailable": "Subscriptions are not available right now. Try again later.",
+          "paymentProvider": "The payment service did not answer. Try again in a moment.",
+          "noSubscription": "There is no subscription to manage yet.",
+          "signInCancelled": "Sign-in cancelled.",
+          "signInDenied": "The connection was declined in the browser.",
+          "signInTimedOut": "Sign-in took too long. Try again.",
+          "keychain": "The system keychain did not respond ({{detail}}). Unlock it and try again.",
+          "gateway": "fazer.ai answered with an error ({{status}}). Try again.",
+          "badResponse": "fazer.ai sent an unexpected answer. Try again.",
+          "voiceUnavailable": "The fazer.ai voice is unavailable right now. Use the local voice for now.",
+          "internal": "Something went wrong ({{detail}}).",
+          "generic": "Could not reach fazer.ai. Try again."
+        }
       }
     },
     "pronunciation": {

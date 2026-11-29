@@ -7,11 +7,13 @@ import { ModelCard } from "@/components/onboarding";
 import { useModelStore } from "@/stores/modelStore";
 import { LANGUAGES } from "@/lib/constants/languages.ts";
 import type { ModelInfo } from "@/bindings";
+import { HostedVoiceSettings } from "./HostedVoiceSettings";
 import { RemoteEngineSettings } from "./RemoteEngineSettings";
 
 const SUPPORTED_ENGINE_TYPES: ModelInfo["engine_type"][] = [
   "Kokoro",
   "OpenAiCompatible",
+  "FazerAiHosted",
 ];
 
 const isSupportedModel = (model: ModelInfo): boolean => {
@@ -330,7 +332,8 @@ export const ModelsSettings: React.FC = () => {
               onSelect={handleModelSelect}
               onDownload={handleModelDownload}
               onDelete={
-                model.engine_type === "OpenAiCompatible"
+                model.engine_type === "OpenAiCompatible" ||
+                model.engine_type === "FazerAiHosted"
                   ? undefined
                   : handleModelDelete
               }
@@ -340,6 +343,14 @@ export const ModelsSettings: React.FC = () => {
               showRecommended={false}
             />
           ))}
+        </div>
+
+        {/* The fazer.ai voice, next to the local ones */}
+        <div className="space-y-3">
+          <h2 className="text-sm font-medium text-text/60">
+            {t("settings.models.hosted.section")}
+          </h2>
+          <HostedVoiceSettings />
         </div>
 
         {/* Available Models Section */}

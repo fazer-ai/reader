@@ -543,6 +543,118 @@ async testRemoteEngineConfig(input: RemoteConfigInput, text: string) : Promise<R
     else return { status: "error", error: e  as any };
 }
 },
+async getHostedAccount() : Promise<Result<AccountStatus, UiError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_hosted_account") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Opens the consent page in the browser and waits (up to 10 minutes) for
+ * it to come back. `page` is what the browser shows then, in the app's
+ * language.
+ */
+async signInHosted(page: CallbackPage) : Promise<Result<AccountStatus, UiError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("sign_in_hosted", { page }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async cancelHostedSignIn() : Promise<Result<null, UiError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("cancel_hosted_sign_in") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Signs out: the session is gone here at once (the engine stops using it
+ * and the selection moves to a local voice), then the device is revoked at
+ * the gateway.
+ */
+async signOutHosted() : Promise<Result<null, UiError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("sign_out_hosted") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async getHostedUsage() : Promise<Result<Usage, UiError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_hosted_usage") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async getHostedVoices() : Promise<Result<Voice[], UiError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_hosted_voices") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async setHostedVoice(voice: string) : Promise<Result<AccountStatus, UiError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("set_hosted_voice", { voice }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Replaces a saved voice the gateway no longer offers, only if it is still
+ * `expected`: a voice the person chose meanwhile is kept.
+ */
+async replaceDroppedHostedVoice(expected: string, voice: string) : Promise<Result<AccountStatus, UiError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("replace_dropped_hosted_voice", { expected, voice }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Opens Stripe Checkout in the browser.
+ */
+async openHostedCheckout() : Promise<Result<null, UiError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("open_hosted_checkout") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Opens the Stripe Customer Portal in the browser.
+ */
+async openHostedPortal() : Promise<Result<null, UiError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("open_hosted_portal") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Asks the gateway to read the subscription from Stripe again, when the
+ * person comes back from Checkout or the portal.
+ */
+async refreshHostedBilling() : Promise<Result<null, UiError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("refresh_hosted_billing") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async getModelStatus() : Promise<Result<ModelStatus, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("get_model_status") };
@@ -734,6 +846,23 @@ async isLaptop() : Promise<Result<boolean, string>> {
 
 /** user-defined types **/
 
+export type AccountState = "signed_out" | "signed_in" | "expired"
+/**
+ * What the account screen reads, with no token in it.
+ */
+export type AccountStatus = { state: AccountState; 
+/**
+ * The gateway this build talks to.
+ */
+origin: string; 
+/**
+ * A development build pointed at another gateway.
+ */
+custom_origin: boolean; voice: string | null; 
+/**
+ * A sign-in is waiting for the browser.
+ */
+signing_in: boolean }
 export type AppSettings = { bindings: Partial<{ [key in string]: ShortcutBinding }>; audio_feedback: boolean; audio_feedback_volume?: number; sound_theme?: SoundTheme; start_hidden?: boolean; autostart_enabled?: boolean; update_checks_enabled?: boolean; selected_model?: string; selected_output_device?: string | null; selected_language?: string; selected_kokoro_voice?: string | null; show_close_button?: boolean; overlay_position?: OverlayPosition; debug_mode?: boolean; log_level?: LogLevel; model_unload_timeout?: ModelUnloadTimeout; history_limit?: number; history_retention_period?: HistoryRetentionPeriod; app_language?: string; keyboard_implementation?: KeyboardImplementation; show_tray_icon?: boolean; tts_speed?: number; tts_shorten_first_chunk?: boolean; 
 /**
  * When the last chunk of a read starts, go on with the text selected
@@ -765,8 +894,23 @@ export type AudioFormat =
  */
 "wav"
 export type BindingResponse = { success: boolean; binding: ShortcutBinding | null; error: string | null }
+/**
+ * What the browser lands on once it comes back, in the app's language:
+ * `title` and `message` once the sign-in is done, `failed_*` when it was
+ * refused or could not finish.
+ */
+export type CallbackPage = { title: string; message: string; failed_title?: string; failed_message?: string }
+export type CommunityCredit = { seconds?: number; usedSeconds?: number; 
+/**
+ * `active` or `revoked`.
+ */
+state?: string }
 export type CustomSounds = { start: boolean; stop: boolean }
-export type EngineType = "Kokoro" | "Piper" | "OpenAiCompatible"
+export type EngineType = "Kokoro" | "Piper" | "OpenAiCompatible" | 
+/**
+ * The fazer.ai hosted voice, through the signed-in account.
+ */
+"FazerAiHosted"
 export type HistoryEntry = { id: number; file_name: string; timestamp: number; saved: boolean; title: string; transcription_text: string }
 export type HistoryRetentionPeriod = "never" | "preserve_limit" | "days_3" | "weeks_2" | "months_3"
 /**
@@ -912,6 +1056,7 @@ audio_secs: number;
 elapsed_ms: number }
 export type ShortcutBinding = { id: string; name: string; description: string; default_binding: string; current_binding: string }
 export type SoundTheme = "marimba" | "pop" | "custom"
+export type Subscription = { status?: string; currentPeriodEnd?: string | null; cancelAtPeriodEnd?: boolean }
 /**
  * An error for the settings screen: a code the front end translates
  * (`settings.models.remoteEngine.backend.<code>`) and its parameters.
@@ -929,6 +1074,17 @@ export type UpdateInstallMode =
  * Tell the user and open the release page instead.
  */
 "manual"
+/**
+ * `GET /usage`, as the app shows it. Fields the gateway adds later are
+ * ignored, and the ones an older gateway lacks default to empty.
+ */
+export type Usage = { plan?: UsagePlan | null; usedSeconds?: number; limitSeconds?: number; planSeconds?: number; 
+/**
+ * `paid_plan`, `plan` or `community_credit`: where the limit comes from.
+ */
+origin?: string | null; communityCredit?: CommunityCredit | null; subscription?: Subscription | null; periodStart?: string | null; resetsAt?: string | null }
+export type UsagePlan = { id?: string; name?: string }
+export type Voice = { id: string; name?: string; language?: string }
 
 /** tauri-specta globals **/
 

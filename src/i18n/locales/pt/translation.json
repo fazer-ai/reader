@@ -31,6 +31,10 @@
       "openai-compatible": {
         "name": "Servidor remoto",
         "description": "Voz de um servidor compatível com a OpenAI"
+      },
+      "fazer-ai-voice": {
+        "name": "Voz da fazer.ai",
+        "description": "Voz hospedada da sua conta da fazer.ai"
       }
     },
     "errors": {
@@ -247,6 +251,74 @@
           "internal": "Erro inesperado ({{detail}})."
         },
         "pendingRemoval": "O servidor foi removido, mas uma chave ainda não pôde ser apagada do cofre de senhas do sistema. Clique em Remover servidor para tentar de novo."
+      },
+      "hosted": {
+        "section": "Voz da fazer.ai",
+        "description": "Uma voz mais natural, lida nos servidores da fazer.ai com os minutos da sua conta. O texto selecionado só sai do computador enquanto esta voz estiver em uso.",
+        "signIn": "Entrar com a conta da fazer.ai",
+        "signInHint": "Abre o navegador para você entrar. Nenhuma senha é digitada aqui.",
+        "waiting": "Continue no navegador. Esta tela se atualiza sozinha quando você terminar.",
+        "cancel": "Cancelar",
+        "signedIn": "Conectado à sua conta da fazer.ai",
+        "expired": "Sua sessão expirou. Entre de novo para continuar usando a voz da fazer.ai.",
+        "signInAgain": "Entrar de novo",
+        "signOut": "Sair da conta",
+        "signOutTitle": "Sair da conta",
+        "signOutConfirm": "Sair da conta da fazer.ai neste computador? A voz local volta a ser usada.",
+        "use": "Usar esta voz",
+        "inUse": "Em uso",
+        "voice": "Voz",
+        "noVoices": "Nenhuma voz disponível agora.",
+        "refresh": "Atualizar",
+        "devOrigin": "Gateway de desenvolvimento: {{origin}}",
+        "balance": {
+          "title": "Minutos deste mês",
+          "used": "{{used}} de {{limit}} minutos usados",
+          "remaining": "Restam {{count}} min",
+          "resets": "Renova em {{date}}",
+          "none": "Sua conta ainda não tem minutos. Assine para usar a voz da fazer.ai.",
+          "exhausted": "Os minutos deste mês acabaram. Eles voltam em {{date}}.",
+          "loading": "Carregando seus minutos...",
+          "exhaustedNoDate": "Os minutos deste período acabaram."
+        },
+        "origin": {
+          "paid_plan": "Seus minutos vêm do plano pago.",
+          "plan": "Seus minutos vêm do plano da sua conta.",
+          "community_credit": "Seus minutos vêm do crédito da comunidade."
+        },
+        "subscription": {
+          "canceling": "Sua assinatura termina em {{date}}.",
+          "pastDue": "O pagamento da assinatura não foi aprovado. Atualize o cartão em Gerenciar assinatura.",
+          "cancelingNoDate": "Sua assinatura termina no fim do período pago."
+        },
+        "subscribe": "Assinar",
+        "manage": "Gerenciar assinatura",
+        "browserHint": "Assinar e gerenciar abrem no navegador.",
+        "callback": {
+          "title": "Tudo certo",
+          "message": "Sua conta da fazer.ai está conectada. Pode voltar ao fazer.ai reader.",
+          "failedTitle": "Não foi possível conectar",
+          "failedMessage": "A conta da fazer.ai não foi conectada. Volte ao fazer.ai reader para tentar de novo."
+        },
+        "errors": {
+          "offline": "Sem conexão com a fazer.ai. Confira a internet e tente de novo.",
+          "signedOut": "Entre na conta da fazer.ai para usar esta voz.",
+          "sessionExpired": "Sua sessão expirou. Entre de novo em Modelos, Voz da fazer.ai.",
+          "quotaExceeded": "Os minutos deste mês acabaram. Assine um plano ou troque para a voz local.",
+          "alreadySubscribed": "Você já tem uma assinatura. Use Gerenciar assinatura.",
+          "billingUnavailable": "A assinatura não está disponível agora. Tente mais tarde.",
+          "paymentProvider": "O serviço de pagamento não respondeu. Tente de novo em instantes.",
+          "noSubscription": "Ainda não há assinatura para gerenciar.",
+          "signInCancelled": "Entrada cancelada.",
+          "signInDenied": "A conexão foi recusada no navegador.",
+          "signInTimedOut": "A entrada demorou demais. Tente de novo.",
+          "keychain": "O cofre de senhas do sistema não respondeu ({{detail}}). Desbloqueie e tente de novo.",
+          "gateway": "A fazer.ai respondeu com um erro ({{status}}). Tente de novo.",
+          "badResponse": "A fazer.ai mandou uma resposta inesperada. Tente de novo.",
+          "voiceUnavailable": "A voz da fazer.ai está fora do ar agora. Use a voz local por enquanto.",
+          "internal": "Algo deu errado ({{detail}}).",
+          "generic": "Não foi possível falar com a fazer.ai. Tente de novo."
+        }
       }
     },
     "pronunciation": {

@@ -5,6 +5,7 @@
 //! [`EngineType`] variant, and list it in [`FAMILIES`]. Download, playback,
 //! history and the Models UI work unchanged.
 
+pub mod fazer_hosted;
 mod kokoro;
 pub mod openai_compatible;
 pub mod remote_config;
@@ -141,7 +142,11 @@ pub trait ModelFamily: Sync {
 
 /// Registered families, in detection priority order.
 /// Piper is disabled until it has had more testing.
-pub static FAMILIES: &[&dyn ModelFamily] = &[&kokoro::Kokoro, &openai_compatible::OpenAiCompatible];
+pub static FAMILIES: &[&dyn ModelFamily] = &[
+    &kokoro::Kokoro,
+    &openai_compatible::OpenAiCompatible,
+    &fazer_hosted::FazerHosted,
+];
 
 pub fn family_for(engine_type: &EngineType) -> &'static dyn ModelFamily {
     *FAMILIES
@@ -171,7 +176,11 @@ mod tests {
 
     #[test]
     fn every_engine_type_has_a_family() {
-        for engine_type in [EngineType::Kokoro, EngineType::OpenAiCompatible] {
+        for engine_type in [
+            EngineType::Kokoro,
+            EngineType::OpenAiCompatible,
+            EngineType::FazerAiHosted,
+        ] {
             assert_eq!(family_for(&engine_type).engine_type(), engine_type);
         }
     }

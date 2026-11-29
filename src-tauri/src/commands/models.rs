@@ -61,6 +61,11 @@ pub async fn delete_model(
     tts_manager: State<'_, Arc<TTSManager>>,
     model_id: String,
 ) -> Result<(), String> {
+    // By id first, before any selection change: the list may change while
+    // this runs (a sign-in adds the fazer.ai voice).
+    if model_id == crate::hosted::MODEL_ID {
+        return Err("The fazer.ai voice is removed by signing out in Models".into());
+    }
     // The remote engine has nothing to delete; its directory holds the user's
     // config (and API key). Refuse before touching the selection.
     if model_manager
@@ -68,6 +73,12 @@ pub async fn delete_model(
         .is_some_and(|m| m.engine_type == EngineType::OpenAiCompatible)
     {
         return Err("The remote engine is removed from its settings in Models".into());
+    }
+    if model_manager
+        .get_model_info(&model_id)
+        .is_some_and(|m| m.engine_type == EngineType::FazerAiHosted)
+    {
+        return Err("The fazer.ai voice is removed by signing out in Models".into());
     }
 
     // If deleting the active model, clear the selection the way a switch

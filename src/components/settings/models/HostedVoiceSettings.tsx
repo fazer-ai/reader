@@ -51,6 +51,8 @@ export const HostedVoiceSettings: React.FC = () => {
   const [usage, setUsage] = useState<Usage | null>(null);
   const [voices, setVoices] = useState<Voice[]>([]);
   const [error, setError] = useState<Failure | null>(null);
+  const [usageError, setUsageError] = useState<Failure | null>(null);
+  const [voicesError, setVoicesError] = useState<Failure | null>(null);
   const [busy, setBusy] = useState<Busy>(null);
   // Checkout or the portal was opened: the balance is read again when the
   // window gets the focus back.
@@ -82,14 +84,16 @@ export const HostedVoiceSettings: React.FC = () => {
     try {
       const result = await commands.getHostedUsage();
       if (!current()) return;
+      // The balance has its own error: a poll never clears the error of
+      // an action (Checkout, the portal, a voice change).
       if (result.status === "ok") {
         setUsage(result.data);
-        setError(null);
+        setUsageError(null);
       } else {
-        setError(failure(result.error));
+        setUsageError(failure(result.error));
       }
     } catch (err) {
-      if (current()) setError(failure(err));
+      if (current()) setUsageError(failure(err));
     }
   }, []);
 
@@ -99,6 +103,8 @@ export const HostedVoiceSettings: React.FC = () => {
     reloadTimers.current.forEach(clearTimeout);
     reloadTimers.current = [];
     setUsage(null);
+    setUsageError(null);
+    setVoicesError(null);
     // The catalog belongs to a session too: a new one loads its own.
     voicesSeq.current += 1;
     voicesGeneration.current = -1;
@@ -109,14 +115,19 @@ export const HostedVoiceSettings: React.FC = () => {
     // Only the newest catalog is applied.
     const seq = ++voicesSeq.current;
     const asked = generation.current;
+    const current = () => seq === voicesSeq.current;
     try {
       const result = await commands.getHostedVoices();
-      if (result.status === "ok" && seq === voicesSeq.current) {
+      if (!current()) return;
+      if (result.status === "ok") {
         setVoices(result.data);
+        setVoicesError(null);
         voicesGeneration.current = asked;
+      } else {
+        setVoicesError(failure(result.error));
       }
-    } catch {
-      // The balance read reports the problem.
+    } catch (err) {
+      if (current()) setVoicesError(failure(err));
     }
   }, []);
 
@@ -383,7 +394,7 @@ export const HostedVoiceSettings: React.FC = () => {
 
   const renderBalance = () => {
     if (!balance) {
-      return error ? null : (
+      return usageError ? null : (
         <p className="text-sm text-text/50">{t(`${HV}.balance.loading`)}</p>
       );
     }
@@ -584,13 +595,28 @@ export const HostedVoiceSettings: React.FC = () => {
                 onSelect={(value) => void handleVoice(value)}
                 disabled={busy !== null}
               />
+            ) : voicesError ? (
+              // The same failure as the balance's is said once, there.
+              voicesError.code !== usageError?.code && (
+                <p className="text-sm text-red-400 break-words" role="alert">
+                  {t(errorKey(voicesError.code), voicesError.params)}
+                </p>
+              )
             ) : (
-              <p className="text-sm text-text/50">{t(`${HV}.noVoices`)}</p>
+              // "No voices" only once the catalog answered empty.
+              voicesGeneration.current === generation.current && (
+                <p className="text-sm text-text/50">{t(`${HV}.noVoices`)}</p>
+              )
             )}
           </div>
         </div>
       )}
 
+      {signedIn && usageError && (
+        <p className="text-sm text-red-400 break-words" role="alert">
+          {t(errorKey(usageError.code), usageError.params)}
+        </p>
+      )}
       {error && error.code !== "signInCancelled" && (
         <p className="text-sm text-red-400 break-words" role="alert">
           {t(errorKey(error.code), error.params)}

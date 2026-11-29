@@ -158,16 +158,23 @@ impl HostedAccount {
     /// account starts empty, so the feature is never stuck on it.
     fn load_state(&self) -> Result<StoredState, HostedError> {
         let path = self.dir.join(STATE_FILE);
-        let raw = match std::fs::read_to_string(&path) {
+        let raw = match std::fs::read(&path) {
             Ok(raw) => raw,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(StoredState::default()),
             Err(e) => return Err(HostedError::Internal(format!("{STATE_FILE}: {e}"))),
         };
-        match serde_json::from_str(&raw) {
+        match serde_json::from_slice(&raw) {
             Ok(state) => Ok(state),
             Err(e) => {
                 log::warn!("{STATE_FILE} is not valid, moving it aside: {e}");
-                let _ = std::fs::rename(&path, self.dir.join(format!("{STATE_FILE}.invalid")));
+                let stamp = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_nanos())
+                    .unwrap_or_default();
+                let aside = self.dir.join(format!("{STATE_FILE}.invalid-{stamp}"));
+                std::fs::rename(&path, &aside).map_err(|e| {
+                    HostedError::Internal(format!("could not move {STATE_FILE} aside: {e}"))
+                })?;
                 Ok(StoredState::default())
             }
         }
@@ -417,11 +424,13 @@ impl HostedAccount {
         verifier: &str,
         redirect_uri: &str,
     ) -> Result<(), HostedError> {
+        // Before the exchange: without randomness no unique slot exists, and
+        // nothing should be issued.
+        let token_account = new_token_account(self.gateway.origin())?;
         let issued = self
             .gateway
             .exchange_code(code, verifier, redirect_uri)
             .await?;
-        let token_account = new_token_account(self.gateway.origin());
         if !self.attempt_current(seq) {
             self.discard_issued(&issued.refresh_token, None).await;
             return Err(HostedError::SignInCancelled);
@@ -813,13 +822,16 @@ fn renew_at(expires_in: u64) -> Instant {
 }
 
 /// A fresh credential store account for a refresh token of `origin`.
-fn new_token_account(origin: &str) -> String {
+fn new_token_account(origin: &str) -> Result<String, HostedError> {
     use sha2::{Digest, Sha256};
     let origin_hash = format!("{:x}", Sha256::digest(origin.as_bytes()));
-    let mut nonce = [0_u8; 8];
-    let _ = getrandom::fill(&mut nonce);
+    let mut nonce = [0_u8; 16];
+    getrandom::fill(&mut nonce).map_err(|e| HostedError::Internal(e.to_string()))?;
     let nonce: String = nonce.iter().map(|b| format!("{b:02x}")).collect();
-    format!("{TOKEN_ACCOUNT_PREFIX}:{}:{nonce}", &origin_hash[..16])
+    Ok(format!(
+        "{TOKEN_ACCOUNT_PREFIX}:{}:{nonce}",
+        &origin_hash[..16]
+    ))
 }
 
 #[cfg(test)]
@@ -832,7 +844,7 @@ pub(crate) mod testing {
     pub fn signed_in_account(origin: &str) -> (tempfile::TempDir, HostedAccount) {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("fazer-ai-voice");
-        let token_account = new_token_account(origin);
+        let token_account = new_token_account(origin).unwrap();
         let secrets = Arc::new(MemoryBackend::with(&token_account, "rdr_rt_test"));
         let account = HostedAccount::new(&dir, origin, secrets).unwrap();
         let origin = account.gateway.origin().to_string();
@@ -1588,10 +1600,18 @@ mod tests {
     fn an_invalid_account_file_is_moved_aside() {
         let f = fixture();
         std::fs::create_dir_all(&f.dir).unwrap();
-        std::fs::write(f.dir.join(STATE_FILE), "{not json").unwrap();
+        std::fs::write(f.dir.join(STATE_FILE), b"{not json \xff").unwrap();
         assert_eq!(f.account.status().state, AccountState::SignedOut);
         f.account.set_voice("ryan").unwrap();
-        assert!(f.dir.join(format!("{STATE_FILE}.invalid")).exists());
+        let moved = std::fs::read_dir(&f.dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .any(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with("account.json.invalid-")
+            });
+        assert!(moved);
         assert_eq!(f.account.voice().as_deref(), Some("ryan"));
     }
 

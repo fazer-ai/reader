@@ -36,7 +36,7 @@ jobs:
     steps:
       # For the validator only. The release commit is checked out further down.
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           persist-credentials: false
 
@@ -91,7 +91,7 @@ jobs:
           echo "target=$target" >> "$GITHUB_OUTPUT"
 
       - name: Checkout the release commit
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           ref: ${{ steps.draft.outputs.target }}
           persist-credentials: false

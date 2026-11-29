@@ -246,7 +246,7 @@ jobs:
         run: |
           if [ -z "$AZURE_CLIENT_ID" ] || [ -z "$AZURE_CLIENT_SECRET" ] || [ -z "$AZURE_TENANT_ID" ] \
             || [ -z "$AZURE_SIGNING_ENDPOINT" ] || [ -z "$AZURE_SIGNING_ACCOUNT" ] || [ -z "$AZURE_SIGNING_PROFILE" ]; then
-            echo "No Windows signing credentials, building unsigned"
+            echo "::warning title=Windows unsigned::Azure Trusted Signing is not configured, so the Windows installers are not signed and SmartScreen will warn on install"
             exit 0
           fi
           cargo install trusted-signing-cli
@@ -322,7 +322,7 @@ jobs:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
           if [ -z "$APPLE_CERTIFICATE" ]; then
-            echo "APPLE_CERTIFICATE not set, building unsigned"
+            echo "::warning title=macOS unsigned::APPLE_CERTIFICATE is not set, so the macOS app is not signed with a Developer ID and Gatekeeper will block it on first open"
             exit 0
           fi
           # Export to GITHUB_ENV so the Build step inherits them without needing
@@ -338,7 +338,7 @@ jobs:
             } >> "$GITHUB_ENV"
             echo "Notarization configured"
           else
-            echo "No notarization credentials, the build is signed but not notarized"
+            echo "::warning title=macOS not notarized::APPLE_ID, APPLE_PASSWORD or APPLE_TEAM_ID is missing, so the macOS app is signed but not notarized"
           fi
           if [ -z "$KEYCHAIN_PASSWORD" ]; then
             KEYCHAIN_PASSWORD="$(openssl rand -hex 24)"

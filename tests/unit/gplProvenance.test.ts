@@ -16,6 +16,7 @@ import {
   msiProvenance,
   parsePrintUris,
   ProvenanceError,
+  resolveMirrorUri,
   type Provenance,
 } from "../../scripts/ci/gpl/lib";
 import { packSourceAsset } from "../../scripts/ci/source-asset";
@@ -182,6 +183,68 @@ describe("Debian provenance", () => {
         return "";
       }),
     ).toThrow(ProvenanceError);
+  });
+
+  // GitHub's x64 Ubuntu runners point apt at a mirror list, so
+  // `apt-get source --print-uris` prints a "mirror+file:" URI that fetch
+  // cannot download.
+  describe("mirror+file URIs", () => {
+    const mirrorList = [
+      "# comment",
+      "http://azure.archive.ubuntu.com/ubuntu/\tpriority:1",
+      "https://archive.ubuntu.com/ubuntu/\tpriority:2",
+      "https://security.ubuntu.com/ubuntu/\tpriority:3",
+      "",
+    ].join("\n");
+    const read = (path: string) => {
+      if (path === "/etc/apt/apt-mirrors.txt") return mirrorList;
+      throw new Error(`ENOENT ${path}`);
+    };
+    const mirrored =
+      "mirror+file:/etc/apt/apt-mirrors.txt/pool/main/e/espeak-ng/espeak-ng_1.51%2bdfsg-12build1.dsc";
+
+    test("resolve to the canonical Ubuntu archive in the list", () => {
+      expect(resolveMirrorUri(mirrored, read)).toBe(
+        "https://archive.ubuntu.com/ubuntu/pool/main/e/espeak-ng/espeak-ng_1.51%2bdfsg-12build1.dsc",
+      );
+    });
+
+    test("fall back to the first mirror when no canonical one is listed", () => {
+      const only = (path: string) =>
+        path === "/etc/apt/apt-mirrors.txt"
+          ? "http://mirror.example/ubuntu\n"
+          : read(path);
+      expect(resolveMirrorUri(mirrored, only)).toBe(
+        "http://mirror.example/ubuntu/pool/main/e/espeak-ng/espeak-ng_1.51%2bdfsg-12build1.dsc",
+      );
+    });
+
+    test("leave plain URIs alone and fail on an unreadable or empty list", () => {
+      const plain = "http://ports.ubuntu.com/ubuntu-ports/pool/x.dsc";
+      expect(resolveMirrorUri(plain, read)).toBe(plain);
+      expect(() =>
+        resolveMirrorUri("mirror+file:/nowhere/pool/x.dsc", read),
+      ).toThrow(ProvenanceError);
+      expect(() => resolveMirrorUri(mirrored, () => "# nothing\n")).toThrow(
+        ProvenanceError,
+      );
+    });
+
+    test("debianProvenance records downloadable URIs", () => {
+      const p = debianProvenance(
+        { "espeak-ng": "/usr/bin/espeak-ng" },
+        fakeRun({
+          "apt-get source": printUris.replaceAll(
+            "http://ports.ubuntu.com/ubuntu-ports/",
+            "mirror+file:/etc/apt/apt-mirrors.txt/",
+          ),
+        }),
+        read,
+      );
+      for (const s of p.components[0].sources) {
+        expect(s.url).toStartWith("https://archive.ubuntu.com/ubuntu/pool/");
+      }
+    });
   });
 
   test("parses apt-get source --print-uris lines", () => {

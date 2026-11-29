@@ -127,6 +127,8 @@ fn sign_in_read_balance_and_sign_out_against_a_local_gateway() {
     let page = CallbackPage {
         title: "Tudo certo".into(),
         message: "Pode voltar ao app.".into(),
+        failed_title: "Não deu".into(),
+        failed_message: "Tente de novo no app.".into(),
     };
 
     // Sign in through the consent page.

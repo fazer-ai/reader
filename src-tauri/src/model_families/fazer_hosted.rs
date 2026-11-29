@@ -104,22 +104,26 @@ impl SpeechEngine for HostedEngine {
         control: &StreamControl<'_>,
     ) -> Result<(), String> {
         let account = Arc::clone(&self.account);
-        let (token, model, voice) =
+        let ((token, token_account), model, voice) =
             tauri::async_runtime::block_on(prepare(&account)).map_err(|e| e.read_message())?;
         let engine = self.engine_for(&model, &voice)?;
-        engine.set_api_key(token);
+        engine.set_api_key(token.clone());
         let first = engine.stream_checked(text, speed, on_audio, control);
         let outcome = match first {
-            // Refused before any audio: renew the token and try once more.
+            // Refused before any audio: renew the token of the same session
+            // and try once more. Refused again, the session is expired.
             Err(FetchError::Status(401)) => {
-                let renewed = tauri::async_runtime::block_on(async {
-                    account.invalidate_access_token().await;
-                    account.access_token().await
-                });
+                let renewed = tauri::async_runtime::block_on(
+                    account.renew_after_rejection(&token, &token_account),
+                );
                 match renewed {
                     Ok(token) => {
                         engine.set_api_key(token);
-                        engine.stream_checked(text, speed, on_audio, control)
+                        let second = engine.stream_checked(text, speed, on_audio, control);
+                        if matches!(second, Err(FetchError::Status(401))) {
+                            tauri::async_runtime::block_on(account.expire(&token_account));
+                        }
+                        second
                     }
                     Err(e) => return Err(e.read_message()),
                 }
@@ -135,10 +139,7 @@ impl SpeechEngine for HostedEngine {
                 self.inner = None;
                 HostedError::Gateway(400).read_message()
             }
-            Some(HostedError::SessionExpired) => {
-                tauri::async_runtime::block_on(account.invalidate_access_token());
-                HostedError::SessionExpired.read_message()
-            }
+            Some(HostedError::SessionExpired) => HostedError::SessionExpired.read_message(),
             Some(hosted) => hosted.read_message(),
             None => e.into_engine_error(timeout_secs),
         })
@@ -170,11 +171,13 @@ impl HostedEngine {
 
 /// The access token, the model and the voice of the next chunk. Signed out,
 /// nothing is sent.
-async fn prepare(account: &HostedAccount) -> Result<(String, String, String), HostedError> {
+async fn prepare(
+    account: &HostedAccount,
+) -> Result<((String, String), String, String), HostedError> {
     if !account.is_listed() {
         return Err(HostedError::SignedOut);
     }
-    let token = account.access_token().await?;
+    let token = account.bound_access_token().await?;
     let model = account.model_id().await?;
     let voice = match account.voice() {
         Some(voice) => voice,
@@ -356,8 +359,14 @@ mod tests {
             )
         });
         let (_dir, account) = signed_in_account(&server.origin);
-        let err = read(&mut HostedEngine::new(Arc::new(account))).unwrap_err();
+        let account = Arc::new(account);
+        let err = read(&mut HostedEngine::new(Arc::clone(&account))).unwrap_err();
         assert!(err.starts_with("[hosted:sessionExpired]"), "{err}");
+        // The screen then offers to sign in again.
+        assert_eq!(
+            account.status().state,
+            crate::hosted::account::AccountState::Expired
+        );
     }
 
     #[test]

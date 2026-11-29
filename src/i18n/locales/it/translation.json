@@ -294,7 +294,9 @@
         "browserHint": "Subscribing and managing open in your browser.",
         "callback": {
           "title": "All set",
-          "message": "Your fazer.ai account is connected. You can go back to fazer.ai reader."
+          "message": "Your fazer.ai account is connected. You can go back to fazer.ai reader.",
+          "failedTitle": "Could not connect",
+          "failedMessage": "Your fazer.ai account was not connected. Go back to fazer.ai reader to try again."
         },
         "errors": {
           "offline": "Can't reach fazer.ai. Check your internet connection and try again.",

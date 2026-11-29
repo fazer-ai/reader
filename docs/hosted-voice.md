@@ -9,7 +9,8 @@ PKCE with a loopback redirect (RFC 8252), the flow the gateway implements:
 1. The app listens on `http://127.0.0.1:<free port>/callback`, makes a verifier (32 random bytes, base64url) and its S256 challenge, and a state.
 2. It opens the browser on `<origin>/connect/reader?redirect_uri=...&code_challenge=...&code_challenge_method=S256&state=...&device_name=<hostname>`. The person signs in there, on the gateway's own page, and confirms.
 3. The browser comes back to the listener with `code` and `state`. Only a request to `/callback` with this sign-in's state counts: anything else gets a 404 and the wait goes on (a page that guesses the port cannot inject a code). `error=access_denied` ends the sign-in as refused.
-4. The app posts the code, the verifier and the same redirect to `POST /api/v1/auth/token` and gets a refresh token (one per device) and a first access token (15 minutes).
+4. The app posts the code, the verifier and the same redirect to `POST /api/v1/auth/token` and gets a refresh token (one per device) and a first access token (15 minutes). The browser's request is held open until then, so its page says whether the account got connected or not.
+5. The session is written only if this sign-in is still the one waiting (checked again under the file lock): a cancel, a sign-out or a newer sign-in during the exchange wins, and the refresh token the gateway issued is revoked and deleted.
 
 Why this flow and not the others:
 
@@ -22,14 +23,14 @@ The sign-in waits up to 10 minutes (the code's lifetime on the gateway). **Cance
 ## Tokens
 
 - **Refresh token:** in the system credential store (macOS Keychain, Windows Credential Manager, Secret Service), under the service `ai.fazer.reader` and an account `fazer_ai_voice_refresh_token:<origin hash>:<nonce>`, one per sign-in. It is written to the store before `account.json` names it, so a failed sign-in leaves the previous session as it was. Old ones are deleted after a new sign-in or a sign-out, and retried when the store refuses.
-- **Access token:** only in memory, renewed a minute before it expires. A route that answers 401 gets one renewal and one retry. A refresh answered `invalid_grant` (device revoked, password changed, unused past the gateway's limit) marks the session **expired**: the refresh token is deleted, the voice stays selected, reads fail with "sign in again", and the screen shows **Sign in again**.
+- **Access token:** only in memory, renewed a minute before it expires. A route that answers 401 gets one renewal and one retry, with a token of the same session (a session that changed meanwhile is never lent to the retry). Refused again, the session is marked expired. A refresh answered `invalid_grant` (device revoked, password changed, unused past the gateway's limit) marks the session **expired**: the refresh token is deleted, the voice stays selected, reads fail with "sign in again", and the screen shows **Sign in again**.
 - **`account.json`** (in `<app data>/models/fazer-ai-voice/`, mode 0600 on Unix): the gateway origin of the session, the device id, the credential store account, whether it expired, and the voice chosen. Never a token.
 
 A session belongs to the gateway origin that issued it: an app pointed at another gateway treats itself as signed out and never sends that token there.
 
 ## Signing out
 
-`sign_out_hosted` first forgets the session locally under the same protocol as removing the remote server (the active read stops, the engine is dropped, the selection moves to a local voice), with no network inside it. Then it revokes the device at `POST /api/v1/auth/revoke` and deletes the refresh token. Offline, the revocation fails quietly and the token is still deleted here. The chosen voice is kept for the next sign-in.
+`sign_out_hosted` first forgets the session locally under the same protocol as removing the remote server (the active read stops, the engine is dropped, the selection moves to a local voice), with no network and no credential store inside it. Then it revokes the device at `POST /api/v1/auth/revoke` and deletes the refresh token. Offline, the revocation fails quietly and the token is still deleted here. The chosen voice is kept for the next sign-in.
 
 ## Reading
 

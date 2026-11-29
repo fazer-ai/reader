@@ -883,9 +883,11 @@ export type AudioFormat =
 "wav"
 export type BindingResponse = { success: boolean; binding: ShortcutBinding | null; error: string | null }
 /**
- * What the browser lands on once it comes back, in the app's language.
+ * What the browser lands on once it comes back, in the app's language:
+ * `title` and `message` once the sign-in is done, `failed_*` when it was
+ * refused or could not finish.
  */
-export type CallbackPage = { title: string; message: string }
+export type CallbackPage = { title: string; message: string; failed_title?: string; failed_message?: string }
 export type CommunityCredit = { seconds?: number; usedSeconds?: number; 
 /**
  * `active` or `revoked`.

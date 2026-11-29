@@ -283,7 +283,7 @@ impl HostedAccount {
             }
         }
         let outcome = self
-            .sign_in_inner(open, page, device_name, timeout, cancel_rx)
+            .sign_in_inner(seq, open, page, device_name, timeout, cancel_rx)
             .await;
         {
             let mut slot = self.sign_in.lock().unwrap_or_else(|p| p.into_inner());
@@ -296,8 +296,19 @@ impl HostedAccount {
         Ok(self.status())
     }
 
+    /// Whether sign-in `seq` is still the one waiting: a cancel, a sign-out
+    /// or a newer sign-in ends it.
+    fn attempt_current(&self, seq: u64) -> bool {
+        self.sign_in
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            .is_some_and(|(s, _)| *s == seq)
+    }
+
     async fn sign_in_inner(
         &self,
+        seq: u64,
         open: impl FnOnce(&str) -> Result<(), String>,
         page: &CallbackPage,
         device_name: &str,
@@ -311,16 +322,43 @@ impl HostedAccount {
             self.gateway
                 .connect_url(&redirect_uri, &pkce.challenge, &pkce.state, device_name);
         open(&url).map_err(HostedError::Internal)?;
-        let code = tokio::select! {
-            code = listener.wait(&pkce.state, page) => code?,
+        let (code, reply) = tokio::select! {
+            back = listener.wait(&pkce.state) => back,
             _ = cancel => return Err(HostedError::SignInCancelled),
             _ = tokio::time::sleep(timeout) => return Err(HostedError::SignInTimedOut),
         };
+        // The browser waits on its request until the sign-in is settled, so
+        // its page says how it ended.
+        let outcome = match code {
+            Ok(code) => {
+                self.finish_sign_in(seq, &code, &pkce.verifier, &redirect_uri)
+                    .await
+            }
+            Err(e) => Err(e),
+        };
+        reply.finish(page, outcome.is_ok()).await;
+        outcome
+    }
+
+    /// Exchanges the code and stores the session, unless the sign-in was
+    /// cancelled or replaced meanwhile: then what the gateway issued is
+    /// revoked and deleted.
+    async fn finish_sign_in(
+        &self,
+        seq: u64,
+        code: &str,
+        verifier: &str,
+        redirect_uri: &str,
+    ) -> Result<(), HostedError> {
         let issued = self
             .gateway
-            .exchange_code(&code, &pkce.verifier, &redirect_uri)
+            .exchange_code(code, verifier, redirect_uri)
             .await?;
         let token_account = new_token_account(self.gateway.origin());
+        if !self.attempt_current(seq) {
+            self.discard_issued(&issued.refresh_token, None).await;
+            return Err(HostedError::SignInCancelled);
+        }
         // The token goes to the keychain before the file names it: a failure
         // here leaves the previous session as it was.
         {
@@ -329,7 +367,13 @@ impl HostedAccount {
             self.keychain(move |s| s.set(&account, &refresh)).await?;
         }
         let origin = self.gateway.origin().to_string();
+        // Checked again under the file lock, where a sign-out clears the
+        // session: a cancel, a sign-out or a newer sign-in after this point
+        // finds the session written and replaces or removes it.
         let written = self.update_state(|state| {
+            if !self.attempt_current(seq) {
+                return false;
+            }
             if let Some(old) = state.session.take() {
                 state.stale_token_accounts.push(old.token_account);
             }
@@ -339,11 +383,20 @@ impl HostedAccount {
                 token_account: token_account.clone(),
                 expired: false,
             });
+            true
         });
-        if let Err(e) = written {
-            let account = token_account.clone();
-            let _ = self.keychain(move |s| s.delete(&account)).await;
-            return Err(e);
+        match written {
+            Ok(true) => {}
+            Ok(false) => {
+                self.discard_issued(&issued.refresh_token, Some(&token_account))
+                    .await;
+                return Err(HostedError::SignInCancelled);
+            }
+            Err(e) => {
+                self.discard_issued(&issued.refresh_token, Some(&token_account))
+                    .await;
+                return Err(e);
+            }
         }
         *self.token.lock().await = Some(CachedToken {
             token_account,
@@ -351,6 +404,18 @@ impl HostedAccount {
             renew_at: renew_at(issued.expires_in),
         });
         Ok(())
+    }
+
+    /// Revokes a refresh token no session will use, and deletes it from the
+    /// credential store when it was written there.
+    async fn discard_issued(&self, refresh: &str, stored_as: Option<&str>) {
+        if let Err(e) = self.gateway.revoke(refresh).await {
+            log::warn!("Could not revoke an abandoned fazer.ai sign-in: {e}");
+        }
+        if let Some(account) = stored_as {
+            let account = account.to_string();
+            let _ = self.keychain(move |s| s.delete(&account)).await;
+        }
     }
 
     pub fn cancel_sign_in(&self) {
@@ -369,13 +434,14 @@ impl HostedAccount {
     /// it in two around the engine change (`commands::hosted`).
     #[cfg(test)]
     pub async fn sign_out(&self) -> Result<(), HostedError> {
-        let refresh = self.forget_session().await?;
-        self.finish_sign_out(refresh).await;
+        let forgotten = self.forget_session().await?;
+        self.finish_sign_out(forgotten).await;
         Ok(())
     }
 
-    /// The local half of a sign-out, quick and with no network: no read can
-    /// use the session once it returns. Answers the refresh token, for
+    /// The local half of a sign-out, quick, with no network and no
+    /// credential store: no read can use the session once it returns.
+    /// Answers the credential store account of its refresh token, for
     /// [`HostedAccount::finish_sign_out`].
     pub async fn forget_session(&self) -> Result<Option<String>, HostedError> {
         self.cancel_sign_in();
@@ -389,24 +455,23 @@ impl HostedAccount {
             session
         })?;
         drop(cached);
-        let Some(session) = session.filter(|s| s.origin == self.gateway.origin()) else {
-            return Ok(None);
-        };
-        match self.secret_get(&session.token_account).await {
-            Ok(refresh) => Ok(refresh),
-            Err(e) => {
-                log::warn!("Could not read the fazer.ai sign-in to revoke it: {e}");
-                Ok(None)
-            }
-        }
+        Ok(session
+            .filter(|s| s.origin == self.gateway.origin())
+            .map(|s| s.token_account))
     }
 
-    /// The network half: revokes the device at the gateway and deletes the
-    /// refresh tokens left in the credential store.
-    pub async fn finish_sign_out(&self, refresh: Option<String>) {
-        if let Some(refresh) = refresh {
-            if let Err(e) = self.gateway.revoke(&refresh).await {
-                log::warn!("Could not revoke the fazer.ai sign-in at the gateway: {e}");
+    /// The other half: reads the refresh token, revokes the device at the
+    /// gateway and deletes the refresh tokens left in the credential store.
+    pub async fn finish_sign_out(&self, token_account: Option<String>) {
+        if let Some(account) = token_account {
+            match self.secret_get(&account).await {
+                Ok(Some(refresh)) => {
+                    if let Err(e) = self.gateway.revoke(&refresh).await {
+                        log::warn!("Could not revoke the fazer.ai sign-in at the gateway: {e}");
+                    }
+                }
+                Ok(None) => {}
+                Err(e) => log::warn!("Could not read the fazer.ai sign-in to revoke it: {e}"),
             }
         }
         self.clean_stale_tokens().await;
@@ -414,6 +479,12 @@ impl HostedAccount {
 
     /// A valid access token, renewed when it is about to expire.
     pub async fn access_token(&self) -> Result<String, HostedError> {
+        self.bound_access_token().await.map(|(token, _)| token)
+    }
+
+    /// [`HostedAccount::access_token`] and the session it belongs to (its
+    /// credential store account), so a retry never crosses to another one.
+    pub async fn bound_access_token(&self) -> Result<(String, String), HostedError> {
         let mut cached = self.token.lock().await;
         let session = self.session().ok_or(HostedError::SignedOut)?;
         if session.expired {
@@ -421,7 +492,7 @@ impl HostedAccount {
         }
         if let Some(token) = cached.as_ref() {
             if token.token_account == session.token_account && Instant::now() < token.renew_at {
-                return Ok(token.access_token.clone());
+                return Ok((token.access_token.clone(), session.token_account));
             }
         }
         *cached = None;
@@ -433,11 +504,11 @@ impl HostedAccount {
         match self.gateway.refresh(&refresh).await {
             Ok(grant) => {
                 *cached = Some(CachedToken {
-                    token_account: session.token_account,
+                    token_account: session.token_account.clone(),
                     access_token: grant.access_token.clone(),
                     renew_at: renew_at(grant.expires_in),
                 });
-                Ok(grant.access_token)
+                Ok((grant.access_token, session.token_account))
             }
             Err(HostedError::SessionExpired) => {
                 self.expire(&session.token_account).await;
@@ -449,7 +520,7 @@ impl HostedAccount {
 
     /// Marks the session expired and deletes its refresh token, if it is
     /// still the one named `token_account`.
-    async fn expire(&self, token_account: &str) {
+    pub(crate) async fn expire(&self, token_account: &str) {
         let marked = self.update_state(|state| match state.session.as_mut() {
             Some(s) if s.token_account == token_account && !s.expired => {
                 s.expired = true;
@@ -474,18 +545,50 @@ impl HostedAccount {
         *self.token.lock().await = None;
     }
 
-    /// Runs `call` with an access token, and once more with a new one when
-    /// the gateway refuses the first (revoked on another replica, clock skew).
+    /// Drops the cached access token only if it is still `rejected`: a
+    /// newer one another call already got is kept.
+    pub async fn invalidate_access_token_if(&self, rejected: &str) {
+        let mut cached = self.token.lock().await;
+        if cached.as_ref().is_some_and(|t| t.access_token == rejected) {
+            *cached = None;
+        }
+    }
+
+    /// A new access token after `rejected` was refused, for the same session:
+    /// one that changed meanwhile (sign-out, another sign-in) answers
+    /// [`HostedError::SignedOut`] instead of lending its token.
+    pub async fn renew_after_rejection(
+        &self,
+        rejected: &str,
+        token_account: &str,
+    ) -> Result<String, HostedError> {
+        self.invalidate_access_token_if(rejected).await;
+        let (token, account) = self.bound_access_token().await?;
+        if account != token_account {
+            return Err(HostedError::SignedOut);
+        }
+        Ok(token)
+    }
+
+    /// Runs `call` with an access token, and once more with a new one of the
+    /// same session when the gateway refuses the first (revoked on another
+    /// replica, clock skew). Refused twice, the session is expired.
     pub async fn with_token<T, F, Fut>(&self, call: F) -> Result<T, HostedError>
     where
         F: Fn(String) -> Fut,
         Fut: std::future::Future<Output = Result<T, HostedError>>,
     {
-        let token = self.access_token().await?;
-        match call(token).await {
+        let (token, token_account) = self.bound_access_token().await?;
+        match call(token.clone()).await {
             Err(HostedError::SessionExpired) => {
-                self.invalidate_access_token().await;
-                call(self.access_token().await?).await
+                let renewed = self.renew_after_rejection(&token, &token_account).await?;
+                match call(renewed).await {
+                    Err(HostedError::SessionExpired) => {
+                        self.expire(&token_account).await;
+                        Err(HostedError::SessionExpired)
+                    }
+                    other => other,
+                }
             }
             other => other,
         }
@@ -589,12 +692,25 @@ mod tests {
     /// A gateway that issues `rdr_rt_<n>` refresh tokens and `at_<n>`
     /// access tokens, and answers the account routes to any `at_` token.
     fn fake_gateway(refresh_ok: Arc<std::sync::atomic::AtomicBool>) -> TestServer {
+        fake_gateway_with(refresh_ok, Arc::default())
+    }
+
+    /// `refuse_routes`: the account routes refuse every access token.
+    fn fake_gateway_with(
+        refresh_ok: Arc<std::sync::atomic::AtomicBool>,
+        refuse_routes: Arc<std::sync::atomic::AtomicBool>,
+    ) -> TestServer {
         let issued = Arc::new(AtomicUsize::new(0));
         TestServer::start(move |r: &Recorded| {
             let body: serde_json::Value = serde_json::from_str(&r.body).unwrap_or(json!({}));
             match r.path.as_str() {
                 "/api/v1/auth/token" => match body["grant_type"].as_str() {
-                    Some("authorization_code") if body["code"] == "good" => {
+                    Some("authorization_code")
+                        if body["code"] == "good" || body["code"] == "slow" =>
+                    {
+                        if body["code"] == "slow" {
+                            std::thread::sleep(Duration::from_millis(400));
+                        }
                         let n = issued.fetch_add(1, Ordering::SeqCst);
                         Reply::json(
                             200,
@@ -615,7 +731,10 @@ mod tests {
                 },
                 "/api/v1/auth/revoke" => Reply::json(200, json!({"ok":true})),
                 "/api/v1/usage" => match r.header("authorization") {
-                    Some(auth) if auth.starts_with("Bearer at_") => {
+                    Some(auth)
+                        if auth.starts_with("Bearer at_")
+                            && !refuse_routes.load(Ordering::SeqCst) =>
+                    {
                         Reply::json(200, json!({"usedSeconds":60,"limitSeconds":3600}))
                     }
                     _ => Reply::json(401, json!({"error":{"code":"invalid_token"}})),
@@ -634,6 +753,7 @@ mod tests {
         server: TestServer,
         secrets: Arc<MemoryBackend>,
         refresh_ok: Arc<std::sync::atomic::AtomicBool>,
+        refuse_routes: Arc<std::sync::atomic::AtomicBool>,
         account: HostedAccount,
     }
 
@@ -641,7 +761,8 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("fazer-ai-voice");
         let refresh_ok = Arc::new(std::sync::atomic::AtomicBool::new(true));
-        let server = fake_gateway(Arc::clone(&refresh_ok));
+        let refuse_routes = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let server = fake_gateway_with(Arc::clone(&refresh_ok), Arc::clone(&refuse_routes));
         let secrets = Arc::new(MemoryBackend::default());
         let account = HostedAccount::new(&dir, &server.origin, secrets.clone()).unwrap();
         Fixture {
@@ -650,6 +771,7 @@ mod tests {
             server,
             secrets,
             refresh_ok,
+            refuse_routes,
             account,
         }
     }
@@ -671,10 +793,42 @@ mod tests {
         }
     }
 
+    /// Plays the browser with `query` after the redirect, and hands back
+    /// the page it was shown.
+    fn browser_seeing(
+        query: &'static str,
+    ) -> (
+        impl FnOnce(&str) -> Result<(), String>,
+        tokio::sync::oneshot::Receiver<String>,
+    ) {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let open = move |url: &str| {
+            let url = reqwest::Url::parse(url).unwrap();
+            let pairs: std::collections::HashMap<_, _> = url.query_pairs().into_owned().collect();
+            let target = format!("{}?{query}&state={}", pairs["redirect_uri"], pairs["state"]);
+            tokio::spawn(async move {
+                let client = reqwest::Client::builder().no_proxy().build().unwrap();
+                let text = client
+                    .get(target)
+                    .send()
+                    .await
+                    .unwrap()
+                    .text()
+                    .await
+                    .unwrap();
+                let _ = tx.send(text);
+            });
+            Ok(())
+        };
+        (open, rx)
+    }
+
     fn page() -> CallbackPage {
         CallbackPage {
             title: "Pronto".into(),
             message: "Volte ao app.".into(),
+            failed_title: "Não deu".into(),
+            failed_message: "Tente de novo no app.".into(),
         }
     }
 
@@ -851,7 +1005,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_refused_access_token_is_renewed_once_and_retried() {
+    async fn a_missing_access_token_is_renewed_before_the_call() {
         let f = fixture();
         signed_in(&f).await;
         // Expire the cached token by hand: the next call renews it.
@@ -998,6 +1152,127 @@ mod tests {
         );
         let portal = f.server.recorded().pop().unwrap();
         assert_eq!(portal.header("authorization"), Some("Bearer at_0"));
+    }
+
+    #[tokio::test]
+    async fn the_browser_page_says_how_the_sign_in_ended() {
+        let f = fixture();
+        let (open, page_shown) = browser_seeing("code=good");
+        f.account
+            .sign_in(open, &page(), "Mac", SIGN_IN_TIMEOUT)
+            .await
+            .unwrap();
+        assert!(page_shown.await.unwrap().contains("Volte ao app."));
+
+        let (open, page_shown) = browser_seeing("error=access_denied");
+        let _ = f
+            .account
+            .sign_in(open, &page(), "Mac", SIGN_IN_TIMEOUT)
+            .await;
+        let shown = page_shown.await.unwrap();
+        assert!(shown.contains("Tente de novo no app."), "{shown}");
+
+        // A code the gateway refuses: the page does not claim success.
+        let (open, page_shown) = browser_seeing("code=bad");
+        let err = f
+            .account
+            .sign_in(open, &page(), "Mac", SIGN_IN_TIMEOUT)
+            .await
+            .unwrap_err();
+        assert_eq!(err, HostedError::SignInTimedOut);
+        assert!(page_shown.await.unwrap().contains("Tente de novo no app."));
+    }
+
+    #[tokio::test]
+    async fn a_cancel_while_the_code_is_exchanged_leaves_no_session() {
+        let f = Arc::new(fixture());
+        let waiting = Arc::clone(&f);
+        let task = tokio::spawn(async move {
+            waiting
+                .account
+                .sign_in(browser("slow"), &page(), "Mac", SIGN_IN_TIMEOUT)
+                .await
+        });
+        // Cancel once the exchange is under way.
+        for _ in 0..200 {
+            if f.server
+                .paths()
+                .iter()
+                .any(|p| p == "POST /api/v1/auth/token")
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        f.account.cancel_sign_in();
+        assert_eq!(
+            task.await.unwrap().unwrap_err(),
+            HostedError::SignInCancelled
+        );
+        assert_eq!(f.account.status().state, AccountState::SignedOut);
+        assert!(stored_tokens(&f).is_empty());
+        // What the gateway issued is revoked.
+        let revoke = f
+            .server
+            .recorded()
+            .into_iter()
+            .find(|r| r.path == "/api/v1/auth/revoke")
+            .expect("revoked");
+        assert!(revoke.body.contains("rdr_rt_0"));
+    }
+
+    #[tokio::test]
+    async fn a_sign_out_during_the_exchange_wins() {
+        let f = Arc::new(fixture());
+        let waiting = Arc::clone(&f);
+        let task = tokio::spawn(async move {
+            waiting
+                .account
+                .sign_in(browser("slow"), &page(), "Mac", SIGN_IN_TIMEOUT)
+                .await
+        });
+        for _ in 0..200 {
+            if f.server
+                .paths()
+                .iter()
+                .any(|p| p == "POST /api/v1/auth/token")
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        f.account.sign_out().await.unwrap();
+        assert!(task.await.unwrap().is_err());
+        assert_eq!(f.account.status().state, AccountState::SignedOut);
+        assert!(stored_tokens(&f).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_route_that_refuses_a_fresh_token_expires_the_session() {
+        let f = fixture();
+        signed_in(&f).await;
+        f.refuse_routes.store(true, Ordering::SeqCst);
+        assert_eq!(
+            f.account.usage().await.unwrap_err(),
+            HostedError::SessionExpired
+        );
+        assert_eq!(f.account.status().state, AccountState::Expired);
+    }
+
+    #[tokio::test]
+    async fn a_retry_never_crosses_to_another_session() {
+        let f = fixture();
+        signed_in(&f).await;
+        let (token, account) = f.account.bound_access_token().await.unwrap();
+        // Another sign-in replaced the session while a call was refused.
+        signed_in(&f).await;
+        assert_eq!(
+            f.account
+                .renew_after_rejection(&token, &account)
+                .await
+                .unwrap_err(),
+            HostedError::SignedOut
+        );
     }
 
     #[test]

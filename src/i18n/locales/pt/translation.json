@@ -294,7 +294,9 @@
         "browserHint": "Assinar e gerenciar abrem no navegador.",
         "callback": {
           "title": "Tudo certo",
-          "message": "Sua conta da fazer.ai está conectada. Pode voltar ao fazer.ai reader."
+          "message": "Sua conta da fazer.ai está conectada. Pode voltar ao fazer.ai reader.",
+          "failedTitle": "Não foi possível conectar",
+          "failedMessage": "A conta da fazer.ai não foi conectada. Volte ao fazer.ai reader para tentar de novo."
         },
         "errors": {
           "offline": "Sem conexão com a fazer.ai. Confira a internet e tente de novo.",

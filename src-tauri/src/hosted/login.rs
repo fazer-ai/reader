@@ -40,11 +40,34 @@ pub fn challenge_for(verifier: &str) -> String {
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()))
 }
 
-/// What the browser lands on once it comes back, in the app's language.
+/// What the browser lands on once it comes back, in the app's language:
+/// `title` and `message` once the sign-in is done, `failed_*` when it was
+/// refused or could not finish.
 #[derive(Debug, Clone, Default, Deserialize, Type)]
 pub struct CallbackPage {
     pub title: String,
     pub message: String,
+    #[serde(default)]
+    pub failed_title: String,
+    #[serde(default)]
+    pub failed_message: String,
+}
+
+/// The browser's request, held open until the sign-in knows how it ended.
+pub struct PendingReply {
+    stream: tokio::net::TcpStream,
+}
+
+impl PendingReply {
+    /// Answers the browser with the page for how the sign-in ended.
+    pub async fn finish(mut self, page: &CallbackPage, succeeded: bool) {
+        let (title, message) = if succeeded {
+            (&page.title, &page.message)
+        } else {
+            (&page.failed_title, &page.failed_message)
+        };
+        let _ = respond(&mut self.stream, "200 OK", &page_html(title, message)).await;
+    }
 }
 
 /// What a request to the listener means. `None`: not the callback of this
@@ -96,10 +119,11 @@ pub async fn bind() -> Result<Listener, HostedError> {
 }
 
 impl Listener {
-    /// Waits for the browser to come back with this sign-in's `state` and
-    /// answers it with `page`. Requests for anything else get a 404 and the
-    /// wait goes on.
-    pub async fn wait(self, state: &str, page: &CallbackPage) -> Result<String, HostedError> {
+    /// Waits for the browser to come back with this sign-in's `state`, and
+    /// hands back its request unanswered, so the page it shows can say how
+    /// the sign-in ended. Requests for anything else get a 404 and the wait
+    /// goes on.
+    pub async fn wait(self, state: &str) -> (Result<String, HostedError>, PendingReply) {
         loop {
             let (mut stream, _) = match self.listener.accept().await {
                 Ok(accepted) => accepted,
@@ -112,10 +136,7 @@ impl Listener {
                 continue;
             };
             match parse_callback(&target, state) {
-                Some(outcome) => {
-                    let _ = respond(&mut stream, "200 OK", &page_html(page)).await;
-                    return outcome;
-                }
+                Some(outcome) => return (outcome, PendingReply { stream }),
                 None => {
                     let _ = respond(&mut stream, "404 Not Found", "").await;
                 }
@@ -177,14 +198,14 @@ fn escape(text: &str) -> String {
         .replace('"', "&quot;")
 }
 
-fn page_html(page: &CallbackPage) -> String {
+fn page_html(title: &str, message: &str) -> String {
     format!(
         "<!doctype html><html><head><meta charset=\"utf-8\"><title>{title}</title>\
 <style>body{{font-family:system-ui,sans-serif;display:flex;min-height:90vh;align-items:center;justify-content:center;color:#1f1f1f;background:#fafafa}}\
 main{{max-width:28rem;text-align:center}}@media (prefers-color-scheme:dark){{body{{color:#eee;background:#161616}}}}</style>\
 </head><body><main><h1>{title}</h1><p>{message}</p></main></body></html>",
-        title = escape(&page.title),
-        message = escape(&page.message),
+        title = escape(title),
+        message = escape(message),
     )
 }
 
@@ -224,10 +245,7 @@ mod tests {
 
     #[test]
     fn the_page_is_escaped() {
-        let html = page_html(&CallbackPage {
-            title: "<b>oi</b>".into(),
-            message: "a & b".into(),
-        });
+        let html = page_html("<b>oi</b>", "a & b");
         assert!(html.contains("&lt;b&gt;oi&lt;/b&gt;"));
         assert!(html.contains("a &amp; b"));
     }
@@ -241,8 +259,14 @@ mod tests {
         let page = CallbackPage {
             title: "Pronto".into(),
             message: "Pode voltar ao app.".into(),
+            failed_title: "Não deu".into(),
+            failed_message: "Volte ao app.".into(),
         };
-        let wait = tokio::spawn(async move { listener.wait("st", &page).await });
+        let wait = tokio::spawn(async move {
+            let (code, reply) = listener.wait("st").await;
+            reply.finish(&page, code.is_ok()).await;
+            code
+        });
         let base = redirect.trim_end_matches("/callback").to_string();
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
         let favicon = client

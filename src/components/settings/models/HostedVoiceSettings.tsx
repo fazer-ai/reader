@@ -56,12 +56,18 @@ export const HostedVoiceSettings: React.FC = () => {
   // window gets the focus back.
   const awaitingReturn = useRef(false);
   const reloadTimers = useRef<ReturnType<typeof setTimeout>[]>([]);
+  // Bumped on every session change (sign-in, sign-out, an event from the
+  // backend) and on unmount: an answer started before it is dropped.
+  const generation = useRef(0);
+  const mounted = useRef(true);
 
   const signedIn = account?.state === "signed_in";
 
   const loadUsage = useCallback(async () => {
+    const asked = generation.current;
     try {
       const result = await commands.getHostedUsage();
+      if (asked !== generation.current) return;
       if (result.status === "ok") {
         setUsage(result.data);
         setError(null);
@@ -69,8 +75,16 @@ export const HostedVoiceSettings: React.FC = () => {
         setError(failure(result.error));
       }
     } catch (err) {
-      setError(failure(err));
+      if (asked === generation.current) setError(failure(err));
     }
+  }, []);
+
+  const newSession = useCallback(() => {
+    generation.current += 1;
+    awaitingReturn.current = false;
+    reloadTimers.current.forEach(clearTimeout);
+    reloadTimers.current = [];
+    setUsage(null);
   }, []);
 
   const loadVoices = useCallback(async () => {
@@ -106,15 +120,19 @@ export const HostedVoiceSettings: React.FC = () => {
   }, [loadAccount, loadUsage, loadVoices]);
 
   useEffect(() => {
+    mounted.current = true;
     void refreshAll();
     const unlisten = listen("hosted-account-changed", () => {
+      newSession();
       void refreshAll();
       void loadModels();
     });
     return () => {
+      mounted.current = false;
+      generation.current += 1;
       void unlisten.then((stop) => stop());
     };
-  }, [refreshAll, loadModels]);
+  }, [refreshAll, loadModels, newSession]);
 
   // Back from Checkout or the portal: ask the gateway to read Stripe again,
   // then the balance a few times, as the webhook can be late.
@@ -123,10 +141,12 @@ export const HostedVoiceSettings: React.FC = () => {
       if (!awaitingReturn.current) return;
       awaitingReturn.current = false;
       reloadTimers.current.forEach(clearTimeout);
+      const asked = generation.current;
       void commands
         .refreshHostedBilling()
         .catch(() => undefined)
         .finally(() => {
+          if (!mounted.current || asked !== generation.current) return;
           reloadTimers.current = RETURN_RELOADS_MS.map((ms) =>
             setTimeout(() => void loadUsage(), ms),
           );
@@ -142,11 +162,14 @@ export const HostedVoiceSettings: React.FC = () => {
   const handleSignIn = async () => {
     setBusy("signIn");
     setError(null);
+    newSession();
     setAccount((prev) => (prev ? { ...prev, signing_in: true } : prev));
     try {
       const result = await commands.signInHosted({
         title: t(`${HV}.callback.title`),
         message: t(`${HV}.callback.message`),
+        failed_title: t(`${HV}.callback.failedTitle`),
+        failed_message: t(`${HV}.callback.failedMessage`),
       });
       if (result.status === "ok") {
         setAccount(result.data);
@@ -178,6 +201,7 @@ export const HostedVoiceSettings: React.FC = () => {
     });
     if (!confirmed) return;
     setBusy("signOut");
+    newSession();
     try {
       const result = await commands.signOutHosted();
       if (result.status === "error") setError(failure(result.error));
@@ -185,7 +209,7 @@ export const HostedVoiceSettings: React.FC = () => {
     } catch (err) {
       setError(failure(err));
     } finally {
-      setUsage(null);
+      newSession();
       await Promise.all([loadAccount(), loadModels(), loadCurrentModel()]);
       setBusy(null);
     }

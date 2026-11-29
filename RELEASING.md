@@ -2,6 +2,10 @@
 
 How a release is built, checked and published, and what the in-app updater expects from it.
 
+## Versioning
+
+fazer.ai reader has its own [SemVer](https://semver.org/) line, starting at `0.1.0`. It does not follow Parrot's `YY.MM.N` versions. Every gate compares versions by SemVer (`isSemver` and `compareSemver` in `scripts/release/verify-updater.mjs`), so `0.1.0` is a valid first release: with no published release yet, GitHub answers `releases/latest` with 404 and the Publish release workflow lets it through.
+
 ## Feed
 
 The app checks `https://github.com/fazer-ai/reader/releases/latest/download/latest.json` and installs only what is signed by the fazer.ai reader updater key (minisign key id `EAAD73EC5CF53D66`, public half in `src-tauri/tauri.conf.json` and pinned by the tests in `src-tauri/src/updates.rs`).
@@ -38,7 +42,7 @@ Release jobs use the environment named by the `RELEASE_ENVIRONMENT` repository v
 
 ## Steps
 
-1. Bump the version in `package.json`, `src-tauri/Cargo.toml` and `src-tauri/tauri.conf.json` (the lint workflow checks they match) and merge to `main`.
+1. Bump the version in `package.json`, `src-tauri/Cargo.toml`, `src-tauri/tauri.conf.json` and the app crate in `src-tauri/Cargo.lock` (the lint workflow checks the first three match, `tests/unit/appVersion.test.ts` checks all four) and merge to `main`.
 2. Run the **Release** workflow on `main`. It:
    - reads the version and the commit SHA, and refuses a tag `v<version>` that already exists on another commit;
    - signs a probe with the updater key and verifies it against the public key in `tauri.conf.json` (Tauri CLI signs with a mismatched key and only warns);

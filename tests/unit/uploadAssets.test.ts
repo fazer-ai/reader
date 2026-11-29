@@ -46,8 +46,8 @@ function fakeGitHub(
 
 describe("upload-assets", () => {
   test("asset names follow GitHub's renaming of spaces", () => {
-    expect(assetName("/x/fazer.ai reader_26.11.1_amd64.AppImage")).toBe(
-      "fazer.ai.reader_26.11.1_amd64.AppImage",
+    expect(assetName("/x/fazer.ai reader_0.1.0_amd64.AppImage")).toBe(
+      "fazer.ai.reader_0.1.0_amd64.AppImage",
     );
   });
 

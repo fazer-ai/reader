@@ -260,12 +260,12 @@ describe("compareSemver", () => {
   });
 
   test("ignores a leading v and build metadata", () => {
-    expect(compareSemver("v26.11.1", "26.11.1+build.5")).toBe(0);
+    expect(compareSemver("v0.1.0", "0.1.0+build.5")).toBe(0);
   });
 
   test("refuses what is not SemVer", () => {
-    expect(() => compareSemver("26.11", "26.11.1")).toThrow("not a SemVer");
-    expect(() => compareSemver("26.11.01", "26.11.1")).toThrow("not a SemVer");
+    expect(() => compareSemver("0.1", "0.1.0")).toThrow("not a SemVer");
+    expect(() => compareSemver("0.01.0", "0.1.0")).toThrow("not a SemVer");
   });
 
   test("refuses a zero-padded numeric prerelease identifier", () => {
@@ -276,7 +276,7 @@ describe("compareSemver", () => {
     expect(isSemver("1.0.0-01")).toBe(false);
     expect(isSemver("1.0.0-0")).toBe(true);
     expect(isSemver("1.0.0-0a.01b")).toBe(true);
-    expect(isSemver("26.11.1")).toBe(true);
+    expect(isSemver("0.1.0")).toBe(true);
   });
 });
 

@@ -8,6 +8,8 @@ export interface DropdownOption {
 }
 
 interface DropdownProps {
+  /** Id of the button, for a `<label htmlFor>`. */
+  id?: string;
   options: DropdownOption[];
   className?: string;
   selectedValue: string | null;
@@ -18,6 +20,7 @@ interface DropdownProps {
 }
 
 export const Dropdown: React.FC<DropdownProps> = ({
+  id,
   options,
   selectedValue,
   onSelect,
@@ -61,6 +64,7 @@ export const Dropdown: React.FC<DropdownProps> = ({
   return (
     <div className={`relative ${className}`} ref={dropdownRef}>
       <button
+        id={id}
         type="button"
         className={`px-2 py-1 text-sm font-semibold bg-mid-gray/10 border border-mid-gray/80 rounded-md min-w-[200px] text-start flex items-center justify-between transition-all duration-150 ${
           disabled

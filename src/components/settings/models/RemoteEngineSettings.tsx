@@ -14,6 +14,7 @@ import {
   type Message,
   type RemoteEngineFormState,
   formFromView,
+  originOf,
   MAX_PCM_SAMPLE_RATE,
   MAX_TIMEOUT_SECS,
   MIN_PCM_SAMPLE_RATE,
@@ -61,6 +62,18 @@ const Field: React.FC<{
 
 const RE = "settings.models.remoteEngine";
 
+/** Origin of an http(s) address as the backend binds keys, or `null`. */
+const urlOrigin = (value: string): string | null => {
+  try {
+    const url = new URL(value.trim());
+    return url.protocol === "http:" || url.protocol === "https:"
+      ? originOf(url)
+      : null;
+  } catch {
+    return null;
+  }
+};
+
 /** The voice option that switches to typing the voice. */
 const OTHER_VOICE = "\u0000other";
 
@@ -100,6 +113,9 @@ export const RemoteEngineSettings: React.FC<RemoteEngineSettingsProps> = ({
   const [form, setForm] = useState<RemoteEngineFormState>(formFromView(null));
   const [keyMode, setKeyMode] = useState<ApiKeyMode>("replace");
   const [newKey, setNewKey] = useState("");
+  // Origin of the server the new key was typed for: the key is never sent
+  // to another one without being typed again.
+  const [newKeyOrigin, setNewKeyOrigin] = useState<string | null>(null);
   const [status, setStatus] = useState<Status>({ kind: "idle" });
   // The voice is typed instead of picked from the preset's list.
   const [typingVoice, setTypingVoice] = useState(false);
@@ -110,6 +126,7 @@ export const RemoteEngineSettings: React.FC<RemoteEngineSettingsProps> = ({
     setForm(formFromView(view));
     setKeyMode(view?.has_api_key ? "keep" : "replace");
     setNewKey("");
+    setNewKeyOrigin(null);
   }, []);
 
   // Read once on mount; nothing here depends on the language.
@@ -154,15 +171,24 @@ export const RemoteEngineSettings: React.FC<RemoteEngineSettingsProps> = ({
   const input = () => toInput(form, hasStoredKey, keyMode, newKey);
 
   const preset = matchEnginePreset(form);
-  const voiceFromList =
-    preset !== null && !typingVoice && preset.voices.includes(form.voice);
+  const voiceFromList = preset !== null && !typingVoice;
 
   const choosePreset = (id: string) => {
     const chosen = ENGINE_PRESETS.find((p) => p.id === id);
     if (!chosen) return;
     setForm((prev) => applyEnginePreset(prev, chosen));
+    // A key typed for the previous service does not follow to this one.
+    if (newKey !== "" && urlOrigin(chosen.baseUrl) !== newKeyOrigin) {
+      setNewKey("");
+      setNewKeyOrigin(null);
+    }
     setTypingVoice(false);
     setStatus({ kind: "idle" });
+  };
+
+  const typeKey = (value: string) => {
+    if (newKey.trim() === "") setNewKeyOrigin(urlOrigin(form.baseUrl));
+    setNewKey(value);
   };
 
   const update =
@@ -174,7 +200,13 @@ export const RemoteEngineSettings: React.FC<RemoteEngineSettingsProps> = ({
     };
 
   const checkForm = (): boolean => {
-    const error = validateForm(form, storedKeyOrigin, keyMode, newKey);
+    const error = validateForm(
+      form,
+      storedKeyOrigin,
+      keyMode,
+      newKey,
+      newKeyOrigin,
+    );
     if (error) {
       setStatus({ kind: "error", ...error });
       return false;
@@ -317,7 +349,7 @@ export const RemoteEngineSettings: React.FC<RemoteEngineSettingsProps> = ({
           autoComplete="off"
           spellCheck={false}
           value={newKey}
-          onChange={(e) => setNewKey(e.target.value)}
+          onChange={(e) => typeKey(e.target.value)}
           placeholder={
             hasStoredKey
               ? t("settings.models.remoteEngine.apiKeyNewPlaceholder")
@@ -423,11 +455,16 @@ export const RemoteEngineSettings: React.FC<RemoteEngineSettingsProps> = ({
             >
               {voiceFromList ? (
                 <Dropdown
+                  id={fieldId("voice")}
                   options={[
-                    ...preset.voices.map((voice) => ({
-                      value: voice,
-                      label: voice,
-                    })),
+                    // A voice typed earlier stays as it is until another
+                    // one is picked.
+                    ...(form.voice !== "" && !preset.voices.includes(form.voice)
+                      ? [form.voice]
+                      : []
+                    )
+                      .concat(preset.voices)
+                      .map((voice) => ({ value: voice, label: voice })),
                     {
                       value: OTHER_VOICE,
                       label: t("settings.presets.voiceOther"),
@@ -457,12 +494,7 @@ export const RemoteEngineSettings: React.FC<RemoteEngineSettingsProps> = ({
                     <Button
                       variant="secondary"
                       size="sm"
-                      onClick={() => {
-                        setTypingVoice(false);
-                        if (!preset.voices.includes(form.voice)) {
-                          setForm((prev) => ({ ...prev, voice: preset.voice }));
-                        }
-                      }}
+                      onClick={() => setTypingVoice(false)}
                       disabled={busy}
                     >
                       {t("settings.presets.voiceList")}

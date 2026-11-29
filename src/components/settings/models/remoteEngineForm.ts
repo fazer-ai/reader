@@ -122,6 +122,12 @@ export const validateForm = (
   storedKeyOrigin: string | null,
   mode: ApiKeyMode,
   newKey: string,
+  /**
+   * Origin of the server the new key was typed for (`originOf` form), or
+   * `null` when it was typed before the address was valid. Left out, the
+   * typed key is not checked against the address.
+   */
+  typedKeyOrigin?: string | null,
 ): Message | null => {
   const base = "settings.models.remoteEngine.errors";
   if (!form.baseUrl.trim() || !form.model.trim() || !form.voice.trim()) {
@@ -139,6 +145,18 @@ export const validateForm = (
   const action = keyAction(storedKeyOrigin !== null, mode, newKey);
   if (action.kind === "missing") {
     return { key: `${base}.newKeyRequired` };
+  }
+  if (
+    action.kind === "set" &&
+    typedKeyOrigin !== undefined &&
+    originOf(url) !== typedKeyOrigin
+  ) {
+    return typedKeyOrigin === null
+      ? { key: `${base}.typedKeyBeforeUrl` }
+      : {
+          key: `${base}.typedKeyOriginChanged`,
+          params: { origin: typedKeyOrigin },
+        };
   }
   if (
     action.kind === "keep" &&

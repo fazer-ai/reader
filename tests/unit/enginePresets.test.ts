@@ -62,17 +62,28 @@ describe("speech server presets", () => {
     }
   });
 
-  test("applying keeps what the preset does not decide", () => {
+  // Instructions and extra fields belong to the server they were written
+  // for: another server may reject them.
+  test("moving to another server drops its instructions and extra fields", () => {
     const before = {
-      ...emptyForm(),
+      ...applyEnginePreset(emptyForm(), ENGINE_PRESETS[0]),
       instructions: "Fale devagar.",
       timeoutSecs: "45",
-      extraJson: '{"speed": 1.1}',
+      extraJson: '{"speed": "fast"}',
     };
-    const after = applyEnginePreset(before, ENGINE_PRESETS[0]);
-    expect(after.instructions).toBe("Fale devagar.");
-    expect(after.timeoutSecs).toBe("45");
-    expect(after.extraJson).toBe('{"speed": 1.1}');
+    const moved = applyEnginePreset(before, ENGINE_PRESETS[1]);
+    expect(moved.instructions).toBe("");
+    expect(moved.extraJson).toBe("");
+    expect(moved.timeoutSecs).toBe("45");
+    const same = applyEnginePreset(before, ENGINE_PRESETS[0]);
+    expect(same.instructions).toBe("Fale devagar.");
+    expect(same.extraJson).toBe('{"speed": "fast"}');
+  });
+
+  // Speaches' Kokoro phonemizer fails on Chinese (speaches-ai/speaches#647).
+  test("Speaches offers no voice its phonemizer rejects", () => {
+    const speaches = ENGINE_PRESETS.find((p) => p.id === "speaches")!;
+    expect(speaches.voices.filter((v) => /^[zj][fm]_/.test(v))).toEqual([]);
   });
 
   // The server is what the preset stands for: picking another model or

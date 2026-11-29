@@ -1,5 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
-import { mockTauri } from "./tauri-mock";
+import { mockTauri, invokeCalls } from "./tauri-mock";
 
 const kokoro = {
   id: "kokoro",
@@ -66,6 +66,70 @@ test.describe("ready-made services", () => {
 
     await page.getByLabel("Base URL").fill("https://tts.example.com/v1");
     await expect(radio(page, "Custom")).toHaveAttribute("aria-checked", "true");
+  });
+
+  test("a key typed for one service is not carried to another", async ({
+    page,
+  }) => {
+    await mockTauri(page, {
+      get_available_models: [kokoro],
+      get_current_model: { model_id: "kokoro", revision: 1 },
+      get_remote_engine_config: null,
+    });
+    await page.goto("/");
+    await page.getByText("Models", { exact: true }).first().click();
+    await page
+      .getByRole("button", { name: /OpenAI-compatible server/ })
+      .click();
+
+    await radio(page, "OpenAI").click();
+    await page.getByPlaceholder("Paste the key").fill("sk-openai");
+    await radio(page, "Kokoro-FastAPI").click();
+    await expect(page.getByPlaceholder("Paste the key")).toHaveValue("");
+
+    // Editing the address by hand after typing the key asks to type it again.
+    await radio(page, "OpenAI").click();
+    await page.getByPlaceholder("Paste the key").fill("sk-openai");
+    await page.getByLabel("Base URL").fill("http://127.0.0.1:9999/v1");
+    await page.getByRole("button", { name: "Test" }).click();
+    await expect(page.getByRole("alert")).toContainText(
+      "The key you typed was for https://api.openai.com:443.",
+    );
+    const calls = await invokeCalls(page);
+    expect(calls.map((c) => c.cmd)).not.toContain("test_remote_engine_config");
+  });
+
+  test("the services are one stop for the keyboard, moved with the arrows", async ({
+    page,
+  }) => {
+    await mockTauri(page, {
+      get_available_models: [kokoro],
+      get_current_model: { model_id: "kokoro", revision: 1 },
+      get_remote_engine_config: null,
+    });
+    await page.goto("/");
+    await page.getByText("Models", { exact: true }).first().click();
+    await page
+      .getByRole("button", { name: /OpenAI-compatible server/ })
+      .click();
+
+    await radio(page, "OpenAI").click();
+    await page.keyboard.press("ArrowRight");
+    await expect(radio(page, "Kokoro-FastAPI")).toBeFocused();
+    await expect(radio(page, "Kokoro-FastAPI")).toHaveAttribute(
+      "aria-checked",
+      "true",
+    );
+    await expect(radio(page, "OpenAI")).toHaveAttribute("tabindex", "-1");
+
+    // A typed voice survives going back to the list.
+    await page.getByLabel("Voice").click();
+    await page.getByRole("button", { name: "Other voice…" }).click();
+    await page.getByLabel("Voice").fill("af_heart(1)+pf_dora(1)");
+    await page.getByRole("button", { name: "Choose from the list" }).click();
+    await expect(page.getByLabel("Voice")).toHaveText(
+      /af_heart\(1\)\+pf_dora\(1\)/,
+    );
   });
 
   test("a rewriting service fills the preprocessing form", async ({ page }) => {

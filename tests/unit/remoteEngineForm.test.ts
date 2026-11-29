@@ -50,3 +50,50 @@ describe("sample rate", () => {
     }
   });
 });
+
+// A key typed for one server is never sent to another: picking another
+// preset, or editing the address, after typing it asks to type it again.
+describe("a typed key stays with the server it was typed for", () => {
+  const form = (baseUrl: string) => ({
+    ...emptyForm(),
+    baseUrl,
+    model: "m",
+    voice: "v",
+  });
+
+  test("another origin than the one it was typed for is refused", () => {
+    expect(
+      validateForm(
+        form("http://127.0.0.1:8880/v1"),
+        null,
+        "replace",
+        "sk-openai",
+        "https://api.openai.com:443",
+      ),
+    ).toEqual({
+      key: "settings.models.remoteEngine.errors.typedKeyOriginChanged",
+      params: { origin: "https://api.openai.com:443" },
+    });
+  });
+
+  test("the same origin, or no typed key, passes", () => {
+    expect(
+      validateForm(
+        form("https://api.openai.com/v1/"),
+        null,
+        "replace",
+        "sk-openai",
+        "https://api.openai.com:443",
+      ),
+    ).toBeNull();
+    expect(
+      validateForm(
+        form("http://127.0.0.1:8880/v1"),
+        null,
+        "replace",
+        "",
+        "https://api.openai.com:443",
+      ),
+    ).toBeNull();
+  });
+});

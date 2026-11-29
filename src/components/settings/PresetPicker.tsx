@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useRef } from "react";
 import { useTranslation } from "react-i18next";
 
 export interface PresetChoice {
@@ -30,6 +30,28 @@ export const PresetPicker: React.FC<PresetPickerProps> = ({
 }) => {
   const { t } = useTranslation();
   const selected = presets.find((preset) => preset.id === selectedId) ?? null;
+  const buttons = useRef<(HTMLButtonElement | null)[]>([]);
+  // One stop in the tab order, as with native radios: the checked preset,
+  // or the first one while the server is custom.
+  const tabStop = Math.max(
+    0,
+    presets.findIndex((preset) => preset.id === selectedId),
+  );
+
+  // Arrow keys move to the next or previous preset and pick it.
+  const onKeyDown = (event: React.KeyboardEvent, index: number) => {
+    const step =
+      event.key === "ArrowRight" || event.key === "ArrowDown"
+        ? 1
+        : event.key === "ArrowLeft" || event.key === "ArrowUp"
+          ? -1
+          : 0;
+    if (step === 0) return;
+    event.preventDefault();
+    const next = (index + step + presets.length) % presets.length;
+    onSelect(presets[next].id);
+    buttons.current[next]?.focus();
+  };
   const chip = (active: boolean) =>
     `px-3 py-1.5 text-sm rounded-lg border transition-colors ${
       active
@@ -45,14 +67,19 @@ export const PresetPicker: React.FC<PresetPickerProps> = ({
         aria-label={t("settings.presets.label")}
         className="flex flex-wrap gap-2"
       >
-        {presets.map((preset) => (
+        {presets.map((preset, index) => (
           <button
             key={preset.id}
+            ref={(el) => {
+              buttons.current[index] = el;
+            }}
             type="button"
             role="radio"
             aria-checked={preset.id === selectedId}
+            tabIndex={index === tabStop ? 0 : -1}
             className={chip(preset.id === selectedId)}
             onClick={() => onSelect(preset.id)}
+            onKeyDown={(event) => onKeyDown(event, index)}
             disabled={disabled}
           >
             {preset.name}
@@ -62,6 +89,7 @@ export const PresetPicker: React.FC<PresetPickerProps> = ({
           role="radio"
           aria-checked={selectedId === null}
           aria-disabled
+          tabIndex={-1}
           className={`${chip(selectedId === null)} cursor-default`}
         >
           {t("settings.presets.custom")}

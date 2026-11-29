@@ -215,7 +215,9 @@
           "invalidTimeout": "Timeout must be a whole number from 1 to 600.",
           "invalidSampleRate": "The sample rate must be a whole number from {{min}} to {{max}}.",
           "newKeyRequired": "Paste the new key or cancel the change.",
-          "keyOriginChanged": "The saved key is only sent to {{origin}}. Change or remove the key to use another server."
+          "keyOriginChanged": "The saved key is only sent to {{origin}}. Change or remove the key to use another server.",
+          "typedKeyOriginChanged": "The key you typed was for {{origin}}. Type it again to use it with this server.",
+          "typedKeyBeforeUrl": "The key was typed before a valid address. Type it again after filling in the address."
         },
         "keyCleanupPending": "An old key is still in the system credential store. fazer.ai reader tries to delete it again every time this screen opens.",
         "backend": {

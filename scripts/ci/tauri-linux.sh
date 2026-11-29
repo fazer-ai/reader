@@ -10,6 +10,12 @@
 # people download and the one the in-app updater installs are the same file.
 set -euo pipefail
 
+# The AppImage tools tauri-bundler would otherwise download, the gtk and
+# gstreamer plugins from their master branch, pinned and checked by SHA-256.
+if [ "${1:-}" = "build" ]; then
+  bun scripts/ci/appimage-tools.ts
+fi
+
 bun tauri "$@"
 
 [ "${1:-}" = "build" ] || exit 0

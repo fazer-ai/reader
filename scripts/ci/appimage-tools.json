@@ -1,0 +1,45 @@
+{
+  "_comment": "Tools tauri-bundler 2.7 (tauri-cli 2.9) downloads to build an AppImage, pinned. scripts/ci/appimage-tools.ts puts them in the cache directory the bundler reads ($XDG_CACHE_HOME/tauri or ~/.cache/tauri), checked by SHA-256, so the bundler finds them and downloads nothing. The file names are the ones the bundler looks for.",
+  "tools": [
+    {
+      "file": "AppRun-{arch}",
+      "url": "https://github.com/tauri-apps/binary-releases/releases/download/apprun-old/AppRun-{arch}",
+      "sha256": {
+        "x86_64": "f30140a43a0a59e46db21bdefdf749b9e9f2c6946e92afabbacf98b8ae73fb4f",
+        "aarch64": "072f17c0895a85c490282fe5395c5007e5fc75da727e553b3b8fb680feb11578"
+      }
+    },
+    {
+      "file": "linuxdeploy-{arch}.AppImage",
+      "url": "https://github.com/tauri-apps/binary-releases/releases/download/linuxdeploy/linuxdeploy-{arch}.AppImage",
+      "sha256": {
+        "x86_64": "e762bea85c8eb0d4b3508d46e5c1f037f717d0f9303ae3b4aafc8b04991fa1ef",
+        "aarch64": "b12b5cc57bd0921e1f98d73f58aa364503bc1a27f54b7a69fd2870bce7fa2f55"
+      }
+    },
+    {
+      "file": "linuxdeploy-plugin-gtk.sh",
+      "url": "https://raw.githubusercontent.com/tauri-apps/linuxdeploy-plugin-gtk/dda522bce37387f1b853d9095713bfaa924c8423/linuxdeploy-plugin-gtk.sh",
+      "sha256": {
+        "x86_64": "7804c9eef13e59bf2783aad9882ef9db8f3f3f9e8d631874b1d348d550a3693f",
+        "aarch64": "7804c9eef13e59bf2783aad9882ef9db8f3f3f9e8d631874b1d348d550a3693f"
+      }
+    },
+    {
+      "file": "linuxdeploy-plugin-gstreamer.sh",
+      "url": "https://raw.githubusercontent.com/tauri-apps/linuxdeploy-plugin-gstreamer/2a2e67491c32995a3f279ad0ecbe77abd512b42a/linuxdeploy-plugin-gstreamer.sh",
+      "sha256": {
+        "x86_64": "c107b49d84edbffc6ab226ed1007e0626a4f7aa2c3a36b7782bef62351d49e94",
+        "aarch64": "c107b49d84edbffc6ab226ed1007e0626a4f7aa2c3a36b7782bef62351d49e94"
+      }
+    },
+    {
+      "file": "linuxdeploy-plugin-appimage.AppImage",
+      "url": "https://github.com/linuxdeploy/linuxdeploy-plugin-appimage/releases/download/1-alpha-20250213-1/linuxdeploy-plugin-appimage-{arch}.AppImage",
+      "sha256": {
+        "x86_64": "992d502a248e14ab185448ddf6f6e7d25558cb84d4623c354c3af350c25fccb3",
+        "aarch64": "83c292149274965a865dcd44c135cfca8ba28c6b7de3eb628d4b8b5f248af17c"
+      }
+    }
+  ]
+}

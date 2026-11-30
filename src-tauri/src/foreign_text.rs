@@ -377,6 +377,15 @@ mod tests {
                 pt(", ok?"),
             ]
         );
+        let text = "Ele disse: it grew by 1,5 percent this year, segundo o banco.";
+        assert_eq!(
+            segments(text),
+            vec![
+                pt("Ele disse: "),
+                en("it grew by 1,5 percent this year"),
+                pt(", segundo o banco."),
+            ]
+        );
     }
 
     #[test]

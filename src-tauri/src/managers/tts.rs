@@ -3592,7 +3592,12 @@ fn chunk_target_chars(
     if !shorten_first_chunk {
         return limits.target;
     }
-    chars_already_chunked.clamp(FIRST_CHUNK_TARGET_CHARS, limits.target)
+    if chars_already_chunked == 0 {
+        return FIRST_CHUNK_TARGET_CHARS;
+    }
+    // After a first chunk shorter than the first target (cut at its first
+    // pause), the next one stays about as short, down to half the target.
+    chars_already_chunked.clamp(FIRST_CHUNK_TARGET_CHARS / 2, limits.target)
 }
 
 fn chunked_chars(chunks: &[String]) -> usize {
@@ -3674,18 +3679,19 @@ fn split_with_short_start(
     limits: ChunkLimits,
     protected: &Protected<'_>,
 ) -> Vec<String> {
-    let cut = shorten_first_chunk.then(|| first_pause_cut(text)).flatten();
+    let cut = shorten_first_chunk
+        .then(|| first_pause_cut(text, limits.hard_limit))
+        .flatten();
     let Some(cut) = cut else {
-        return split_normalized(text, shorten_first_chunk, limits, protected);
+        return split_normalized(text, shorten_first_chunk, limits, protected, Vec::new());
     };
-    let mut chunks = vec![text[..cut].trim().to_string()];
-    chunks.extend(split_normalized(
+    split_normalized(
         text[cut..].trim_start(),
         shorten_first_chunk,
         limits,
         protected,
-    ));
-    chunks
+        vec![text[..cut].trim().to_string()],
+    )
 }
 
 /// The first chunk is synthesized whole before the first sound, so it ends
@@ -3703,9 +3709,11 @@ const FIRST_PAUSE_MAX_CHARS: usize = 120;
 /// adds one, since a number is read as several words in any language
 /// ("2026" is four or more). Japanese and Chinese have no spaces, so each
 /// of their characters is one half. `None` when there is no such pause in
-/// the first [`FIRST_PAUSE_MAX_CHARS`] characters, or nothing after it.
-/// A pause inside brackets does not count, and the closing bracket does.
-fn first_pause_cut(text: &str) -> Option<usize> {
+/// the first [`FIRST_PAUSE_MAX_CHARS`] characters (and `max_bytes`
+/// bytes), or nothing after it. A pause inside brackets does not count,
+/// and the closing bracket does. Closing quotes right after the pause stay
+/// with it.
+fn first_pause_cut(text: &str, max_bytes: usize) -> Option<usize> {
     let mut halves = 0usize;
     let mut in_word = false;
     let mut depth = 0usize;
@@ -3743,15 +3751,28 @@ fn first_pause_cut(text: &str) -> Option<usize> {
         if !pause || is_punctuation_between_ascii_digits(text, idx, ch_len) {
             continue;
         }
-        let end = idx + ch_len;
+        let end = past_closers(text, idx + ch_len);
         let next = text[end..].chars().next();
-        let ends_here = ch.len_utf8() > 1 || next.is_none_or(|c| c.is_whitespace());
+        let ends_here = ch_len > 1 || next.is_none_or(|c| c.is_whitespace());
         if !ends_here {
             continue;
+        }
+        if end > max_bytes {
+            return None;
         }
         return (!text[end..].trim().is_empty()).then_some(end);
     }
     None
+}
+
+/// `idx` moved past the closing quotes and brackets that start at it.
+fn past_closers(text: &str, idx: usize) -> usize {
+    let rest = &text[idx..];
+    let closers = rest
+        .char_indices()
+        .find(|(_, c)| !matches!(c, '"' | '\'' | '”' | '’' | '»' | '」' | '』' | '）' | '】'))
+        .map_or(rest.len(), |(i, _)| i);
+    idx + closers
 }
 
 /// Characters of scripts written without spaces between words: CJK
@@ -3768,7 +3789,10 @@ fn is_spaceless_script(ch: char) -> bool {
 /// Stand-ins for the characters a splitter may cut at, from the Unicode
 /// private use area. Same order as [`MASK_TARGETS`].
 const MASK_BASE: u32 = 0xE000;
-const MASK_TARGETS: [char; 11] = ['.', ',', ';', ':', '!', '?', '…', ')', ']', ' ', '-'];
+const MASK_TARGETS: [char; 19] = [
+    '.', ',', ';', ':', '!', '?', '…', ')', ']', ' ', '-', '。', '！', '？', '、', '，', '；',
+    '：', '।',
+];
 
 /// `text` with the cut points inside protected spans replaced by stand-ins:
 /// the terms of the dictionary rules, the `extra` spans, and the inner dots of dotted tokens
@@ -3904,14 +3928,16 @@ fn unmask(text: &str) -> String {
     text.chars().map(unmask_char).collect()
 }
 
+/// Splits `normalized` into chunks, after the chunks already cut from the
+/// text before it (`chunks`), which the ramp counts as queued.
 fn split_normalized(
     normalized: &str,
     shorten_first_chunk: bool,
     limits: ChunkLimits,
     protected: &Protected<'_>,
+    mut chunks: Vec<String>,
 ) -> Vec<String> {
     let sentences = split_into_sentences(normalized);
-    let mut chunks: Vec<String> = Vec::new();
     let mut current_chunk = String::new();
 
     for sentence in sentences {
@@ -4056,7 +4082,11 @@ fn split_into_sentences(text: &str) -> Vec<&str> {
             continue;
         }
 
-        let next_idx = idx + ch_len;
+        let next_idx = if is_spaceless_sentence_end(ch) {
+            past_closers(text, idx + ch_len)
+        } else {
+            idx + ch_len
+        };
         let next_is_boundary = next_idx >= bytes.len()
             || is_spaceless_sentence_end(ch)
             || bytes[next_idx].is_ascii_whitespace()
@@ -4696,8 +4726,41 @@ mod tests {
             vec!["今日はいい天気ですね。", "散歩に行きましょう！", "どこへ？"]
         );
         assert_eq!(
+            split_into_sentences("「いい天気ですね！」と彼は言った。"),
+            vec!["「いい天気ですね！」", "と彼は言った。"]
+        );
+        assert_eq!(
             split_into_sentences("आज मौसम बहुत अच्छा है। चलो घूमने चलते हैं।"),
             vec!["आज मौसम बहुत अच्छा है।", "चलो घूमने चलते हैं।"]
+        );
+    }
+
+    /// The first chunk never passes the byte limit of a chunk: a long run
+    /// of ideographs before the first pause falls back to the size target.
+    #[test]
+    fn first_chunk_pause_stays_within_the_byte_limit() {
+        let text = format!("{}。それから散歩に行きました。", "天".repeat(110));
+        let first_sentence = format!("{}。", "天".repeat(110));
+        assert!(first_sentence.len() > BUFFERED_CHUNK_LIMITS.hard_limit);
+        let chunks = split_text_for_playback(&text, true);
+        assert_ne!(chunks[0], first_sentence);
+    }
+
+    /// A dictionary term with a full-width mark inside is never cut there.
+    #[test]
+    fn dictionary_terms_keep_their_cjk_marks() {
+        let rule = dictionary_rule("公园散步，然后");
+        let text = "我们今天下午去了 公园散步，然后 在湖边吃了午饭。晚上我们一起看了电影。";
+        let chunks = split_text_with_limits(
+            text,
+            true,
+            BUFFERED_CHUNK_LIMITS,
+            std::slice::from_ref(&rule),
+            false,
+        );
+        assert!(
+            chunks.iter().any(|c| c.contains("公园散步，然后")),
+            "{chunks:?}"
         );
     }
 
@@ -4805,6 +4868,10 @@ mod tests {
     fn chunk_targets_ramp_up_only_with_fast_first_response() {
         let b = BUFFERED_CHUNK_LIMITS;
         assert_eq!(chunk_target_chars(0, true, b), FIRST_CHUNK_TARGET_CHARS);
+        assert_eq!(
+            chunk_target_chars(20, true, b),
+            FIRST_CHUNK_TARGET_CHARS / 2
+        );
         assert_eq!(chunk_target_chars(100, true, b), 100);
         assert_eq!(chunk_target_chars(10_000, true, b), b.target);
         assert_eq!(chunk_target_chars(0, false, b), b.target);

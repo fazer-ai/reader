@@ -8,6 +8,11 @@ edition = "2021"
 license = "MIT"
 default-run = "parrot"
 
+# tts-rs is vendored here; a workspace member so CI runs its tests against
+# this lockfile (`cargo test -p tts-rs --features kokoro`).
+[workspace]
+members = ["crates/tts-rs"]
+
 [profile.dev]
 incremental = true # Compile your binary in smaller steps.
 
@@ -80,6 +85,7 @@ base64 = "0.22"
 # Secret Service over pure-Rust D-Bus on Linux) for API keys.
 sha2 = "0.10"
 keyring = { version = "3.6", features = ["apple-native", "windows-native", "async-secret-service", "tokio", "crypto-rust"] }
+lingua = { version = "1.8.0", default-features = false, features = ["english", "portuguese"] }
 
 [target.'cfg(unix)'.dependencies]
 signal-hook = "0.3"

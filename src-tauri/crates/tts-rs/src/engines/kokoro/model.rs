@@ -8,7 +8,7 @@ use ort::session::builder::GraphOptimizationLevel;
 use ort::session::Session;
 use ort::value::TensorRef;
 
-use super::phonemizer::{phonemize, voice_lang, EspeakConfig};
+use super::phonemizer::{phonemize_with_style, voice_lang, EspeakConfig, PhonemeStyle};
 use super::voices::VoiceStore;
 
 /// Maximum number of phoneme tokens per chunk (before padding).
@@ -57,6 +57,8 @@ pub struct KokoroModel {
     tokens_input_name: String,
     /// True if the speed input expects int32, false for float32
     speed_is_int32: bool,
+    /// How espeak-ng's IPA becomes this model's phonemes.
+    phoneme_style: PhonemeStyle,
 }
 
 impl KokoroModel {
@@ -70,6 +72,7 @@ impl KokoroModel {
         model_dir: &Path,
         num_threads: Option<usize>,
         optimized_cache_path: Option<&Path>,
+        phoneme_style: PhonemeStyle,
     ) -> Result<Self, KokoroError> {
         let onnx_path = find_onnx_file(model_dir)?;
         log::info!("Loading Kokoro model from {}", onnx_path.display());
@@ -86,18 +89,8 @@ impl KokoroModel {
             speed_is_int32
         );
 
-        // Load voices
-        let voices_path = model_dir.join("voices-v1.0.bin");
-        if !voices_path.exists() {
-            return Err(KokoroError::Io(std::io::Error::new(
-                std::io::ErrorKind::NotFound,
-                format!(
-                    "Voice file not found at {}. Download it from the Kokoro model repository.",
-                    voices_path.display()
-                ),
-            )));
-        }
-        let voice_store = VoiceStore::load(&voices_path)?;
+        // Load voices: the Kokoro archive and/or raw `<voice>.voice` files.
+        let voice_store = VoiceStore::load_dir(model_dir)?;
 
         // Load vocabulary
         let config_path = model_dir.join("config.json");
@@ -115,10 +108,13 @@ impl KokoroModel {
             vocab,
             tokens_input_name,
             speed_is_int32,
+            phoneme_style,
         })
     }
 
-    /// Synthesize audio from text using the given voice and speed.
+    /// Synthesize audio from text using the given voice and speed. The text
+    /// is phonemized in `lang` (an espeak-ng code) when given, else in the
+    /// language of the voice.
     pub fn synthesize_text(
         &mut self,
         text: &str,
@@ -126,9 +122,10 @@ impl KokoroModel {
         speed: f32,
         style_idx_override: Option<usize>,
         espeak: &EspeakConfig,
+        lang: Option<&str>,
     ) -> Result<Vec<f32>, KokoroError> {
-        let lang = voice_lang(voice_name);
-        let ids = phonemize(text, lang, &self.vocab, espeak)?;
+        let lang = lang.unwrap_or_else(|| voice_lang(voice_name));
+        let ids = phonemize_with_style(text, lang, &self.vocab, espeak, self.phoneme_style)?;
 
         if ids.is_empty() {
             log::warn!("No phoneme tokens produced for text: {text:?}");
@@ -213,6 +210,11 @@ impl KokoroModel {
         let waveform = first_output.1.try_extract_array::<f32>()?;
 
         Ok(waveform.as_slice().unwrap_or(&[]).to_vec())
+    }
+
+    /// Whether a style named `voice` is loaded (listed or borrowed).
+    pub fn has_voice(&self, voice: &str) -> bool {
+        self.voice_store.contains(voice)
     }
 
     /// List all available voice names.

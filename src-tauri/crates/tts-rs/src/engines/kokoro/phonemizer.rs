@@ -55,7 +55,49 @@ pub fn phonemize(
     vocab: &HashMap<char, i64>,
     espeak: &EspeakConfig,
 ) -> Result<Vec<i64>, KokoroError> {
-    let parts = split_text_parts(text);
+    phonemize_with_style(text, lang, vocab, espeak, PhonemeStyle::Plain)
+}
+
+/// How espeak-ng's IPA becomes a model's phonemes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum PhonemeStyle {
+    /// espeak-ng's IPA as it comes, filtered to the vocabulary: how the app
+    /// has always run Kokoro-82M.
+    #[default]
+    Plain,
+    /// Kokoro-82M's own pipeline (misaki `EspeakG2P`), which models
+    /// fine-tuned on it expect, such as Canora Portuguese: espeak-ng ties
+    /// multi-letter phonemes, the tied pairs misaki maps become single
+    /// symbols, language-switch flags go, and quotes and brackets are no
+    /// token. For pt-BR, words espeak-ng misreads are respelled first, as
+    /// Canora's G2P does.
+    Tied,
+}
+
+/// [`phonemize`] in a given [`PhonemeStyle`].
+pub fn phonemize_with_style(
+    text: &str,
+    lang: &str,
+    vocab: &HashMap<char, i64>,
+    espeak: &EspeakConfig,
+    style: PhonemeStyle,
+) -> Result<Vec<i64>, KokoroError> {
+    let mut parts = split_text_parts(text);
+    if style == PhonemeStyle::Tied {
+        parts.retain(|part| {
+            !matches!(
+                part,
+                TextPart::Punct('"' | '(' | ')' | '\u{201c}' | '\u{201d}')
+            )
+        });
+        if lang.starts_with("pt") {
+            for part in &mut parts {
+                if let TextPart::Text(words) = part {
+                    *words = canora_espeak_form(words);
+                }
+            }
+        }
+    }
     if parts.is_empty() {
         return Ok(Vec::new());
     }
@@ -71,7 +113,7 @@ pub fn phonemize(
     let segment_ids = if text_segments.is_empty() {
         Vec::new()
     } else {
-        phonemize_segments_batch(&text_segments, lang, vocab, espeak)?
+        phonemize_segments_batch(&text_segments, lang, vocab, espeak, style)?
     };
 
     let mut ids = Vec::new();
@@ -80,6 +122,12 @@ pub fn phonemize(
         match part {
             TextPart::Text(_) => {
                 if let Some(chunk) = segment_ids.get(segment_index) {
+                    // Kokoro's pipeline joins chunks with a space ("sˈAs, a").
+                    if style == PhonemeStyle::Tied && !ids.is_empty() && !chunk.is_empty() {
+                        if let Some(&space) = vocab.get(&' ') {
+                            ids.push(space);
+                        }
+                    }
                     ids.extend_from_slice(chunk);
                 }
                 segment_index += 1;
@@ -169,11 +217,20 @@ fn phonemize_segments_batch(
     lang: &str,
     vocab: &HashMap<char, i64>,
     espeak: &EspeakConfig,
+    style: PhonemeStyle,
 ) -> Result<Vec<Vec<i64>>, KokoroError> {
+    let tied = style == PhonemeStyle::Tied;
+    let to_ids = |line: &str| {
+        if tied {
+            ipa_to_ids(&tied_to_kokoro(line), vocab)
+        } else {
+            ipa_to_ids(line, vocab)
+        }
+    };
     // espeak-ng joins consecutive stdin lines into one clause unless they are
     // separated by a blank line, so blank lines give one output line per segment.
     let batched_input = segments.join(ESPEAK_SEGMENT_SEPARATOR);
-    let output = run_espeak(&batched_input, lang, espeak)?;
+    let output = run_espeak(&batched_input, lang, espeak, tied)?;
     let lines: Vec<&str> = output
         .lines()
         .filter(|line| !line.trim().is_empty())
@@ -184,13 +241,174 @@ fn phonemize_segments_batch(
         return segments
             .iter()
             .map(|segment| {
-                let output = run_espeak(segment, lang, espeak)?;
-                Ok(ipa_to_ids(&output, vocab))
+                let output = run_espeak(segment, lang, espeak, tied)?;
+                Ok(output.lines().flat_map(&to_ids).collect())
             })
             .collect();
     }
 
-    Ok(lines.iter().map(|line| ipa_to_ids(line, vocab)).collect())
+    Ok(lines.iter().map(|line| to_ids(line)).collect())
+}
+
+/// The tied pairs Kokoro-82M's pipeline merges (misaki 0.9.4
+/// `EspeakG2P.e2m`, as Canora's G2P lists them); every other tie and
+/// hyphen is dropped.
+const TIED_MAP: [(&str, &str); 11] = [
+    ("a^ɪ", "I"),
+    ("a^ʊ", "W"),
+    ("d^z", "ʣ"),
+    ("d^ʒ", "ʤ"),
+    ("e^ɪ", "A"),
+    ("o^ʊ", "O"),
+    ("s^s", "S"),
+    ("t^s", "ʦ"),
+    ("t^ʃ", "ʧ"),
+    ("ɔ^ɪ", "Y"),
+    ("ə^ʊ", "Q"),
+];
+
+/// One line of espeak-ng output under `--tie=^` in Kokoro's symbols:
+/// language-switch flags such as `(en)` (tied too: `(e^n)`) removed, the
+/// mapped pairs merged, the other ties and hyphens dropped, and the ASCII
+/// g as the IPA ɡ.
+pub fn tied_to_kokoro(line: &str) -> String {
+    let mut out = strip_language_flags(line);
+    for (pair, symbol) in TIED_MAP {
+        out = out.replace(pair, symbol);
+    }
+    out.chars()
+        .filter(|&c| c != '^' && c != '-')
+        .map(|c| if c == 'g' { 'ɡ' } else { c })
+        .collect()
+}
+
+/// Removes espeak-ng's language-switch flags: `(` then 2 to 12 of
+/// `[a-z0-9-]`, each optionally after a tie, an optional tie, then `)`.
+fn strip_language_flags(line: &str) -> String {
+    let chars: Vec<char> = line.chars().collect();
+    let mut out = String::with_capacity(line.len());
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] == '(' {
+            let mut j = i + 1;
+            let mut letters = 0;
+            loop {
+                let mut k = j;
+                if chars.get(k) == Some(&'^') {
+                    k += 1;
+                }
+                match chars.get(k) {
+                    Some(c) if c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '-' => {
+                        letters += 1;
+                        j = k + 1;
+                    }
+                    _ => break,
+                }
+            }
+            if chars.get(j) == Some(&'^') {
+                j += 1;
+            }
+            if (2..=12).contains(&letters) && chars.get(j) == Some(&')') {
+                i = j + 1;
+                continue;
+            }
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    out
+}
+
+/// Respellings Canora's G2P gives espeak-ng for words it misreads (RESPELL
+/// in g2p_pt.py, Apache-2.0, EmpirioLabs.ai LLC); the text keeps the real
+/// spelling.
+const CANORA_RESPELL: &[(&str, &str)] = &[
+    ("byte", "baite"),
+    ("bytes", "baites"),
+    ("quilobyte", "quilobaite"),
+    ("quilobytes", "quilobaites"),
+    ("megabyte", "megabaite"),
+    ("megabytes", "megabaites"),
+    ("gigabyte", "gigabaite"),
+    ("gigabytes", "gigabaites"),
+    ("terabyte", "terabaite"),
+    ("terabytes", "terabaites"),
+    ("et cetera", "etecétera"),
+    ("fahrenheit", "fárenraite"),
+    ("celsius", "célsius"),
+    ("underline", "ãnderlaine"),
+    ("versus", "vérsus"),
+    ("onu", "onú"),
+    ("usp", "úspi"),
+    ("puc", "púqui"),
+    ("mec", "méqui"),
+    ("cep", "cépi"),
+    ("pib", "píbi"),
+    ("ong", "ôngui"),
+    ("ongs", "ônguis"),
+    ("sesc", "séski"),
+    ("enem", "eném"),
+    ("aids", "áidis"),
+    ("covid", "covídi"),
+    ("unicamp", "unicâmpi"),
+    ("unesp", "unéspi"),
+    ("unifesp", "unifésspi"),
+    ("fuvest", "fuvésti"),
+    ("masp", "máspi"),
+    ("uerj", "uérj"),
+    ("psol", "pessól"),
+    ("inep", "inépi"),
+    ("ufba", "úfiba"),
+    ("fapesp", "fapéspi"),
+    ("sabesp", "sabéspi"),
+    ("brics", "bríquis"),
+    ("pec", "péqui"),
+];
+
+/// The words of one chunk as Canora's G2P hands them to espeak-ng: a chunk
+/// that is only the verb "é" becomes "éh" (espeak-ng reads the letter's
+/// name), only the conjunction "e" becomes "i", and the respellings apply
+/// to whole words, ignoring case.
+pub fn canora_espeak_form(words: &str) -> String {
+    match words {
+        "é" | "É" => return "éh".to_string(),
+        "e" | "E" => return "i".to_string(),
+        _ => {}
+    }
+    let tokens: Vec<&str> = words.split(' ').collect();
+    let mut out: Vec<String> = Vec::with_capacity(tokens.len());
+    let mut i = 0;
+    while i < tokens.len() {
+        // Two-word respellings first ("et cetera").
+        if i + 1 < tokens.len() {
+            let pair = format!("{} {}", tokens[i], tokens[i + 1]).to_lowercase();
+            if let Some((_, to)) = CANORA_RESPELL.iter().find(|(from, _)| *from == pair) {
+                out.push((*to).to_string());
+                i += 2;
+                continue;
+            }
+        }
+        let token = tokens[i];
+        let (core, trail) = split_trailing_marks(token);
+        let lower = core.to_lowercase();
+        match CANORA_RESPELL.iter().find(|(from, _)| *from == lower) {
+            Some((_, to)) => out.push(format!("{to}{trail}")),
+            None => out.push(token.to_string()),
+        }
+        i += 1;
+    }
+    out.join(" ")
+}
+
+/// A word and what follows it that is not a letter or digit.
+fn split_trailing_marks(token: &str) -> (&str, &str) {
+    let end = token
+        .char_indices()
+        .rev()
+        .find(|(_, c)| c.is_alphanumeric())
+        .map(|(i, c)| i + c.len_utf8())
+        .unwrap_or(0);
+    token.split_at(end)
 }
 
 /// espeak-ng keeps its data path in a 160-byte buffer on macOS and Linux and
@@ -206,7 +424,12 @@ fn espeak_data_path_arg(data_path: &Path) -> (Option<&Path>, OsString) {
     }
 }
 
-fn run_espeak(input: &str, lang: &str, espeak: &EspeakConfig) -> Result<String, KokoroError> {
+fn run_espeak(
+    input: &str,
+    lang: &str,
+    espeak: &EspeakConfig,
+    tied: bool,
+) -> Result<String, KokoroError> {
     let bin = espeak
         .bin_path
         .as_deref()
@@ -220,6 +443,9 @@ fn run_espeak(input: &str, lang: &str, espeak: &EspeakConfig) -> Result<String, 
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
     cmd.args(["--ipa", "--stdin", "-q", "-v", lang]);
+    if tied {
+        cmd.arg("--tie=^");
+    }
     if let Some(data_path) = espeak.data_path.as_deref() {
         let (dir, arg) = espeak_data_path_arg(data_path);
         if let Some(dir) = dir {
@@ -301,8 +527,8 @@ fn ipa_to_ids(ipa: &str, vocab: &HashMap<char, i64>) -> Vec<i64> {
 mod tests {
     use super::{
         canonicalize_espeak_stdin_payload, espeak_data_path_arg, ipa_to_ids, phonemize,
-        phonemize_segments_batch, run_espeak, split_text_parts, EspeakConfig, TextPart,
-        ESPEAK_SEGMENT_SEPARATOR,
+        phonemize_segments_batch, run_espeak, split_text_parts, EspeakConfig, PhonemeStyle,
+        TextPart, ESPEAK_SEGMENT_SEPARATOR,
     };
     use crate::engines::kokoro::vocab::hardcoded_vocab;
     use std::process::Command;
@@ -349,8 +575,125 @@ mod tests {
             bin_path: None,
             data_path: Some(data),
         };
-        let ipa = run_espeak("hello", "en-us", &espeak).unwrap();
+        let ipa = run_espeak("hello", "en-us", &espeak, false).unwrap();
         assert!(ipa.contains("həl"), "{ipa}");
+    }
+
+    /// Canora (and Kokoro-82M's own pipeline, misaki) merges exactly these
+    /// tied pairs into single symbols, drops every other tie and hyphen,
+    /// and removes espeak-ng's language-switch flags.
+    #[test]
+    fn tied_espeak_output_becomes_kokoro_symbols() {
+        use super::tied_to_kokoro;
+        assert_eq!(
+            tied_to_kokoro("sˈe^ɪ pˈa^ɪ mˈa^ʊ eɾˈɔ^ɪ"),
+            "sˈA pˈI mˈW eɾˈY"
+        );
+        assert_eq!(tied_to_kokoro("t^ʃˈiæ d^ʒˈiæ"), "ʧˈiæ ʤˈiæ");
+        assert_eq!(tied_to_kokoro("nˈɐ^̃ʊ^̃"), "nˈɐ̃ʊ̃");
+        assert_eq!(tied_to_kokoro("(e^n)mˈi^ːt^ʃɪŋ(p^t-b^r)"), "mˈiːʧɪŋ");
+        assert_eq!(tied_to_kokoro("ɡˈato-gato"), "ɡˈatoɡato");
+    }
+
+    /// Words espeak-ng misreads in a chunk of their own, and respellings,
+    /// as Canora's G2P gives them to espeak-ng (pt-BR only).
+    #[test]
+    fn canora_espeak_forms() {
+        use super::canora_espeak_form;
+        assert_eq!(canora_espeak_form("é"), "éh");
+        assert_eq!(canora_espeak_form("É"), "éh");
+        assert_eq!(canora_espeak_form("E"), "i");
+        assert_eq!(canora_espeak_form("e então"), "e então");
+        assert_eq!(
+            canora_espeak_form("dez Megabytes por segundo"),
+            "dez megabaites por segundo"
+        );
+        assert_eq!(canora_espeak_form("a ONU e o MEC"), "a onú e o méqui");
+        assert_eq!(canora_espeak_form("bytecode"), "bytecode");
+    }
+
+    /// Quotes and brackets end a chunk but are no token in the tied style,
+    /// as in Canora's chunker; the plain style keeps them.
+    #[test]
+    fn tied_style_drops_quote_and_bracket_tokens() {
+        use super::phonemize_with_style;
+        let Some(cfg) = test_espeak() else { return };
+        let vocab = hardcoded_vocab();
+        let quote = *vocab.get(&'"').unwrap();
+        let tied = phonemize_with_style(
+            "ele disse \"sim\" (talvez)",
+            "pt-br",
+            &vocab,
+            &cfg,
+            PhonemeStyle::Tied,
+        )
+        .unwrap();
+        assert!(!tied.contains(&quote), "{tied:?}");
+        let plain = phonemize_with_style(
+            "ele disse \"sim\"",
+            "pt-br",
+            &vocab,
+            &cfg,
+            PhonemeStyle::Plain,
+        )
+        .unwrap();
+        assert!(plain.contains(&quote));
+    }
+
+    /// Same phonemes as Canora's reference G2P (g2p_pt.py, run on the
+    /// bundled espeak-ng) for text the app's normalizer already wrote out.
+    #[test]
+    fn tied_pt_br_matches_canora_reference() {
+        use super::phonemize_with_style;
+        let Some(cfg) = test_espeak() else { return };
+        let vocab = canora_vocab();
+        let cases = [
+            ("Você já confirmou a sua presença?", "vosˌe ʒˈa kˌoŋfiɾəmˈow a sˌuæ prˌezˈAŋsæ?"),
+            ("O pai dele mora em São Paulo.", "ʊ pˈI dˌely mˈɔɾæ ˈAŋ sɐ̃ʊ̃ pˈWlʊ."),
+            (
+                "Em quinze de março de dois mil e vinte e seis, a ANVISA aprovou três novos medicamentos.",
+                "ˈAŋ kˈiŋzy ʤy mˈaɾəsʊ ʤy dˈoɪz mˈiʊ i vˈiŋʧj i sˈAs, a ˌɐ̃ŋvˈizæ ˌaprovˈow trˈez nˈɔvʊz mˌeʤikæmˈAŋtʊs.",
+            ),
+            ("Sim, é. E, de repente, a ONU respondeu.", "sˈiŋ, ˈɛ. ˈi, ʤy xˌepˈAŋʧy, a onˈu xˌespoŋdˈeʊ."),
+        ];
+        for (text, expected) in cases {
+            let ids =
+                phonemize_with_style(text, "pt-br", &vocab, &cfg, PhonemeStyle::Tied).unwrap();
+            let want: Vec<i64> = expected
+                .chars()
+                .filter_map(|c| vocab.get(&c).copied())
+                .collect();
+            assert_eq!(ids, want, "{text}");
+        }
+    }
+
+    fn canora_vocab() -> std::collections::HashMap<char, i64> {
+        let mut vocab = hardcoded_vocab();
+        // Kokoro-82M's config.json ids for the merged symbols.
+        for (c, id) in [
+            ('A', 24),
+            ('I', 25),
+            ('O', 31),
+            ('Q', 33),
+            ('S', 35),
+            ('W', 39),
+            ('Y', 41),
+        ] {
+            vocab.insert(c, id);
+        }
+        vocab
+    }
+
+    /// espeak-ng for tests: ESPEAK_NG_BIN / ESPEAK_NG_DATA when set, else
+    /// the one on PATH; `None` (the test is skipped) without either.
+    fn test_espeak() -> Option<EspeakConfig> {
+        if let Ok(bin) = std::env::var("ESPEAK_NG_BIN") {
+            return Some(EspeakConfig {
+                bin_path: Some(bin.into()),
+                data_path: std::env::var("ESPEAK_NG_DATA").ok().map(Into::into),
+            });
+        }
+        espeak_available().then(EspeakConfig::default)
     }
 
     #[test]
@@ -411,8 +754,10 @@ mod tests {
         }
 
         let cfg = EspeakConfig::default();
-        let without_newline = run_espeak("America", "en-us", &cfg).expect("espeak should succeed");
-        let with_newline = run_espeak("America\n", "en-us", &cfg).expect("espeak should succeed");
+        let without_newline =
+            run_espeak("America", "en-us", &cfg, false).expect("espeak should succeed");
+        let with_newline =
+            run_espeak("America\n", "en-us", &cfg, false).expect("espeak should succeed");
         assert_eq!(
             without_newline.trim(),
             with_newline.trim(),
@@ -458,6 +803,7 @@ mod tests {
             &MULTI_SEGMENT_SEGMENTS.join(ESPEAK_SEGMENT_SEPARATOR),
             "en-us",
             &cfg,
+            false,
         )
         .expect("espeak should succeed");
         let lines = output
@@ -479,12 +825,19 @@ mod tests {
 
         let vocab = hardcoded_vocab();
         let cfg = EspeakConfig::default();
-        let batched = phonemize_segments_batch(&MULTI_SEGMENT_SEGMENTS, "en-us", &vocab, &cfg)
-            .expect("batched phonemize should succeed");
+        let batched = phonemize_segments_batch(
+            &MULTI_SEGMENT_SEGMENTS,
+            "en-us",
+            &vocab,
+            &cfg,
+            PhonemeStyle::Plain,
+        )
+        .expect("batched phonemize should succeed");
         let individual: Vec<Vec<i64>> = MULTI_SEGMENT_SEGMENTS
             .iter()
             .map(|segment| {
-                let output = run_espeak(segment, "en-us", &cfg).expect("espeak should succeed");
+                let output =
+                    run_espeak(segment, "en-us", &cfg, false).expect("espeak should succeed");
                 ipa_to_ids(&output, &vocab)
             })
             .collect();

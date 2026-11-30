@@ -266,13 +266,12 @@ fn copy_selection_with_cmd_c(app: &AppHandle) -> Option<String> {
     };
 
     // Use a sentinel so we can reliably tell whether copy actually produced text.
-    let sentinel = format!(
-        "__PARROT_SELECTION_PROBE_{}__",
+    let sentinel = selection_probe(
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .ok()
             .map(|d| d.as_millis())
-            .unwrap_or_default()
+            .unwrap_or_default(),
     );
     let _ = clipboard.write_text(&sentinel);
 
@@ -297,6 +296,13 @@ fn copy_selection_with_cmd_c(app: &AppHandle) -> Option<String> {
     } else {
         Some(copied)
     }
+}
+
+/// Text put on the clipboard before the copy keystroke, to tell whether the
+/// copy produced anything. Clipboard history apps can keep it, so it names the
+/// app.
+fn selection_probe(millis: u128) -> String {
+    format!("__FAZER_AI_READER_SELECTION_PROBE_{millis}__")
 }
 
 /// Returns the copied text, or `None` if the copy left the probe sentinel (or nothing) behind.
@@ -482,13 +488,12 @@ fn copy_selection_with_ctrl_c(app: &AppHandle) -> Option<String> {
     };
 
     // Use a sentinel so we can reliably tell whether copy actually produced text.
-    let sentinel = format!(
-        "__PARROT_SELECTION_PROBE_{}__",
+    let sentinel = selection_probe(
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .ok()
             .map(|d| d.as_millis())
-            .unwrap_or_default()
+            .unwrap_or_default(),
     );
     let _ = clipboard.write_text(&sentinel);
 
@@ -679,5 +684,17 @@ mod macos_tests {
     fn the_app_recognizes_its_own_selection() {
         assert!(is_own_pid(std::process::id() as i32));
         assert!(!is_own_pid(1));
+    }
+}
+
+#[cfg(test)]
+mod probe_tests {
+    /// The probe sits on the clipboard for a moment, so clipboard history
+    /// apps keep it: it must carry the app's name, not Parrot's.
+    #[test]
+    fn selection_probe_names_the_app_not_parrot() {
+        let probe = super::selection_probe(1234);
+        assert_eq!(probe, "__FAZER_AI_READER_SELECTION_PROBE_1234__");
+        assert!(!probe.to_lowercase().contains("parrot"));
     }
 }

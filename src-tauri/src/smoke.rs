@@ -59,7 +59,8 @@ pub fn bundled_espeak(exe: &Path) -> (Option<PathBuf>, Option<PathBuf>) {
     let roots = [
         dir.join("../Resources/resources"),
         dir.join("resources"),
-        dir.join("../lib/fazer-ai-reader/resources"),
+        // deb, rpm and AppImage: /usr/lib/<productName>/resources
+        dir.join("../lib/fazer.ai reader/resources"),
     ];
     let bin_name = if cfg!(windows) {
         "espeak-ng/espeak-ng.exe"
@@ -69,9 +70,9 @@ pub fn bundled_espeak(exe: &Path) -> (Option<PathBuf>, Option<PathBuf>) {
     for root in roots {
         let root = normalize(&root);
         let bin = root.join(bin_name);
-        if bin.is_file() {
-            let data = root.join("espeak-ng-data");
-            return (Some(bin), data.is_dir().then_some(data));
+        let data = root.join("espeak-ng-data");
+        if bin.is_file() && data.is_dir() {
+            return (Some(bin), Some(data));
         }
     }
     (None, None)
@@ -91,19 +92,28 @@ fn normalize(path: &Path) -> PathBuf {
     out
 }
 
-/// Audio a person would hear: samples, a sample rate, and not silence.
+/// Shortest audio a spoken sentence can be.
+pub const MIN_SECONDS: f32 = 0.5;
+
+/// Audio a person would hear: finite samples, at least half a second, with
+/// sustained energy (not silence, not a click).
 pub fn check_audio(samples: &[f32], rate: u32) -> Result<(), String> {
     if rate == 0 {
         return Err("no sample rate".into());
     }
-    if samples.is_empty() {
-        return Err("no audio".into());
+    if samples.iter().any(|s| !s.is_finite()) {
+        return Err("samples that are not finite".into());
     }
-    let peak = samples.iter().fold(0.0_f32, |m, s| m.max(s.abs()));
-    if peak < 0.01 {
+    let seconds = samples.len() as f32 / rate as f32;
+    if seconds < MIN_SECONDS {
         return Err(format!(
-            "{} samples of silence (peak {peak})",
-            samples.len()
+            "{seconds:.2} s of audio, expected at least {MIN_SECONDS} s"
+        ));
+    }
+    let rms = (samples.iter().map(|s| s * s).sum::<f32>() / samples.len() as f32).sqrt();
+    if rms < 0.005 {
+        return Err(format!(
+            "{seconds:.2} s with no sustained sound (RMS {rms})"
         ));
     }
     Ok(())
@@ -225,28 +235,43 @@ mod tests {
         std::fs::create_dir_all(app.join("MacOS")).unwrap();
         std::fs::create_dir_all(app.join("Resources/resources/espeak-ng")).unwrap();
         std::fs::create_dir_all(app.join("Resources/resources/espeak-ng-data")).unwrap();
-        std::fs::write(app.join("Resources/resources/espeak-ng/espeak-ng"), b"").unwrap();
+        let bin_name = if cfg!(windows) {
+            "espeak-ng.exe"
+        } else {
+            "espeak-ng"
+        };
+        let bin = app.join("Resources/resources/espeak-ng").join(bin_name);
+        std::fs::write(&bin, b"").unwrap();
         let exe = app.join("MacOS/fazer-ai-reader");
-        let (bin, data) = bundled_espeak(&exe);
-        let found = (bin.clone(), data.clone());
+        let found = bundled_espeak(&exe);
+        // Without its data, the bundled eSpeak NG is not used.
+        std::fs::remove_dir_all(app.join("Resources/resources/espeak-ng-data")).unwrap();
+        let without_data = bundled_espeak(&exe);
         std::fs::remove_dir_all(&dir).unwrap();
-        assert_eq!(
-            found.0,
-            Some(app.join("Resources/resources/espeak-ng/espeak-ng"))
-        );
+        assert_eq!(found.0, Some(bin));
         assert_eq!(
             found.1,
             Some(app.join("Resources/resources/espeak-ng-data"))
         );
+        assert_eq!(without_data, (None, None));
     }
 
     #[test]
-    fn silence_or_no_audio_is_a_failure() {
+    fn silence_a_click_or_no_audio_is_a_failure() {
+        let tone: Vec<f32> = (0..24_000)
+            .map(|i| 0.2 * (i as f32 * 440.0 * std::f32::consts::TAU / 24_000.0).sin())
+            .collect();
+        assert!(check_audio(&tone, 24_000).is_ok());
         assert!(check_audio(&[], 24_000).is_err());
         assert!(check_audio(&[0.0; 24_000], 24_000).is_err());
-        assert!(check_audio(&[0.1, -0.2, 0.3], 0).is_err());
-        let mut tone = vec![0.0; 12_000];
-        tone[100] = 0.4;
-        assert!(check_audio(&tone, 24_000).is_ok());
+        assert!(check_audio(&tone, 0).is_err());
+        // A click in silence, a sound too short, a sample that is not a number.
+        let mut click = vec![0.0; 24_000];
+        click[100] = 0.4;
+        assert!(check_audio(&click, 24_000).is_err());
+        assert!(check_audio(&tone[..6_000], 24_000).is_err());
+        let mut broken = tone.clone();
+        broken[10] = f32::INFINITY;
+        assert!(check_audio(&broken, 24_000).is_err());
     }
 }

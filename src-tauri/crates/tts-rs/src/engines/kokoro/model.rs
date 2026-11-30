@@ -89,8 +89,13 @@ impl KokoroModel {
             speed_is_int32
         );
 
-        // Load voices: the Kokoro archive and/or raw `<voice>.voice` files.
-        let voice_store = VoiceStore::load_dir(model_dir)?;
+        // Load voices: models on Kokoro's own pipeline bring raw
+        // `<voice>.voice` files next to the archive; plain Kokoro-82M reads
+        // only its archive, as it always did.
+        let voice_store = match phoneme_style {
+            PhonemeStyle::Tied => VoiceStore::load_dir(model_dir)?,
+            PhonemeStyle::Plain => VoiceStore::load_archive_dir(model_dir)?,
+        };
 
         // Load vocabulary
         let config_path = model_dir.join("config.json");

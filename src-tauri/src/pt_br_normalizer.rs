@@ -30,12 +30,12 @@
 //! dollars. With three digits after the point it is the pt-BR thousands
 //! separator ("US$ 1.500" is "mil e quinhentos dólares").
 //!
-//! Known limitation: the rules apply to the whole chunk of a pt-BR read,
-//! including a quotation in another language. Versions are protected in
-//! any language ("Version 1.250 is ready" stays), but a number or acronym
-//! inside an English sentence is still read in pt-BR. Skipping such spans
-//! needs a language detector that is reliable on a few words, which this
-//! deterministic normalizer does not have.
+//! The English passages `foreign_text` finds (a sentence, clause or quoted
+//! passage of at least three words) are shielded by the caller
+//! (`text_rules`), so they reach the engine as written and are read in
+//! English. A number or acronym in a shorter English fragment is still read
+//! in pt-BR. Versions are protected in any language ("Version 1.250 is
+//! ready" stays).
 
 use once_cell::sync::Lazy;
 use regex::{Captures, Regex};

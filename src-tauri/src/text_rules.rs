@@ -85,11 +85,26 @@ pub fn apply_text_rules(text: &str, rules: &TextRules) -> String {
 }
 
 /// The pt-BR normalizer on the whole chunk, with the dictionary's terms
-/// shielded: they still count as the words around a match ("às 14h30" is a
-/// clock time), but reach the dictionary exactly as written.
+/// and the English passages shielded: they still count as the words around
+/// a match ("às 14h30" is a clock time), but reach the dictionary, and the
+/// engine that reads them in English, exactly as written.
 fn normalize_outside_dictionary(text: &str, dictionary: &[PronunciationRule]) -> String {
-    let spans = pronunciation::match_spans(text, dictionary);
-    crate::pt_br_normalizer::normalize_shielded(text, &spans)
+    let mut spans = pronunciation::match_spans(text, dictionary);
+    spans.extend(crate::foreign_text::english_spans(text));
+    crate::pt_br_normalizer::normalize_shielded(text, &merge_spans(spans))
+}
+
+/// Sorted, non-overlapping byte spans covering the same text.
+fn merge_spans(mut spans: Vec<(usize, usize)>) -> Vec<(usize, usize)> {
+    spans.sort_unstable();
+    let mut merged: Vec<(usize, usize)> = Vec::with_capacity(spans.len());
+    for (start, end) in spans {
+        match merged.last_mut() {
+            Some(last) if start < last.1 => last.1 = last.1.max(end),
+            _ => merged.push((start, end)),
+        }
+    }
+    merged
 }
 
 #[cfg(test)]
@@ -134,6 +149,28 @@ mod tests {
             apply_text_rules(text, &pt_br),
             "Custa mil duzentos e trinta e quatro reais e cinquenta e seis centavos \
              desde vinte e sete de novembro de dois mil e vinte e seis."
+        );
+    }
+
+    /// An English passage reaches the engine as written, to be read in
+    /// English (see `foreign_text`); the Portuguese around it is normalized.
+    #[test]
+    fn english_passages_are_not_normalized_as_pt_br() {
+        let pt_br = TextRules::none().normalizing_pt_br(true);
+        assert_eq!(
+            apply_text_rules(
+                "Custa R$ 10. Please check the API before you leave at 5.",
+                &pt_br
+            ),
+            "Custa dez reais. Please check the API before you leave at 5."
+        );
+        let rules = TextRules::new(1, vec![rule("API", "ei pi ai")]).normalizing_pt_br(true);
+        assert_eq!(
+            apply_text_rules(
+                "O IBGE disse: please check the API before you leave.",
+                &rules
+            ),
+            "O i bê gê é disse: please check the ei pi ai before you leave."
         );
     }
 

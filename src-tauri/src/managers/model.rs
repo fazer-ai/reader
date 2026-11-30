@@ -147,6 +147,25 @@ pub(crate) fn builtin_models() -> Vec<ModelInfo> {
     ]
 }
 
+/// Whether a component already at `path` can be kept: it exists and, when
+/// its SHA-256 is known, matches it. A file that does not match is deleted.
+pub(crate) fn existing_component_ok(path: &Path, sha256: Option<&str>) -> bool {
+    if !path.exists() {
+        return false;
+    }
+    match sha256 {
+        None => true,
+        Some(expected) => match verify_sha256(path, expected) {
+            Ok(()) => true,
+            Err(e) => {
+                warn!("Discarding {}: {e}", path.display());
+                let _ = fs::remove_file(path);
+                false
+            }
+        },
+    }
+}
+
 /// Fails unless the file at `path` has the SHA-256 `expected` (hex, any case).
 pub(crate) fn verify_sha256(path: &Path, expected: &str) -> Result<()> {
     use sha2::{Digest, Sha256};
@@ -556,8 +575,9 @@ impl ModelManager {
                 let final_path = model_dir.join(&component.filename);
                 let partial_path = model_dir.join(format!("{}.partial", &component.filename));
 
-                // Skip components that are already fully downloaded.
-                if final_path.exists() {
+                // Skip components that are already fully downloaded (and,
+                // when the model lists a SHA-256, intact).
+                if existing_component_ok(&final_path, component.sha256.as_deref()) {
                     prior_bytes += final_path
                         .metadata()
                         .map(|m| m.len())
@@ -586,6 +606,31 @@ impl ModelManager {
                     request = request.header("Range", format!("bytes={}-", component_resume));
                 }
                 let mut response = request.send().await?;
+
+                // A partial file left whole (the app quit before renaming
+                // it) gets 416 for a range from its end: it is checked and
+                // kept, or discarded and fetched again from the start.
+                if component_resume > 0
+                    && response.status() == reqwest::StatusCode::RANGE_NOT_SATISFIABLE
+                {
+                    drop(response);
+                    let whole = component
+                        .sha256
+                        .as_deref()
+                        .is_some_and(|sha| verify_sha256(&partial_path, sha).is_ok());
+                    if whole {
+                        fs::rename(&partial_path, &final_path)?;
+                        prior_bytes += component_resume;
+                        info!(
+                            "Kept the complete partial download of {}",
+                            component.filename
+                        );
+                        continue;
+                    }
+                    let _ = fs::remove_file(&partial_path);
+                    component_resume = 0;
+                    response = client.get(&component.url).send().await?;
+                }
 
                 // If server ignored our Range request and returned 200, restart fresh.
                 if component_resume > 0 && response.status() == reqwest::StatusCode::OK {
@@ -1598,6 +1643,23 @@ mod openai_compatible_tests {
                 }
             }
         }
+    }
+
+    /// A component already on disk is reused only when it matches its
+    /// SHA-256; one that does not is deleted, to be downloaded again.
+    #[test]
+    fn a_component_on_disk_is_reused_only_when_it_matches() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("voices-v1.0.bin");
+        let hello = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
+        std::fs::write(&file, b"hello").unwrap();
+        assert!(existing_component_ok(&file, Some(hello)));
+        assert!(file.exists());
+        assert!(existing_component_ok(&file, None));
+        std::fs::write(&file, b"corrupt").unwrap();
+        assert!(!existing_component_ok(&file, Some(hello)));
+        assert!(!file.exists());
+        assert!(!existing_component_ok(&file, None));
     }
 
     #[test]

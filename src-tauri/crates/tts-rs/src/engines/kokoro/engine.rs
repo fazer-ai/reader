@@ -171,7 +171,17 @@ impl SynthesisEngine for KokoroEngine {
     ) -> Result<SynthesisResult, Box<dyn std::error::Error>> {
         let model = self.model.as_mut().ok_or(KokoroError::ModelNotLoaded)?;
 
-        let p = params.unwrap_or_default();
+        // Without params: af_heart, or the model's first voice when it has
+        // no such style (a model with only its own voices).
+        let p = params.unwrap_or_else(|| {
+            let mut p = KokoroInferenceParams::default();
+            if !model.has_voice(&p.voice) {
+                if let Some(first) = model.list_voices().first() {
+                    p.voice = first.to_string();
+                }
+            }
+            p
+        });
         let samples = model.synthesize_text(
             text,
             &p.voice,

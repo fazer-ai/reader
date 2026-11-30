@@ -202,6 +202,20 @@ fn enclosed_ranges(sentence: &str, offset: usize) -> Vec<(usize, usize)> {
     ranges
 }
 
+/// Byte ranges of the English runs of `text`.
+pub fn english_spans(text: &str) -> Vec<(usize, usize)> {
+    let mut spans = Vec::new();
+    let mut at = 0;
+    for segment in segments(text) {
+        let end = at + segment.text.len();
+        if segment.lang == Lang::English {
+            spans.push((at, end));
+        }
+        at = end;
+    }
+    spans
+}
+
 /// Splits `text` into Portuguese and English runs (see the module docs).
 pub fn segments(text: &str) -> Vec<Segment> {
     // English byte ranges, in order.

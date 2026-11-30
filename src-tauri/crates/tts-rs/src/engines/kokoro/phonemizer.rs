@@ -661,7 +661,11 @@ mod tests {
                 phonemize_with_style(text, "pt-br", &vocab, &cfg, PhonemeStyle::Tied).unwrap();
             let want: Vec<i64> = expected
                 .chars()
-                .filter_map(|c| vocab.get(&c).copied())
+                .map(|c| {
+                    *vocab
+                        .get(&c)
+                        .unwrap_or_else(|| panic!("{c:?} is not in the vocab"))
+                })
                 .collect();
             assert_eq!(ids, want, "{text}");
         }

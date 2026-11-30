@@ -39,7 +39,7 @@ export const EXPECTED_FORMATS: Record<
   ],
   // The download page links the Intel DMG by this name.
   "x86_64-apple-darwin": [
-    { label: "DMG", pattern: /_x64\.dmg$/ },
+    { label: "DMG", pattern: /^fazer\.ai\.reader_\d+\.\d+\.\d+_x64\.dmg$/ },
     { label: "macOS app archive", pattern: /_x86_64\.app\.tar\.gz$/ },
   ],
   "x86_64-unknown-linux-gnu": [

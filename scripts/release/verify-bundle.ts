@@ -182,11 +182,14 @@ export interface MachoTools {
   libraries: (file: string) => string;
   /** `otool -l` of a file. */
   loadCommands: (file: string) => string;
+  /** `lipo -archs` of a file. */
+  archs: (file: string) => string;
 }
 
 const machoTools: MachoTools = {
   libraries: (file) => toolOutput(["otool", "-L", file]),
   loadCommands: (file) => toolOutput(["otool", "-l", file]),
+  archs: (file) => toolOutput(["lipo", "-archs", file]).trim(),
 };
 
 /** Every library the executables load through @rpath (the Intel build's
@@ -194,7 +197,7 @@ const machoTools: MachoTools = {
  *  looks for it: a missing one stops the app at launch. */
 export function checkRpathLibraries(
   app: string,
-  tools: Pick<MachoTools, "libraries" | "loadCommands"> = machoTools,
+  tools: MachoTools = machoTools,
 ) {
   const macos = join(app, "Contents", "MacOS");
   for (const exe of readdirSync(macos)) {
@@ -205,10 +208,21 @@ export function checkRpathLibraries(
     const dirs = paths.map((p) =>
       p.replace(/^@(executable|loader)_path/, macos),
     );
+    const exeArchs = tools.archs(file).split(" ");
     for (const lib of libs) {
+      const found = dirs
+        .map((dir) => join(dir, lib))
+        .find((path) => existsSync(path));
       check(
-        dirs.some((dir) => existsSync(join(dir, lib))),
+        !!found,
         `${exe} loads @rpath/${lib}, which none of its run paths (${paths.join(", ") || "none"}) holds`,
+      );
+      // dyld refuses a library without the executable's architectures.
+      const libArchs = tools.archs(found!).split(" ");
+      const missing = exeArchs.filter((a) => !libArchs.includes(a));
+      check(
+        missing.length === 0,
+        `${lib} is ${libArchs.join(" ")}, but ${exe} is ${exeArchs.join(" ")}`,
       );
     }
   }
@@ -217,7 +231,9 @@ export function checkRpathLibraries(
 /** The minimum macOS in `otool -l` output (LC_BUILD_VERSION, or
  *  LC_VERSION_MIN_MACOSX in older binaries). */
 export function machoMinos(loadCommands: string): string | null {
+  // A universal binary lists every slice: the highest one counts.
   let cmd = "";
+  let highest: string | null = null;
   for (const line of loadCommands.split("\n")) {
     const c = line.match(/^\s*cmd (\S+)/);
     if (c) cmd = c[1];
@@ -227,9 +243,10 @@ export function machoMinos(loadCommands: string): string | null {
         : cmd === "LC_VERSION_MIN_MACOSX"
           ? line.match(/^\s*version (\S+)/)
           : null;
-    if (v) return v[1];
+    if (v && (highest === null || compareMacos(v[1], highest) > 0))
+      highest = v[1];
   }
-  return null;
+  return highest;
 }
 
 /** Compares two macOS versions ("13", "13.4", "10.13"). */

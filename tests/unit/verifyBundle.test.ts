@@ -527,9 +527,11 @@ describe("libraries loaded through @rpath", () => {
     mkdirSync(join(app, "Contents", "MacOS"), { recursive: true });
     writeFileSync(join(app, "Contents", "MacOS", "fazer-ai-reader"), "");
     let rpath: string | null = "@executable_path/../Frameworks";
+    let libArch = "x86_64";
     const tools = {
       libraries: () => otool,
       loadCommands: () => loadCommands(rpath),
+      archs: (file: string) => (file.endsWith(".dylib") ? libArch : "x86_64"),
     };
     expect(() => checkRpathLibraries(app, tools)).toThrow(
       "fazer-ai-reader loads @rpath/libonnxruntime.1.23.2.dylib, which none of its run paths (@executable_path/../Frameworks) holds",
@@ -540,6 +542,12 @@ describe("libraries loaded through @rpath", () => {
       "",
     );
     expect(() => checkRpathLibraries(app, tools)).not.toThrow();
+    // An Apple Silicon library in the Intel app does not load.
+    libArch = "arm64";
+    expect(() => checkRpathLibraries(app, tools)).toThrow(
+      "libonnxruntime.1.23.2.dylib is arm64, but fazer-ai-reader is x86_64",
+    );
+    libArch = "x86_64";
     // The library is there, but the executable has no run path to it.
     rpath = null;
     expect(() => checkRpathLibraries(app, tools)).toThrow(
@@ -561,6 +569,8 @@ describe("minimum macOS", () => {
       ),
     ).toBe("10.13");
     expect(machoMinos("no load commands")).toBeNull();
+    // A universal binary: the newest slice counts.
+    expect(machoMinos(commands("13.0") + commands("26.0"))).toBe("26.0");
     expect(compareMacos("13.0", "13")).toBe(0);
     expect(compareMacos("13.4", "26.0")).toBeLessThan(0);
     expect(compareMacos("10.13", "10.9")).toBeGreaterThan(0);

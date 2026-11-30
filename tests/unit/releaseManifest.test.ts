@@ -135,6 +135,8 @@ describe("release manifest", () => {
     const matches = (name: string) =>
       intel.filter((rule) => rule.pattern.test(name)).map((r) => r.label);
     expect(matches("fazer.ai.reader_0.1.4_x64.dmg")).toEqual(["DMG"]);
+    // Any other name breaks the site's link.
+    expect(matches("renamed_0.1.4_x64.dmg")).toEqual([]);
     expect(matches("fazer.ai.reader_x86_64.app.tar.gz")).toEqual([
       "macOS app archive",
     ]);

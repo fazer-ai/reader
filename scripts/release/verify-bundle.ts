@@ -155,26 +155,149 @@ export function rpathLibraries(otoolOutput: string): string[] {
     .filter((name): name is string => !!name);
 }
 
+function toolOutput(cmd: string[]): string {
+  const result = Bun.spawnSync(cmd, { stdout: "pipe", stderr: "pipe" });
+  check(
+    result.exitCode === 0,
+    `${cmd.join(" ")} failed: ${result.stderr.toString()}`,
+  );
+  return result.stdout.toString();
+}
+
+/** The run paths (LC_RPATH) in `otool -l` output. */
+export function rpaths(loadCommands: string): string[] {
+  const paths: string[] = [];
+  let inRpath = false;
+  for (const line of loadCommands.split("\n")) {
+    const cmd = line.match(/^\s*cmd (\S+)/);
+    if (cmd) inRpath = cmd[1] === "LC_RPATH";
+    const path = inRpath && line.match(/^\s*path (.+) \(offset \d+\)$/);
+    if (path) paths.push(path[1]);
+  }
+  return paths;
+}
+
+export interface MachoTools {
+  /** `otool -L` of a file. */
+  libraries: (file: string) => string;
+  /** `otool -l` of a file. */
+  loadCommands: (file: string) => string;
+}
+
+const machoTools: MachoTools = {
+  libraries: (file) => toolOutput(["otool", "-L", file]),
+  loadCommands: (file) => toolOutput(["otool", "-l", file]),
+};
+
 /** Every library the executables load through @rpath (the Intel build's
- *  ONNX Runtime) ships in Contents/Frameworks, where the app's rpath points:
- *  a missing one stops the app at launch. */
+ *  ONNX Runtime) is found through one of their run paths, the way dyld
+ *  looks for it: a missing one stops the app at launch. */
 export function checkRpathLibraries(
   app: string,
-  otool: (file: string) => string = (file) => {
-    const result = Bun.spawnSync(["otool", "-L", file], { stdout: "pipe" });
-    check(result.exitCode === 0, `otool -L ${file} failed`);
-    return result.stdout.toString();
-  },
+  tools: Pick<MachoTools, "libraries" | "loadCommands"> = machoTools,
 ) {
   const macos = join(app, "Contents", "MacOS");
   for (const exe of readdirSync(macos)) {
-    for (const lib of rpathLibraries(otool(join(macos, exe)))) {
+    const file = join(macos, exe);
+    const libs = rpathLibraries(tools.libraries(file));
+    if (libs.length === 0) continue;
+    const paths = rpaths(tools.loadCommands(file));
+    const dirs = paths.map((p) =>
+      p.replace(/^@(executable|loader)_path/, macos),
+    );
+    for (const lib of libs) {
       check(
-        existsSync(join(app, "Contents", "Frameworks", lib)),
-        `${exe} loads @rpath/${lib}, which is not in Contents/Frameworks`,
+        dirs.some((dir) => existsSync(join(dir, lib))),
+        `${exe} loads @rpath/${lib}, which none of its run paths (${paths.join(", ") || "none"}) holds`,
       );
     }
   }
+}
+
+/** The minimum macOS in `otool -l` output (LC_BUILD_VERSION, or
+ *  LC_VERSION_MIN_MACOSX in older binaries). */
+export function machoMinos(loadCommands: string): string | null {
+  let cmd = "";
+  for (const line of loadCommands.split("\n")) {
+    const c = line.match(/^\s*cmd (\S+)/);
+    if (c) cmd = c[1];
+    const v =
+      cmd === "LC_BUILD_VERSION"
+        ? line.match(/^\s*minos (\S+)/)
+        : cmd === "LC_VERSION_MIN_MACOSX"
+          ? line.match(/^\s*version (\S+)/)
+          : null;
+    if (v) return v[1];
+  }
+  return null;
+}
+
+/** Compares two macOS versions ("13", "13.4", "10.13"). */
+export function compareMacos(a: string, b: string): number {
+  const pa = a.split(".").map(Number);
+  const pb = b.split(".").map(Number);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const d = (pa[i] ?? 0) - (pb[i] ?? 0);
+    if (d !== 0) return d;
+  }
+  return 0;
+}
+
+const MACHO_MAGIC = new Set([
+  "cffaedfe", // 64-bit, little endian
+  "cefaedfe", // 32-bit, little endian
+  "cafebabe", // universal
+]);
+
+function isMacho(file: string): boolean {
+  const fd = Bun.file(file);
+  if (fd.size < 4) return false;
+  const head = new Uint8Array(readFileSync(file).subarray(0, 4));
+  return MACHO_MAGIC.has(Buffer.from(head).toString("hex"));
+}
+
+function machoFiles(dir: string): string[] {
+  return readdirSync(dir).flatMap((entry) => {
+    const path = join(dir, entry);
+    const stat = lstatSync(path);
+    if (stat.isSymbolicLink()) return [];
+    if (stat.isDirectory()) return machoFiles(path);
+    return stat.isFile() && isMacho(path) ? [path] : [];
+  });
+}
+
+/** No binary in the app (its executables, Contents/Frameworks, the
+ *  espeak-ng it runs) needs a newer macOS than LSMinimumSystemVersion: one
+ *  that does fails to load on the macOS versions in between. */
+export function checkMinimumMacos(
+  app: string,
+  tools: { minimum: (app: string) => string } & Pick<
+    MachoTools,
+    "loadCommands"
+  > = {
+    minimum: (a) =>
+      toolOutput([
+        "plutil",
+        "-extract",
+        "LSMinimumSystemVersion",
+        "raw",
+        join(a, "Contents", "Info.plist"),
+      ]).trim(),
+    loadCommands: machoTools.loadCommands,
+  },
+) {
+  const promised = tools.minimum(app);
+  const problems: string[] = [];
+  for (const file of machoFiles(join(app, "Contents"))) {
+    const minos = machoMinos(tools.loadCommands(file));
+    if (minos === null) problems.push(`${basename(file)} has no minimum macOS`);
+    else if (compareMacos(minos, promised) > 0)
+      problems.push(`${basename(file)} needs macOS ${minos}`);
+  }
+  check(
+    problems.length === 0,
+    `${problems.join(", ")}, the app promises ${promised} (LSMinimumSystemVersion)`,
+  );
 }
 
 /** The tar command that extracts `archive` into `out`. On Windows it is the
@@ -464,6 +587,7 @@ if (import.meta.main) {
         const app = macApp(artifact, dir);
         checkMacSignature(app);
         checkRpathLibraries(app);
+        checkMinimumMacos(app);
         root = app;
       }
       const resources = findResources(root);

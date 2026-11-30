@@ -589,11 +589,11 @@ describe("minimum macOS", () => {
         commands(minos[file.split("/").pop()!] ?? "1.0"),
     };
     expect(() => checkMinimumMacos(app, tools)).toThrow(
-      /espeak-ng needs macOS 26\.0, the app promises 10\.13/,
+      "fazer-ai-reader needs macOS 11.0, espeak-ng needs macOS 26.0, the app promises 10.13 (LSMinimumSystemVersion)",
     );
-    minos["espeak-ng"] = "13.0";
+    minos["espeak-ng"] = "10.9";
     expect(() => checkMinimumMacos(app, tools)).toThrow(
-      /fazer-ai-reader needs macOS 11\.0, the app promises 10\.13/,
+      "fazer-ai-reader needs macOS 11.0, the app promises 10.13 (LSMinimumSystemVersion)",
     );
     tools.minimum = () => "13.0";
     expect(() => checkMinimumMacos(app, tools)).not.toThrow();

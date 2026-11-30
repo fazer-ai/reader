@@ -402,7 +402,18 @@ jobs:
         if: contains(inputs.platform, 'macos')
         run: |
           set -euo pipefail
-          brew install espeak-ng
+          # Bottles for the oldest macOS the app supports (Ventura, 13), not
+          # the runner's own: on macos-latest those are built for macOS 26
+          # and do not load on anything older (verify-bundle checks it).
+          case "$(uname -m)" in
+            arm64) TAG=arm64_ventura ;;
+            x86_64) TAG=ventura ;;
+            *) echo "::error::no Homebrew bottle tag for $(uname -m)"; exit 1 ;;
+          esac
+          for formula in pcaudiolib espeak-ng; do
+            brew fetch --force --bottle-tag="$TAG" "$formula"
+            brew install --ignore-dependencies "$(brew --cache --bottle-tag="$TAG" "$formula")"
+          done
           DEST="src-tauri/resources/espeak-ng"
           mkdir -p "$DEST"
 

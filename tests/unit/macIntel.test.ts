@@ -94,4 +94,17 @@ describe("Intel Mac build", () => {
       checkPackage(new TextEncoder().encode("not the package"), readPin()),
     ).toThrow(/pinned 25fe172f/);
   });
+
+  // Homebrew's bottles for the runner's own macOS (arm64_tahoe on
+  // macos-latest) need macOS 26: the build takes Ventura's on both Macs.
+  test("eSpeak NG comes from the bottles for the app's minimum macOS", () => {
+    const build = read(".github/workflows/build.yml");
+    expect(build).toContain("arm64) TAG=arm64_ventura ;;");
+    expect(build).toContain("x86_64) TAG=ventura ;;");
+    expect(build).toContain('brew fetch --force --bottle-tag="$TAG"');
+    expect(build).not.toMatch(/^\s*brew install espeak-ng\s*$/m);
+    expect(
+      json("src-tauri/tauri.conf.json").bundle.macOS.minimumSystemVersion,
+    ).toBe("13.0");
+  });
 });

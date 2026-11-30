@@ -35,7 +35,7 @@ fazer.ai forked Parrot and added **OpenAI-compatible server** support for speech
 
 ## Installation
 
-Get the installer for macOS (Apple Silicon), Windows (x64 and ARM64), or Linux (x86_64 and ARM64) from the [latest release](https://github.com/fazer-ai/reader/releases/latest). Linux builds are available as AppImage, `.deb`, and `.rpm`.
+Get the installer for macOS 13 or later (Apple Silicon and Intel), Windows (x64 and ARM64), or Linux (x86_64 and ARM64) from the [latest release](https://github.com/fazer-ai/reader/releases/latest). Linux builds are available as AppImage, `.deb`, and `.rpm`.
 
 On first use, the app downloads about 115 MB for the default model and its voices. Local playback works offline once the download is complete.
 

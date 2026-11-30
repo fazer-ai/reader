@@ -1,0 +1,119 @@
+name: "Mac reading smoke test"
+
+# Reads a sentence aloud with the app's own binaries, on the oldest macOS the
+# app supports and on an Intel Mac, from a published release or from the
+# artifacts of a Build Test run. Mounts the DMG, runs the packaged eSpeak NG,
+# then has the packaged executable synthesize with Kokoro headlessly
+# (--smoke-synthesize, src-tauri/src/smoke.rs) and checks the WAV. No window
+# opens.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Published release to test (for example 0.1.5). Leave empty to use run-id."
+        required: false
+        type: string
+      run-id:
+        description: "Build Test run whose macOS artifacts to test, instead of a release"
+        required: false
+        type: string
+
+permissions: {}
+
+jobs:
+  smoke:
+    permissions:
+      contents: read
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: "macos-14" # Apple Silicon on macOS 14, older than the build runners
+            target: "aarch64-apple-darwin"
+            dmg-arch: "aarch64"
+          - runner: "macos-15-intel" # Intel
+            target: "x86_64-apple-darwin"
+            dmg-arch: "x64"
+    runs-on: ${{ matrix.runner }}
+    env:
+      VERSION: ${{ inputs.version }}
+      RUN_ID: ${{ inputs.run-id }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Get the DMG
+        run: |
+          set -euo pipefail
+          sw_vers
+          uname -m
+          mkdir -p "$RUNNER_TEMP/dmg"
+          if [ -n "$VERSION" ]; then
+            name="fazer.ai.reader_${VERSION}_${{ matrix.dmg-arch }}.dmg"
+            curl -fsSL --proto '=https' -o "$RUNNER_TEMP/dmg/$name" \
+              "https://github.com/$GITHUB_REPOSITORY/releases/download/v$VERSION/$name"
+            # The digest GitHub records for the asset.
+            digest="$(curl -fsSL --proto '=https' "https://api.github.com/repos/$GITHUB_REPOSITORY/releases/tags/v$VERSION" \
+              | jq -r --arg n "$name" '.assets[] | select(.name == $n) | .digest' | sed 's/^sha256://')"
+            echo "$digest  $RUNNER_TEMP/dmg/$name" | shasum -a 256 -c -
+          elif [ -n "$RUN_ID" ]; then
+            gh run download "$RUN_ID" -R "$GITHUB_REPOSITORY" -n "fazer-ai-reader-test-${{ matrix.target }}" -D "$RUNNER_TEMP/artifact"
+            find "$RUNNER_TEMP/artifact" -name "*.dmg" -exec cp {} "$RUNNER_TEMP/dmg/" \;
+          else
+            echo "::error::give a version or a run-id"
+            exit 1
+          fi
+          DMG="$(find "$RUNNER_TEMP/dmg" -name "*.dmg" | head -1)"
+          test -n "$DMG"
+          echo "DMG=$DMG" >> "$GITHUB_ENV"
+
+      - name: Mount it
+        run: |
+          set -euo pipefail
+          MNT="$RUNNER_TEMP/mnt"
+          mkdir -p "$MNT"
+          hdiutil attach -nobrowse -readonly -mountpoint "$MNT" "$DMG"
+          APP="$(find "$MNT" -maxdepth 1 -name "*.app" | head -1)"
+          test -n "$APP"
+          echo "MNT=$MNT" >> "$GITHUB_ENV"
+          echo "APP=$APP" >> "$GITHUB_ENV"
+          /usr/libexec/PlistBuddy -c "Print LSMinimumSystemVersion" "$APP/Contents/Info.plist"
+          codesign --verify --deep --strict "$APP"
+
+      - name: Run the packaged eSpeak NG
+        run: |
+          set -euo pipefail
+          RES="$APP/Contents/Resources/resources"
+          out="$("$RES/espeak-ng/espeak-ng" --path="$RES" -q -x -v pt-br "teste de leitura")"
+          echo "$out"
+          test -n "$out"
+
+      - name: Kokoro model
+        id: model
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/kokoro
+          key: kokoro-quant-convinteger-v0.2.0-voices-v1.0
+
+      - name: Download the Kokoro model
+        if: steps.model.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/kokoro"
+          curl -fsSL --proto '=https' -o "$RUNNER_TEMP/kokoro/kokoro-quant-convinteger.onnx" \
+            https://github.com/taylorchu/kokoro-onnx/releases/download/v0.2.0/kokoro-quant-convinteger.onnx
+          curl -fsSL --proto '=https' -o "$RUNNER_TEMP/kokoro/voices-v1.0.bin" \
+            https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/voices-v1.0.bin
+
+      - name: Read a sentence with the packaged app
+        run: |
+          set -euo pipefail
+          EXE="$(find "$APP/Contents/MacOS" -type f -perm +111 | head -1)"
+          OUT="$RUNNER_TEMP/smoke.wav"
+          "$EXE" --smoke-synthesize --model "$RUNNER_TEMP/kokoro" --out "$OUT"
+          test -s "$OUT"
+          afinfo "$OUT"
+
+      - name: Unmount
+        if: always()
+        run: |
+          if [ -n "${MNT:-}" ]; then hdiutil detach "$MNT" -force || true; fi

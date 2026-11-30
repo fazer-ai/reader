@@ -17,6 +17,7 @@ mod secrets;
 mod settings;
 mod shortcut;
 mod signal_handle;
+pub mod smoke;
 mod text_normalization;
 mod text_rules;
 mod tray;

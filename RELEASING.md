@@ -26,15 +26,17 @@ The table lives in `PLATFORM_ASSETS` in `scripts/release/verify-updater.mjs`. A 
 
 ## Secrets
 
-| Name                                                                                                                                                      | Used by                                 | Required                               |
-| --------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------- | -------------------------------------- |
-| `TAURI_SIGNING_PRIVATE_KEY`                                                                                                                               | updater artifacts                       | yes, the release fails without it      |
-| `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`                                                                                                                      | updater artifacts                       | yes                                    |
-| `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`, `KEYCHAIN_PASSWORD`                                                                                    | macOS signing                           | no, the build is unsigned without them |
-| `APPLE_ID`, `APPLE_PASSWORD`, `APPLE_TEAM_ID`                                                                                                             | macOS notarization                      | no                                     |
-| `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET`, `AZURE_TENANT_ID` plus the variables `AZURE_SIGNING_ENDPOINT`, `AZURE_SIGNING_ACCOUNT`, `AZURE_SIGNING_PROFILE` | Windows signing (Azure Trusted Signing) | no                                     |
+| Name                                                                                                                                                      | Used by                                 | Required                                  |
+| --------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------- | ----------------------------------------- |
+| `TAURI_SIGNING_PRIVATE_KEY`                                                                                                                               | updater artifacts                       | yes, the release fails without it         |
+| `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`                                                                                                                      | updater artifacts                       | yes                                       |
+| `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`, `KEYCHAIN_PASSWORD`                                                                                    | macOS signing                           | no, the app is signed ad hoc without them |
+| `APPLE_ID`, `APPLE_PASSWORD`, `APPLE_TEAM_ID`                                                                                                             | macOS notarization                      | no                                        |
+| `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET`, `AZURE_TENANT_ID` plus the variables `AZURE_SIGNING_ENDPOINT`, `AZURE_SIGNING_ACCOUNT`, `AZURE_SIGNING_PROFILE` | Windows signing (Azure Trusted Signing) | no                                        |
 
 The updater key and its password are in the vault as `reader-updater-chave-privada` and `reader-updater-senha`. `TAURI_SIGNING_PRIVATE_KEY` holds the key file exactly as `tauri signer generate` writes it.
+
+Without a Developer ID, the macOS app is signed ad hoc (`bundle.macOS.signingIdentity` is `"-"` in `tauri.conf.json`), so the bundle is sealed and a downloaded copy can be opened with "Open Anyway" in System Settings, Privacy & Security. An unsealed bundle is reported as damaged instead, with no way past it. When `APPLE_CERTIFICATE` is set, the build sets `APPLE_SIGNING_IDENTITY` to its Developer ID, which takes precedence over the config. `verify-bundle.ts` refuses any .app, .dmg or updater archive whose signature does not pass `codesign --verify --deep --strict`.
 
 Only the release workflow passes secrets to the build. Test builds (`build-test.yml`, `pr-test-build.yml`) get no secrets, sign nothing and run with a read-only token.
 

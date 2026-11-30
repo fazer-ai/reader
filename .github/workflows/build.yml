@@ -322,7 +322,7 @@ jobs:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
           if [ -z "$APPLE_CERTIFICATE" ]; then
-            echo "::warning title=macOS unsigned::APPLE_CERTIFICATE is not set, so the macOS app is not signed with a Developer ID and Gatekeeper will block it on first open"
+            echo "::warning title=macOS unsigned::APPLE_CERTIFICATE is not set, so the macOS app is signed ad hoc, not with a Developer ID, and Gatekeeper asks to confirm the first open"
             exit 0
           fi
           # Export to GITHUB_ENV so the Build step inherits them without needing

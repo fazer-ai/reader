@@ -55,6 +55,22 @@ pub trait SpeechEngine: Send {
         speed: f32,
     ) -> Result<SynthesisResult, String>;
 
+    /// [`SpeechEngine::synthesize`] with `text` phonemized in `lang` (an
+    /// espeak-ng voice) instead of the voice's own language, for a voice
+    /// reading a passage in another language. Engines that do not phonemize
+    /// ignore `lang`.
+    fn synthesize_in(
+        &mut self,
+        text: &str,
+        voice: &str,
+        lang: Option<&str>,
+        style_index: usize,
+        speed: f32,
+    ) -> Result<SynthesisResult, String> {
+        let _ = lang;
+        self.synthesize(text, voice, style_index, speed)
+    }
+
     /// Synthesizes `text`, handing audio to `on_audio` (mono samples and
     /// their sample rate) as it becomes available. Engines that stream call
     /// it several times, from the first audio on, return promptly once

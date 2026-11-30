@@ -35,6 +35,12 @@
       "fazer-ai-voice": {
         "name": "fazer.ai voice",
         "description": "Hosted voice of your fazer.ai account"
+      },
+      "kokoro": {
+        "description": "Fast, with voices in 9 languages"
+      },
+      "canora-portuguese": {
+        "description": "Brazilian Portuguese, two voices"
       }
     },
     "errors": {
@@ -96,19 +102,6 @@
     "howToUseTitle": "How to use",
     "howToUseStep1": "Select any text",
     "howToUseStep2": "Press <shortcut /> to read aloud",
-    "modelSettings": {
-      "title": "{{model}} Settings",
-      "noSettingsNeeded": "This model works automatically with no configuration needed.",
-      "kokoroVoice": {
-        "title": "Voice",
-        "description": "Select which Kokoro voice to use. Auto follows the language setting.",
-        "auto": "Auto (By Language)",
-        "searchPlaceholder": "Search voices...",
-        "loading": "Loading voices...",
-        "noResults": "No voices found",
-        "loadError": "Could not load available voices."
-      }
-    },
     "general": {
       "title": "General",
       "shortcut": {
@@ -345,10 +338,12 @@
       "saveError": "Could not save the rule.",
       "removeError": "Could not remove the rule.",
       "listenError": "Could not read the example.",
-      "ptBr": {
-        "group": "Brazilian Portuguese reading",
+      "normalizer": {
+        "group": "Numbers and dates",
         "title": "Spell out for reading",
-        "description": "Before a Brazilian Portuguese voice reads, writes out amounts, numbers, dates, times, units, acronyms and addresses the way they are spoken. Works without an LLM key."
+        "description": "Before reading, writes out amounts, numbers, dates, times, units, acronyms and addresses the way they are spoken, in the supported languages. Works without an LLM key.",
+        "supported": "Supported languages: {{languages}}.",
+        "supportedLabel": "Supported languages"
       }
     },
     "preprocess": {
@@ -601,6 +596,28 @@
       "localModel": "Change the model to one you downloaded in {{name}}.",
       "voiceOther": "Other voice…",
       "voiceList": "Choose from the list"
+    },
+    "languages": {
+      "title": "Reading languages",
+      "description": "The app tells, passage by passage, which of the two languages a text is in, and reads each passage with that language's voice and pronunciation.",
+      "primary": {
+        "title": "Main language",
+        "description": "The language you read most. Short or doubtful passages are read in it."
+      },
+      "secondary": {
+        "title": "Second language",
+        "description": "Passages in this language are read with its own voice and pronunciation.",
+        "none": "None"
+      },
+      "voice": {
+        "title": "Voice for {{language}}",
+        "description": "The voice that reads this language.",
+        "auto": "Automatic",
+        "female": "female",
+        "male": "male"
+      },
+      "noVoice": "{{model}} has no voice for {{language}}. Those passages are read by another voice of the model, with {{language}} pronunciation.",
+      "serverVoice": "The server's voice reads both languages. The language decides how numbers and dates are written out."
     }
   },
   "footer": {

@@ -35,6 +35,12 @@
       "fazer-ai-voice": {
         "name": "fazer.ai voice",
         "description": "Hosted voice of your fazer.ai account"
+      },
+      "kokoro": {
+        "description": "Быстрая, с голосами на 9 языках"
+      },
+      "canora-portuguese": {
+        "description": "Бразильский португальский, два голоса"
       }
     },
     "errors": {
@@ -96,19 +102,6 @@
     "howToUseTitle": "Как использовать",
     "howToUseStep1": "Выделите любой текст",
     "howToUseStep2": "Нажмите <shortcut />, чтобы прочитать вслух",
-    "modelSettings": {
-      "title": "Настройки {{model}}",
-      "noSettingsNeeded": "Эта модель работает автоматически без необходимости настройки.",
-      "kokoroVoice": {
-        "title": "Voice",
-        "description": "Select which Kokoro voice to use. Auto follows the language setting.",
-        "auto": "Auto (By Language)",
-        "searchPlaceholder": "Search voices...",
-        "loading": "Loading voices...",
-        "noResults": "No voices found",
-        "loadError": "Could not load available voices."
-      }
-    },
     "general": {
       "title": "Общие",
       "shortcut": {
@@ -345,10 +338,12 @@
       "saveError": "Could not save the rule.",
       "removeError": "Could not remove the rule.",
       "listenError": "Could not read the example.",
-      "ptBr": {
-        "group": "Чтение на бразильском португальском",
-        "title": "Записывать словами",
-        "description": "Перед чтением голосом на бразильском португальском записывает суммы, числа, даты, время, единицы, аббревиатуры и адреса так, как их произносят. Работает без ключа LLM."
+      "normalizer": {
+        "group": "Числа и даты",
+        "title": "Записывать словами для чтения",
+        "description": "Перед чтением записывает суммы, числа, даты, время, единицы, аббревиатуры и адреса так, как их произносят, на поддерживаемых языках. Работает без ключа LLM.",
+        "supported": "Поддерживаемые языки: {{languages}}.",
+        "supportedLabel": "Поддерживаемые языки"
       }
     },
     "preprocess": {
@@ -601,6 +596,28 @@
       "localModel": "Change the model to one you downloaded in {{name}}.",
       "voiceOther": "Other voice…",
       "voiceList": "Choose from the list"
+    },
+    "languages": {
+      "title": "Языки чтения",
+      "description": "Приложение определяет, на каком из двух языков написан каждый фрагмент текста, и читает его голосом и с произношением этого языка.",
+      "primary": {
+        "title": "Основной язык",
+        "description": "Язык, на котором вы читаете чаще всего. Короткие или неясные фрагменты читаются на нём."
+      },
+      "secondary": {
+        "title": "Второй язык",
+        "description": "Фрагменты на этом языке читаются своим голосом и с его произношением.",
+        "none": "Нет"
+      },
+      "voice": {
+        "title": "Голос для языка: {{language}}",
+        "description": "Голос, который читает этот язык.",
+        "auto": "Автоматически",
+        "female": "женский",
+        "male": "мужской"
+      },
+      "noVoice": "У модели {{model}} нет голоса для языка {{language}}. Эти фрагменты читает другой голос модели с произношением языка {{language}}.",
+      "serverVoice": "Голос сервера читает оба языка. От языка зависит, как числа и даты записываются словами."
     }
   },
   "footer": {

@@ -35,6 +35,12 @@
       "fazer-ai-voice": {
         "name": "fazer.ai voice",
         "description": "Hosted voice of your fazer.ai account"
+      },
+      "kokoro": {
+        "description": "Nhanh, có giọng ở 9 ngôn ngữ"
+      },
+      "canora-portuguese": {
+        "description": "Tiếng Bồ Đào Nha Brazil, hai giọng"
       }
     },
     "errors": {
@@ -96,19 +102,6 @@
     "howToUseTitle": "Cách sử dụng",
     "howToUseStep1": "Chọn bất kỳ văn bản nào",
     "howToUseStep2": "Nhấn <shortcut /> để đọc to",
-    "modelSettings": {
-      "title": "Cài đặt {{model}}",
-      "noSettingsNeeded": "Mô hình này hoạt động tự động mà không cần cấu hình.",
-      "kokoroVoice": {
-        "title": "Giọng nói",
-        "description": "Chọn giọng Kokoro để sử dụng. Tự động theo cài đặt ngôn ngữ.",
-        "auto": "Tự động (Theo ngôn ngữ)",
-        "searchPlaceholder": "Tìm kiếm giọng nói...",
-        "loading": "Đang tải giọng nói...",
-        "noResults": "Không tìm thấy giọng nói",
-        "loadError": "Không thể tải danh sách giọng nói."
-      }
-    },
     "general": {
       "title": "Chung",
       "shortcut": {
@@ -345,10 +338,12 @@
       "saveError": "Could not save the rule.",
       "removeError": "Could not remove the rule.",
       "listenError": "Could not read the example.",
-      "ptBr": {
-        "group": "Đọc tiếng Bồ Đào Nha (Brazil)",
-        "title": "Viết ra để đọc",
-        "description": "Trước khi giọng tiếng Bồ Đào Nha Brazil đọc, viết ra số tiền, số, ngày, giờ, đơn vị, từ viết tắt và địa chỉ theo cách nói. Hoạt động mà không cần khóa LLM."
+      "normalizer": {
+        "group": "Số và ngày",
+        "title": "Viết thành chữ để đọc",
+        "description": "Trước khi đọc, viết số tiền, số, ngày, giờ, đơn vị, từ viết tắt và địa chỉ theo cách nói, trong các ngôn ngữ được hỗ trợ. Hoạt động không cần khóa LLM.",
+        "supported": "Ngôn ngữ được hỗ trợ: {{languages}}.",
+        "supportedLabel": "Ngôn ngữ được hỗ trợ"
       }
     },
     "preprocess": {
@@ -601,6 +596,28 @@
       "localModel": "Change the model to one you downloaded in {{name}}.",
       "voiceOther": "Other voice…",
       "voiceList": "Choose from the list"
+    },
+    "languages": {
+      "title": "Ngôn ngữ đọc",
+      "description": "Ứng dụng nhận biết từng đoạn văn bản thuộc ngôn ngữ nào trong hai ngôn ngữ và đọc mỗi đoạn bằng giọng và cách phát âm của ngôn ngữ đó.",
+      "primary": {
+        "title": "Ngôn ngữ chính",
+        "description": "Ngôn ngữ bạn đọc nhiều nhất. Các đoạn ngắn hoặc không rõ được đọc bằng ngôn ngữ này."
+      },
+      "secondary": {
+        "title": "Ngôn ngữ thứ hai",
+        "description": "Các đoạn bằng ngôn ngữ này được đọc bằng giọng và cách phát âm riêng.",
+        "none": "Không có"
+      },
+      "voice": {
+        "title": "Giọng cho {{language}}",
+        "description": "Giọng đọc ngôn ngữ này.",
+        "auto": "Tự động",
+        "female": "nữ",
+        "male": "nam"
+      },
+      "noVoice": "{{model}} không có giọng cho {{language}}. Những đoạn đó được một giọng khác của mô hình đọc, với cách phát âm của {{language}}.",
+      "serverVoice": "Giọng của máy chủ đọc cả hai ngôn ngữ. Ngôn ngữ quyết định cách viết số và ngày thành chữ."
     }
   },
   "footer": {

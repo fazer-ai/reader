@@ -7,8 +7,10 @@ mod commands;
 mod helpers;
 mod hosted;
 mod input;
+mod language;
 mod managers;
 mod model_families;
+mod normalizer;
 mod overlay;
 mod preprocess;
 mod pronunciation;
@@ -320,8 +322,11 @@ fn specta_builder() -> Builder<tauri::Wry> {
         shortcut::change_sound_theme_setting,
         shortcut::change_start_hidden_setting,
         shortcut::change_autostart_setting,
-        shortcut::change_selected_language_setting,
-        shortcut::change_kokoro_voice_setting,
+        shortcut::change_primary_language_setting,
+        shortcut::change_primary_voice_setting,
+        shortcut::change_secondary_language_setting,
+        shortcut::change_secondary_voice_setting,
+        shortcut::get_normalizer_languages,
         shortcut::change_overlay_position_setting,
         shortcut::change_model_unload_timeout_setting,
         shortcut::change_debug_mode_setting,
@@ -336,7 +341,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
         shortcut::change_tts_speed_setting,
         shortcut::change_tts_shorten_first_chunk_setting,
         shortcut::change_tts_continue_with_selection_setting,
-        shortcut::change_pt_br_normalizer_setting,
+        shortcut::change_text_normalizer_setting,
         shortcut::handy_keys::start_handy_keys_recording,
         shortcut::handy_keys::stop_handy_keys_recording,
         trigger_update_check,
@@ -355,6 +360,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
         commands::models::get_available_models,
         commands::models::get_model_info,
         commands::models::get_kokoro_voices,
+        commands::models::get_voices_by_language,
         commands::models::download_model,
         commands::models::delete_model,
         commands::models::cancel_download,

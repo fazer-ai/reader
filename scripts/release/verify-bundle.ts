@@ -274,14 +274,18 @@ function isMacho(file: string): boolean {
   return MACHO_MAGIC.has(Buffer.from(head).toString("hex"));
 }
 
+// Sorted, so the error lists the files in the same order on every file
+// system (ext4 returns directory entries in hash order).
 function machoFiles(dir: string): string[] {
-  return readdirSync(dir).flatMap((entry) => {
-    const path = join(dir, entry);
-    const stat = lstatSync(path);
-    if (stat.isSymbolicLink()) return [];
-    if (stat.isDirectory()) return machoFiles(path);
-    return stat.isFile() && isMacho(path) ? [path] : [];
-  });
+  return readdirSync(dir)
+    .sort()
+    .flatMap((entry) => {
+      const path = join(dir, entry);
+      const stat = lstatSync(path);
+      if (stat.isSymbolicLink()) return [];
+      if (stat.isDirectory()) return machoFiles(path);
+      return stat.isFile() && isMacho(path) ? [path] : [];
+    });
 }
 
 /** No binary in the app (its executables, Contents/Frameworks, the

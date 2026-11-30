@@ -42,6 +42,29 @@ pub async fn get_kokoro_voices(
         .map_err(|e| e.to_string())
 }
 
+/// The voices of the loaded Kokoro model for one language.
+#[derive(Serialize, Debug, Clone, PartialEq, Eq, Type)]
+pub struct LanguageVoiceList {
+    pub language: crate::language::Lang,
+    pub voices: Vec<String>,
+}
+
+/// The voices of the loaded Kokoro model, by language, for every language
+/// the app reads (an empty list: the model has no voice for it).
+#[tauri::command]
+#[specta::specta]
+pub async fn get_voices_by_language(
+    tts_manager: State<'_, Arc<TTSManager>>,
+) -> Result<Vec<LanguageVoiceList>, String> {
+    let voices = tts_manager
+        .get_available_voices()
+        .map_err(|e| e.to_string())?;
+    Ok(crate::language::group_voices(&voices)
+        .into_iter()
+        .map(|(language, voices)| LanguageVoiceList { language, voices })
+        .collect())
+}
+
 #[tauri::command]
 #[specta::specta]
 pub async fn download_model(

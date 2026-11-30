@@ -85,6 +85,7 @@ base64 = "0.22"
 # Secret Service over pure-Rust D-Bus on Linux) for API keys.
 sha2 = "0.10"
 keyring = { version = "3.6", features = ["apple-native", "windows-native", "async-secret-service", "tokio", "crypto-rust"] }
+lingua = { version = "1.8.0", default-features = false, features = ["english", "portuguese", "spanish", "french", "italian", "hindi", "japanese", "chinese"] }
 
 [target.'cfg(unix)'.dependencies]
 signal-hook = "0.3"

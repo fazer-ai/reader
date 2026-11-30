@@ -1,6 +1,10 @@
 import { create } from "zustand";
 import { subscribeWithSelector } from "zustand/middleware";
-import type { AppSettings as Settings, AudioDevice } from "@/bindings";
+import type {
+  AppSettings as Settings,
+  AudioDevice,
+  Lang as ReadingLanguage,
+} from "@/bindings";
 import { commands } from "@/bindings";
 
 interface SettingsStore {
@@ -70,10 +74,16 @@ const settingUpdaters: {
     ),
   history_retention_period: (value) =>
     commands.updateHistoryRetentionPeriod(value as string),
-  selected_language: (value) =>
-    commands.changeSelectedLanguageSetting(value as string),
-  selected_kokoro_voice: (value) =>
-    commands.changeKokoroVoiceSetting((value as string | null) ?? null),
+  primary_language: (value) =>
+    commands.changePrimaryLanguageSetting(value as ReadingLanguage),
+  primary_voice: (value) =>
+    commands.changePrimaryVoiceSetting((value as string | null) ?? null),
+  secondary_language: (value) =>
+    commands.changeSecondaryLanguageSetting(
+      (value as ReadingLanguage | null) ?? null,
+    ),
+  secondary_voice: (value) =>
+    commands.changeSecondaryVoiceSetting((value as string | null) ?? null),
   overlay_position: (value) =>
     commands.changeOverlayPositionSetting(value as string),
   model_unload_timeout: (value) =>
@@ -89,8 +99,8 @@ const settingUpdaters: {
     commands.changeTtsShortenFirstChunkSetting(value as boolean),
   tts_continue_with_selection: (value) =>
     commands.changeTtsContinueWithSelectionSetting(value as boolean),
-  pt_br_normalizer_enabled: (value) =>
-    commands.changePtBrNormalizerSetting(value as boolean),
+  text_normalizer_enabled: (value) =>
+    commands.changeTextNormalizerSetting(value as boolean),
   show_close_button: (value) =>
     commands.changeShowCloseButtonSetting(value as boolean),
 };
@@ -205,7 +215,18 @@ export const useSettingsStore = create<SettingsStore>()(
 
         const updater = settingUpdaters[key];
         if (updater) {
-          await updater(value);
+          const result = await updater(value);
+          // Refused by the backend (a voice sent for a language that changed
+          // meanwhile): show what is saved.
+          if (
+            result &&
+            typeof result === "object" &&
+            "status" in result &&
+            result.status === "error"
+          ) {
+            console.error(`Setting ${String(key)} refused:`, result);
+            await get().refreshSettings();
+          }
         } else if (key !== "bindings" && key !== "selected_model") {
           console.warn(`No handler for setting: ${String(key)}`);
         }

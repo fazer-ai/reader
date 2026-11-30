@@ -35,6 +35,12 @@
       "fazer-ai-voice": {
         "name": "fazer.ai voice",
         "description": "Hosted voice of your fazer.ai account"
+      },
+      "kokoro": {
+        "description": "快速，提供 9 種語言的聲音"
+      },
+      "canora-portuguese": {
+        "description": "巴西葡萄牙語，兩個聲音"
       }
     },
     "errors": {
@@ -96,19 +102,6 @@
     "howToUseTitle": "使用方法",
     "howToUseStep1": "選取任意文字",
     "howToUseStep2": "按 <shortcut /> 朗讀",
-    "modelSettings": {
-      "title": "{{model}} 設定",
-      "noSettingsNeeded": "此模型自動運行，無需設定",
-      "kokoroVoice": {
-        "title": "Voice",
-        "description": "Select which Kokoro voice to use. Auto follows the language setting.",
-        "auto": "Auto (By Language)",
-        "searchPlaceholder": "Search voices...",
-        "loading": "Loading voices...",
-        "noResults": "No voices found",
-        "loadError": "Could not load available voices."
-      }
-    },
     "general": {
       "title": "一般",
       "shortcut": {
@@ -345,10 +338,12 @@
       "saveError": "Could not save the rule.",
       "removeError": "Could not remove the rule.",
       "listenError": "Could not read the example.",
-      "ptBr": {
-        "group": "巴西葡萄牙語朗讀",
-        "title": "寫成讀法",
-        "description": "在巴西葡萄牙語語音朗讀前，把金額、數字、日期、時間、單位、縮寫和地址寫成口語讀法。不需要 LLM 金鑰。"
+      "normalizer": {
+        "group": "數字和日期",
+        "title": "朗讀前寫成文字",
+        "description": "朗讀前，把金額、數字、日期、時間、單位、縮寫和地址寫成說出來的樣子（僅限支援的語言）。不需要 LLM 金鑰。",
+        "supported": "支援的語言：{{languages}}。",
+        "supportedLabel": "支援的語言"
       }
     },
     "preprocess": {
@@ -601,6 +596,28 @@
       "localModel": "Change the model to one you downloaded in {{name}}.",
       "voiceOther": "Other voice…",
       "voiceList": "Choose from the list"
+    },
+    "languages": {
+      "title": "朗讀語言",
+      "description": "應用程式會逐段判斷文字屬於兩種語言中的哪一種，並用該語言的聲音和發音朗讀每一段。",
+      "primary": {
+        "title": "主要語言",
+        "description": "你最常閱讀的語言。較短或無法確定的段落用它朗讀。"
+      },
+      "secondary": {
+        "title": "第二語言",
+        "description": "這種語言的段落用它自己的聲音和發音朗讀。",
+        "none": "無"
+      },
+      "voice": {
+        "title": "{{language}}的聲音",
+        "description": "朗讀這種語言的聲音。",
+        "auto": "自動",
+        "female": "女聲",
+        "male": "男聲"
+      },
+      "noVoice": "{{model}} 沒有{{language}}的聲音。這些段落由模型的另一個聲音用{{language}}的發音朗讀。",
+      "serverVoice": "伺服器的聲音朗讀兩種語言。數字和日期如何讀出由語言決定。"
     }
   },
   "footer": {

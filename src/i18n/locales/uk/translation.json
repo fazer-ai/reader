@@ -35,6 +35,12 @@
       "fazer-ai-voice": {
         "name": "fazer.ai voice",
         "description": "Hosted voice of your fazer.ai account"
+      },
+      "kokoro": {
+        "description": "Швидка, з голосами 9 мовами"
+      },
+      "canora-portuguese": {
+        "description": "Бразильська португальська, два голоси"
       }
     },
     "errors": {
@@ -96,19 +102,6 @@
     "howToUseTitle": "Як використовувати",
     "howToUseStep1": "Виділіть будь-який текст",
     "howToUseStep2": "Натисніть <shortcut />, щоб прочитати вголос",
-    "modelSettings": {
-      "title": "Налаштування {{model}}",
-      "noSettingsNeeded": "Ця модель працює автоматично без потреби в налаштуванні.",
-      "kokoroVoice": {
-        "title": "Voice",
-        "description": "Select which Kokoro voice to use. Auto follows the language setting.",
-        "auto": "Auto (By Language)",
-        "searchPlaceholder": "Search voices...",
-        "loading": "Loading voices...",
-        "noResults": "No voices found",
-        "loadError": "Could not load available voices."
-      }
-    },
     "general": {
       "title": "Загальні",
       "shortcut": {
@@ -345,10 +338,12 @@
       "saveError": "Could not save the rule.",
       "removeError": "Could not remove the rule.",
       "listenError": "Could not read the example.",
-      "ptBr": {
-        "group": "Читання бразильською португальською",
-        "title": "Записувати словами",
-        "description": "Перед читанням голосом бразильською португальською записує суми, числа, дати, час, одиниці, абревіатури й адреси так, як їх вимовляють. Працює без ключа LLM."
+      "normalizer": {
+        "group": "Числа й дати",
+        "title": "Записувати словами для читання",
+        "description": "Перед читанням записує суми, числа, дати, час, одиниці, абревіатури й адреси так, як їх вимовляють, підтримуваними мовами. Працює без ключа LLM.",
+        "supported": "Підтримувані мови: {{languages}}.",
+        "supportedLabel": "Підтримувані мови"
       }
     },
     "preprocess": {
@@ -601,6 +596,28 @@
       "localModel": "Change the model to one you downloaded in {{name}}.",
       "voiceOther": "Other voice…",
       "voiceList": "Choose from the list"
+    },
+    "languages": {
+      "title": "Мови читання",
+      "description": "Застосунок визначає, якою з двох мов написаний кожен фрагмент тексту, і читає його голосом і з вимовою цієї мови.",
+      "primary": {
+        "title": "Основна мова",
+        "description": "Мова, якою ви читаєте найчастіше. Короткі або неясні фрагменти читаються нею."
+      },
+      "secondary": {
+        "title": "Друга мова",
+        "description": "Фрагменти цією мовою читаються власним голосом і з її вимовою.",
+        "none": "Немає"
+      },
+      "voice": {
+        "title": "Голос для мови: {{language}}",
+        "description": "Голос, який читає цю мову.",
+        "auto": "Автоматично",
+        "female": "жіночий",
+        "male": "чоловічий"
+      },
+      "noVoice": "Модель {{model}} не має голосу для мови {{language}}. Ці фрагменти читає інший голос моделі з вимовою мови {{language}}.",
+      "serverVoice": "Голос сервера читає обидві мови. Від мови залежить, як числа й дати записуються словами."
     }
   },
   "footer": {

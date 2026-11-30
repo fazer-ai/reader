@@ -1,4 +1,5 @@
-import type { AudioFormat } from "@/bindings";
+import type { AudioFormat, Lang } from "@/bindings";
+import { isKokoroVoiceOf } from "../../../lib/readingLanguages";
 import type { RemoteEngineFormState } from "./remoteEngineForm";
 
 /**
@@ -65,6 +66,19 @@ const KOKORO_VOICES = [
 const SPEACHES_VOICES = KOKORO_VOICES.filter(
   (voice) => !/^[zj][fm]_/.test(voice),
 );
+
+/**
+ * The preset with, as its voice, the first of its voices in `lang` (the
+ * main reading language), when it lists one: a Kokoro server offers voices
+ * in every language the app reads.
+ */
+export function presetForLanguage(
+  preset: EnginePreset,
+  lang: Lang,
+): EnginePreset {
+  const voice = preset.voices.find((v) => isKokoroVoiceOf(v, lang));
+  return voice ? { ...preset, voice } : preset;
+}
 
 export const ENGINE_PRESETS: EnginePreset[] = [
   {

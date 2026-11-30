@@ -35,6 +35,12 @@
       "fazer-ai-voice": {
         "name": "fazer.ai voice",
         "description": "Hosted voice of your fazer.ai account"
+      },
+      "kokoro": {
+        "description": "Veloce, con voci in 9 lingue"
+      },
+      "canora-portuguese": {
+        "description": "Portoghese brasiliano, due voci"
       }
     },
     "errors": {
@@ -96,19 +102,6 @@
     "howToUseTitle": "Come usare",
     "howToUseStep1": "Seleziona un testo qualsiasi",
     "howToUseStep2": "Premi <shortcut /> per leggere ad alta voce",
-    "modelSettings": {
-      "title": "Impostazioni di {{model}}",
-      "noSettingsNeeded": "Questo modello funziona automaticamente senza bisogno di configurazione.",
-      "kokoroVoice": {
-        "title": "Voice",
-        "description": "Select which Kokoro voice to use. Auto follows the language setting.",
-        "auto": "Auto (By Language)",
-        "searchPlaceholder": "Search voices...",
-        "loading": "Loading voices...",
-        "noResults": "No voices found",
-        "loadError": "Could not load available voices."
-      }
-    },
     "general": {
       "title": "Generale",
       "shortcut": {
@@ -345,10 +338,12 @@
       "saveError": "Could not save the rule.",
       "removeError": "Could not remove the rule.",
       "listenError": "Could not read the example.",
-      "ptBr": {
-        "group": "Lettura in portoghese brasiliano",
-        "title": "Scrivere per esteso",
-        "description": "Prima che una voce in portoghese brasiliano legga, scrive importi, numeri, date, orari, unità, sigle e indirizzi come si pronunciano. Funziona senza chiave LLM."
+      "normalizer": {
+        "group": "Numeri e date",
+        "title": "Scrivere in lettere per la lettura",
+        "description": "Prima della lettura, scrive importi, numeri, date, orari, unità, sigle e indirizzi come si pronunciano, nelle lingue supportate. Funziona senza chiave LLM.",
+        "supported": "Lingue supportate: {{languages}}.",
+        "supportedLabel": "Lingue supportate"
       }
     },
     "preprocess": {
@@ -601,6 +596,28 @@
       "localModel": "Change the model to one you downloaded in {{name}}.",
       "voiceOther": "Other voice…",
       "voiceList": "Choose from the list"
+    },
+    "languages": {
+      "title": "Lingue di lettura",
+      "description": "L'app riconosce, passaggio per passaggio, in quale delle due lingue è il testo e legge ogni passaggio con la voce e la pronuncia di quella lingua.",
+      "primary": {
+        "title": "Lingua principale",
+        "description": "La lingua che leggi di più. I passaggi brevi o incerti vengono letti in questa lingua."
+      },
+      "secondary": {
+        "title": "Seconda lingua",
+        "description": "I passaggi in questa lingua vengono letti con la loro voce e pronuncia.",
+        "none": "Nessuna"
+      },
+      "voice": {
+        "title": "Voce per {{language}}",
+        "description": "La voce che legge questa lingua.",
+        "auto": "Automatica",
+        "female": "femminile",
+        "male": "maschile"
+      },
+      "noVoice": "{{model}} non ha una voce per {{language}}. Quei passaggi vengono letti da un'altra voce del modello, con la pronuncia di {{language}}.",
+      "serverVoice": "La voce del server legge entrambe le lingue. La lingua decide come vengono scritti in lettere numeri e date."
     }
   },
   "footer": {

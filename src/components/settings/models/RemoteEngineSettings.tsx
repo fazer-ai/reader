@@ -1,3 +1,4 @@
+import { useSettings } from "../../../hooks/useSettings";
 import React, { useCallback, useEffect, useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ask } from "@tauri-apps/plugin-dialog";
@@ -24,6 +25,7 @@ import {
 import {
   applyEnginePreset,
   ENGINE_PRESETS,
+  presetForLanguage,
   matchEnginePreset,
 } from "./remoteEnginePresets";
 import {
@@ -188,6 +190,7 @@ export const RemoteEngineSettings: React.FC<RemoteEngineSettingsProps> = ({
   const fieldId = (name: string) => `${idPrefix}-${name}`;
   const input = () => toInput(form, hasStoredKey, keyMode, newKey);
 
+  const { getSetting } = useSettings();
   const preset = matchEnginePreset(form);
   const retired = retiredModel(form.baseUrl, form.model);
   const voiceFromList = preset !== null && !typingVoice;
@@ -195,7 +198,8 @@ export const RemoteEngineSettings: React.FC<RemoteEngineSettingsProps> = ({
   const choosePreset = (id: string) => {
     const chosen = ENGINE_PRESETS.find((p) => p.id === id);
     if (!chosen) return;
-    setForm((prev) => applyEnginePreset(prev, chosen));
+    const lang = getSetting("primary_language") ?? "pt-BR";
+    setForm((prev) => applyEnginePreset(prev, presetForLanguage(chosen, lang)));
     // A key typed for the previous service does not follow to this one.
     if (newKey !== "" && urlOrigin(chosen.baseUrl) !== newKeyOrigin) {
       setNewKey("");

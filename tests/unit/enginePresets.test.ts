@@ -7,6 +7,7 @@ import {
   applyEnginePreset,
   ENGINE_PRESETS,
   matchEnginePreset,
+  presetForLanguage,
 } from "../../src/components/settings/models/remoteEnginePresets";
 import {
   formFromSettings,
@@ -201,5 +202,20 @@ describe("preprocessing presets", () => {
     expect(JSON.parse(openai.extraParams)).toEqual({
       reasoning_effort: "none",
     });
+  });
+});
+
+describe("presets follow the main reading language", () => {
+  test("a Kokoro server starts with a voice of the main language", () => {
+    const kokoro = ENGINE_PRESETS.find((p) => p.id === "kokoro-fastapi")!;
+    expect(presetForLanguage(kokoro, "pt-BR").voice).toBe("pf_dora");
+    expect(presetForLanguage(kokoro, "en-US").voice).toBe("af_heart");
+    expect(presetForLanguage(kokoro, "fr").voice).toBe("ff_siwis");
+    // Speaches lists no Japanese voice: its default stays.
+    const speaches = ENGINE_PRESETS.find((p) => p.id === "speaches")!;
+    expect(presetForLanguage(speaches, "ja").voice).toBe(speaches.voice);
+    // A service with voices of its own keeps its default.
+    const aai = ENGINE_PRESETS.find((p) => p.id === "assemblyai")!;
+    expect(presetForLanguage(aai, "en-US").voice).toBe("aai-nelson");
   });
 });

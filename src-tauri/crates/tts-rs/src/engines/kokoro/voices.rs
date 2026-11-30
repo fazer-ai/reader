@@ -85,8 +85,9 @@ impl VoiceStore {
 
     /// Load the voices of a model directory: the Kokoro archive
     /// (`voices-v1.0.bin`) and every raw `<voice>.voice` file. With raw
-    /// voices present, only they are listed (the model's own voices) and
-    /// the archive's styles stay usable by name.
+    /// voices present, they are the model's own voices for their language:
+    /// the archive's voices of that language are left out of the list, and
+    /// its voices of the other languages are listed after them.
     pub fn load_dir(model_dir: &Path) -> Result<Self, KokoroError> {
         let archive = model_dir.join(VOICE_ARCHIVE);
         let mut store = if archive.exists() {
@@ -122,6 +123,16 @@ impl VoiceStore {
         }
         if !raw.is_empty() {
             raw.sort_unstable();
+            // The first letter of a voice name is its language.
+            let own: Vec<Option<char>> = raw.iter().map(|v| v.chars().next()).collect();
+            let mut others: Vec<String> = store
+                .voices
+                .keys()
+                .filter(|v| !raw.contains(v) && !own.contains(&v.chars().next()))
+                .cloned()
+                .collect();
+            others.sort_unstable();
+            raw.extend(others);
             store.listed = Some(raw);
         }
         Ok(store)
@@ -280,16 +291,20 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// The Kokoro archive next to raw voices only lends its styles (the
-    /// English voices a foreign passage is read with): the model's own
-    /// voices are the raw ones.
+    /// Next to raw voices, the Kokoro archive lends its voices of the other
+    /// languages (the English voice of a second language): the raw voices
+    /// replace the archive's voices of their own language.
     #[test]
-    fn an_archive_next_to_raw_voices_is_usable_but_not_listed() {
+    fn raw_voices_replace_the_archive_voices_of_their_language() {
         let dir = temp_dir("mixed");
         std::fs::write(dir.join("pf_beatriz.voice"), raw_voice(510, 0.5)).unwrap();
-        write_npz(&dir.join("voices-v1.0.bin"), &[("af_heart", 0.75)]);
+        write_npz(
+            &dir.join("voices-v1.0.bin"),
+            &[("af_heart", 0.75), ("pf_dora", 0.1)],
+        );
         let store = VoiceStore::load_dir(&dir).unwrap();
-        assert_eq!(store.list_voices(), vec!["pf_beatriz"]);
+        assert_eq!(store.list_voices(), vec!["pf_beatriz", "af_heart"]);
+        assert!(store.contains("pf_dora"));
         assert_eq!(store.get_style("af_heart", 0).unwrap()[0], 0.75);
         let _ = std::fs::remove_dir_all(&dir);
     }

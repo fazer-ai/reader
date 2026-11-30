@@ -115,7 +115,7 @@ pub(crate) fn builtin_models() -> Vec<ModelInfo> {
             "Brazilian Portuguese, two voices",
             353,
             false,
-            vec!["pt".to_string()],
+            vec!["pt-BR".to_string()],
             vec![
                 component(
                     canora_file("onnx/model.onnx"),
@@ -1276,12 +1276,10 @@ impl ModelManager {
 }
 
 pub(crate) fn kokoro_languages() -> Vec<String> {
-    [
-        "en", "en-gb", "es", "fr", "hi", "it", "ja", "pt", "zh-Hans", "zh-Hant", "yue",
-    ]
-    .iter()
-    .map(|l| l.to_string())
-    .collect()
+    ["en", "en-gb", "es", "fr", "hi", "it", "ja", "pt", "zh-Hans"]
+        .iter()
+        .map(|l| l.to_string())
+        .collect()
 }
 
 #[derive(Deserialize)]
@@ -1597,7 +1595,7 @@ mod openai_compatible_tests {
         assert!(models.contains_key("kokoro"));
         let canora = models.get(CANORA_ID).expect("Canora Portuguese is offered");
         assert_eq!(canora.engine_type, EngineType::Kokoro);
-        assert_eq!(canora.supported_languages, vec!["pt".to_string()]);
+        assert_eq!(canora.supported_languages, vec!["pt-BR".to_string()]);
         assert!(!canora.is_recommended);
         let mut files: Vec<&str> = canora
             .components

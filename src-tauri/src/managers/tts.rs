@@ -16,6 +16,7 @@ use tauri::path::BaseDirectory;
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::audio_feedback;
+use crate::language::{Lang, ReadLanguages};
 use crate::managers::chunk_timing::{format_chunk_playback, format_chunk_timing, ChunkTiming};
 use crate::managers::continuation::{self, SelectionSource};
 use crate::managers::engine_slot::{CheckedOut, Checkout, EngineSlot, LoadWait};
@@ -919,27 +920,16 @@ impl TTSManager {
             } else {
                 BUFFERED_CHUNK_LIMITS
             };
-            let resolved_language: Option<String> = if tts_settings.selected_language == "auto" {
-                tauri_plugin_os::locale().map(|l| l.replace('_', "-"))
-            } else {
-                Some(tts_settings.selected_language.clone())
-            };
-            let selected_voice_override = tts_settings.selected_kokoro_voice.as_deref();
             let available_voices = collect_available_voices(&slot);
-            let selected_voice = select_kokoro_voice_for_text(
-                resolved_language.as_deref(),
-                selected_voice_override,
-                &available_voices,
-            );
             let engine_type = model_manager
                 .get_model_info(&read_model_id)
                 .map(|info| info.engine_type);
-            let pt_br = tts_settings.pt_br_normalizer_enabled
-                && speaks_pt_br(
-                    engine_type.as_ref(),
-                    &selected_voice,
-                    resolved_language.as_deref(),
-                );
+            let reading = Reading::resolve(
+                &tts_settings.read_languages(),
+                tts_settings.text_normalizer_enabled,
+                engine_type.as_ref(),
+                &available_voices,
+            );
             let (chunks, chunk_source) = prepare_segment(
                 &app_handle,
                 request_id,
@@ -948,7 +938,7 @@ impl TTSManager {
                 limits,
                 &read_cancel,
                 preview_rules,
-                pt_br,
+                &reading,
             );
             if chunks.is_empty() {
                 let message = "No readable text found for TTS.";
@@ -1018,12 +1008,12 @@ impl TTSManager {
             let total_chars: usize = chunks.iter().map(|c| c.len()).sum();
             let style_index = estimate_kokoro_style_index(chunks.as_ref());
             debug!(
-                "TTS split into {} chunks ({} chars) (style_index={}, voice={}, pt-BR normalizer={})",
+                "TTS split into {} chunks ({} chars) (style_index={}, voices={:?}, normalize={})",
                 chunks.len(),
                 total_chars,
                 style_index,
-                selected_voice,
-                pt_br
+                reading.voices,
+                reading.normalize
             );
 
             play_read(
@@ -1043,10 +1033,9 @@ impl TTSManager {
                     streaming,
                     limits,
                     speed: tts_speed,
-                    voice: selected_voice,
                     style_index,
                     shorten_first_chunk,
-                    pt_br,
+                    reading,
                     is_preview,
                     selection: selection_source,
                     baseline,
@@ -1115,7 +1104,7 @@ trait ReadHost: Send + Sync {
         shorten_first_chunk: bool,
         limits: ChunkLimits,
         cancel: &CancelToken,
-        pt_br: bool,
+        reading: &Reading,
     ) -> (Arc<Vec<String>>, ChunkSource);
     fn history(&self) -> Option<Arc<dyn HistoryStore>>;
     fn unload_after(&self, request_id: u64);
@@ -1174,7 +1163,7 @@ impl ReadHost for AppHandle {
         shorten_first_chunk: bool,
         limits: ChunkLimits,
         cancel: &CancelToken,
-        pt_br: bool,
+        reading: &Reading,
     ) -> (Arc<Vec<String>>, ChunkSource) {
         prepare_segment(
             self,
@@ -1184,7 +1173,7 @@ impl ReadHost for AppHandle {
             limits,
             cancel,
             None,
-            pt_br,
+            reading,
         )
     }
 
@@ -1213,13 +1202,13 @@ fn prepare_segment(
     limits: ChunkLimits,
     cancel: &CancelToken,
     preview_rules: Option<Vec<crate::pronunciation::PronunciationRule>>,
-    pt_br: bool,
+    reading: &Reading,
 ) -> (Arc<Vec<String>>, ChunkSource) {
     let is_preview = preview_rules.is_some();
     let rules =
         preview_rules.unwrap_or_else(|| crate::settings::get_pronunciation_rules(app_handle));
     segment_source(
-        TextRules::new(request_id, rules).normalizing_pt_br(pt_br),
+        TextRules::new(request_id, rules).reading(reading.languages, reading.normalize),
         normalized,
         shorten_first_chunk,
         limits,
@@ -1250,7 +1239,7 @@ fn segment_source(
         shorten_first_chunk,
         limits,
         text_rules.dictionary(),
-        text_rules.pt_br(),
+        &text_rules.normalized_languages(),
     ));
     // Start preprocessing right away, so the first (short) chunk is
     // rewritten while the audio output opens. The pipeline stays at most
@@ -1297,11 +1286,10 @@ struct ReadContext {
     streaming: bool,
     limits: ChunkLimits,
     speed: f32,
-    voice: String,
     style_index: usize,
     shorten_first_chunk: bool,
-    /// The pt-BR normalizer runs on every chunk of the read.
-    pt_br: bool,
+    /// How the read speaks: its languages and the voice of each.
+    reading: Reading,
     is_preview: bool,
     selection: Arc<dyn SelectionSource>,
     baseline: continuation::Baseline,
@@ -1374,10 +1362,9 @@ fn play_read(ctx: ReadContext, first: Segment, host: Arc<dyn ReadHost>) {
         streaming,
         limits,
         speed: tts_speed,
-        voice: selected_voice,
         style_index,
         shorten_first_chunk,
-        pt_br,
+        reading,
         is_preview,
         selection,
         mut baseline,
@@ -1760,17 +1747,16 @@ fn play_read(ctx: ReadContext, first: Segment, host: Arc<dyn ReadHost>) {
                     keep_going: &keep_going,
                     has_room: &has_room,
                 };
-                checked_out
-                    .engine_mut()
-                    .synthesize_streaming(
-                        &prepared.text,
-                        &selected_voice,
-                        shared_style_index,
-                        tts_speed,
-                        &mut on_audio,
-                        &control,
-                    )
-                    .map_err(|e| format!("TTS synthesis failed: {}", e))
+                synthesize_by_language(
+                    checked_out.engine_mut().as_mut(),
+                    &prepared.segments,
+                    &reading.voices,
+                    shared_style_index,
+                    tts_speed,
+                    &mut on_audio,
+                    &control,
+                )
+                .map_err(|e| format!("TTS synthesis failed: {}", e))
             };
             drop(dispatch_permit);
 
@@ -1995,7 +1981,7 @@ fn play_read(ctx: ReadContext, first: Segment, host: Arc<dyn ReadHost>) {
             shorten_first_chunk,
             limits,
             &next_cancel,
-            pt_br,
+            &reading,
         );
         if next_chunks.is_empty() {
             // Not expected: the text was checked non-empty.
@@ -3275,153 +3261,240 @@ fn estimate_kokoro_style_index(chunks: &[String]) -> usize {
         .max(1)
 }
 
-/// Whether a read speaks pt-BR, decided by the engine that reads it. A
-/// Kokoro voice carries its language in its name (the first letter: "p" is
-/// Brazilian Portuguese, as in "pf_dora"). Any other engine, or one whose
-/// type is unknown, speaks the configured language: pt-BR, or "pt", the
-/// app's Portuguese option, which reads pt-BR. pt-PT and other variants are
-/// not pt-BR.
-fn speaks_pt_br(engine: Option<&EngineType>, voice: &str, language: Option<&str>) -> bool {
-    match engine {
-        Some(EngineType::Kokoro) => voice.starts_with("pf_") || voice.starts_with("pm_"),
-        _ => language.is_some_and(|l| {
-            let l = l.trim().to_ascii_lowercase().replace('_', "-");
-            l == "pt-br" || l == "pt"
-        }),
+/// How a read speaks: its languages, whether each passage is spelled out by
+/// its language's normalizer, and the voice of each language.
+#[derive(Debug, Clone)]
+struct Reading {
+    languages: ReadLanguages,
+    normalize: bool,
+    voices: LanguageVoices,
+}
+
+impl Reading {
+    fn resolve(
+        choice: &crate::settings::LanguageChoice,
+        normalize: bool,
+        engine: Option<&EngineType>,
+        available: &[String],
+    ) -> Self {
+        Self {
+            languages: choice.languages,
+            normalize,
+            voices: LanguageVoices::resolve(choice, engine, available),
+        }
     }
 }
 
-fn select_kokoro_voice_for_text(
-    language_hint: Option<&str>,
-    selected_voice_override: Option<&str>,
-    available_voices: &[String],
-) -> String {
-    if let Some(preferred_voice) =
-        resolve_preferred_voice_selection(selected_voice_override, available_voices)
-    {
-        return preferred_voice;
-    }
-
-    let preferred_language = normalize_kokoro_language_code(language_hint).unwrap_or("en-us");
-
-    select_voice_for_language(preferred_language, available_voices)
+/// The voice that reads each language of a read, and the espeak-ng
+/// language it phonemizes in when the voice is not of that language.
+#[derive(Debug, Clone, PartialEq)]
+struct LanguageVoices {
+    /// Main language first.
+    entries: Vec<(Lang, String, Option<&'static str>)>,
 }
 
-fn resolve_preferred_voice_selection(
-    preferred_voice: Option<&str>,
-    available_voices: &[String],
-) -> Option<String> {
-    let preferred = preferred_voice?.trim();
-    if preferred.is_empty() {
-        return None;
+/// The voice a language gets when none was chosen: the one the comparison
+/// picked, when the model has it.
+fn preferred_voices(lang: Lang) -> &'static [&'static str] {
+    match lang {
+        Lang::PtBr => &["pf_beatriz", "pf_dora"],
+        Lang::EnUs => &["af_heart"],
+        Lang::EnGb => &["bf_emma"],
+        Lang::Es => &["ef_dora"],
+        Lang::Fr => &["ff_siwis"],
+        Lang::Hi => &["hf_alpha"],
+        Lang::It => &["if_sara"],
+        Lang::Ja => &["jf_alpha"],
+        Lang::Zh => &["zf_xiaobei"],
     }
+}
 
-    available_voices
+/// A Kokoro voice of `lang` among `available`: `chosen` when it is one,
+/// else the preferred one, else the first.
+fn kokoro_voice_for(lang: Lang, chosen: Option<&str>, available: &[String]) -> Option<String> {
+    let of_lang = |v: &&String| Lang::of_voice(v) == Some(lang);
+    if let Some(chosen) = chosen {
+        if let Some(voice) = available
+            .iter()
+            .filter(of_lang)
+            .find(|v| v.eq_ignore_ascii_case(chosen))
+        {
+            return Some(voice.clone());
+        }
+    }
+    preferred_voices(lang)
         .iter()
-        .find(|voice| voice.eq_ignore_ascii_case(preferred))
+        .find_map(|p| available.iter().find(|v| v.as_str() == *p))
+        .or_else(|| available.iter().find(of_lang))
         .cloned()
 }
 
-fn select_voice_for_language(language: &str, available_voices: &[String]) -> String {
-    let mut canonical_voices: Vec<&str> = available_voices
-        .iter()
-        .filter_map(|voice| {
-            let trimmed = voice.trim();
-            if trimmed.is_empty() {
-                None
-            } else {
-                Some(trimmed)
+impl LanguageVoices {
+    /// For Kokoro, each language reads with its chosen voice, or a voice of
+    /// that language. A language the model has no voice for is read by the
+    /// main voice with that language's pronunciation. Other engines have a
+    /// single voice of their own, which reads every language.
+    fn resolve(
+        choice: &crate::settings::LanguageChoice,
+        engine: Option<&EngineType>,
+        available: &[String],
+    ) -> Self {
+        let fallback = available
+            .first()
+            .cloned()
+            .unwrap_or_else(|| "af_heart".to_string());
+        if engine != Some(&EngineType::Kokoro) {
+            return Self {
+                entries: choice
+                    .languages
+                    .all()
+                    .map(|l| (l, fallback.clone(), None))
+                    .collect(),
+            };
+        }
+        let langs = choice.languages;
+        let primary = kokoro_voice_for(langs.primary, choice.primary_voice.as_deref(), available);
+        let main_voice = primary.clone().unwrap_or(fallback);
+        let mut entries = vec![(
+            langs.primary,
+            main_voice.clone(),
+            primary.is_none().then(|| langs.primary.espeak()),
+        )];
+        if let Some(secondary) = langs.secondary {
+            entries.push(
+                match kokoro_voice_for(secondary, choice.secondary_voice.as_deref(), available) {
+                    Some(voice) => (secondary, voice, None),
+                    None => (secondary, main_voice, Some(secondary.espeak())),
+                },
+            );
+        }
+        Self { entries }
+    }
+
+    /// The voice and espeak-ng language for `lang` (the main voice for a
+    /// language the read does not have).
+    fn for_language(&self, lang: Lang) -> (&str, Option<&'static str>) {
+        let entry = self
+            .entries
+            .iter()
+            .find(|e| e.0 == lang)
+            .unwrap_or(&self.entries[0]);
+        (&entry.1, entry.2)
+    }
+
+    /// The runs of a chunk grouped by voice: consecutive runs with the same
+    /// voice and pronunciation are read in one call.
+    fn parts<'a>(
+        &'a self,
+        runs: &[crate::language::Segment],
+    ) -> Vec<(String, &'a str, Option<&'static str>)> {
+        let mut parts: Vec<(String, &str, Option<&'static str>)> = Vec::new();
+        for run in runs {
+            let (voice, lang) = self.for_language(run.lang);
+            match parts.last_mut() {
+                Some(last) if last.1 == voice && last.2 == lang => last.0.push_str(&run.text),
+                _ => parts.push((run.text.clone(), voice, lang)),
             }
-        })
-        .collect();
-    canonical_voices.sort_unstable();
-    canonical_voices.dedup();
-
-    let prefixes = voice_prefixes_for_language(language);
-    let fallback_prefixes = voice_prefixes_for_language("en-us");
-
-    for prefix in prefixes {
-        if let Some(voice) = canonical_voices
-            .iter()
-            .find(|voice| voice.starts_with(prefix))
-            .copied()
-        {
-            return voice.to_string();
         }
-    }
-
-    for prefix in fallback_prefixes {
-        if let Some(voice) = canonical_voices
-            .iter()
-            .find(|voice| voice.starts_with(prefix))
-            .copied()
-        {
-            return voice.to_string();
-        }
-    }
-
-    canonical_voices
-        .first()
-        .map(|voice| voice.to_string())
-        .unwrap_or_else(|| "af_heart".to_string())
-}
-
-fn voice_prefixes_for_language(language: &str) -> &'static [&'static str] {
-    match language {
-        "en-gb" => &["bf_", "bm_"],
-        "es" => &["ef_", "em_"],
-        "fr" => &["ff_"],
-        "hi" => &["hf_", "hm_"],
-        "it" => &["if_", "im_"],
-        "ja" => &["jf_", "jm_"],
-        "pt-br" => &["pf_", "pm_"],
-        "cmn" => &["zf_", "zm_"],
-        _ => &["af_", "am_"],
+        parts
     }
 }
 
-fn normalize_kokoro_language_code(language: Option<&str>) -> Option<&'static str> {
-    let raw = language?.trim();
-    if raw.is_empty() {
-        return None;
+/// Synthesizes one chunk, each run with the voice of its language. A chunk
+/// with a single voice is one call (and streams, when the engine does).
+/// With several, an engine that streams reads them one after another, and
+/// one that does not gets its parts joined without the long silence at
+/// each part's edges (see [`join_parts`]).
+#[allow(clippy::too_many_arguments)]
+fn synthesize_by_language(
+    engine: &mut dyn SpeechEngine,
+    runs: &[crate::language::Segment],
+    voices: &LanguageVoices,
+    style_index: usize,
+    speed: f32,
+    on_audio: &mut crate::model_families::openai_compatible::AudioSink<'_>,
+    control: &StreamControl<'_>,
+) -> Result<(), String> {
+    let parts = voices.parts(runs);
+    match parts.as_slice() {
+        [] => Ok(()),
+        [(text, voice, None)] => {
+            engine.synthesize_streaming(text, voice, style_index, speed, on_audio, control)
+        }
+        _ if engine.streams() => {
+            for (text, voice, _) in &parts {
+                if !(control.keep_going)() {
+                    break;
+                }
+                engine.synthesize_streaming(text, voice, style_index, speed, on_audio, control)?;
+            }
+            Ok(())
+        }
+        _ => {
+            let mut rate = 0;
+            let mut audio = Vec::with_capacity(parts.len());
+            for (text, voice, lang) in &parts {
+                if !(control.keep_going)() {
+                    return Ok(());
+                }
+                let result = engine.synthesize_in(text, voice, *lang, style_index, speed)?;
+                rate = result.sample_rate;
+                audio.push(result.samples);
+            }
+            let joined = join_parts(audio, rate);
+            if !joined.is_empty() {
+                on_audio(joined, rate);
+            }
+            Ok(())
+        }
     }
+}
 
-    let normalized = raw.to_ascii_lowercase().replace('_', "-");
-    let base = normalized.split('-').next().unwrap_or_default();
+/// At a junction between two parts of a chunk, at most this much of each
+/// side's edge silence is kept.
+const EDGE_SILENCE_KEPT: f32 = 0.12;
+/// Amplitude below which a sample counts as silence at a part's edge.
+const PART_SILENCE_THRESHOLD: f32 = 0.01;
+/// Crossfade at a junction, as Kokoro joins its own chunks.
+const JUNCTION_CROSSFADE: f32 = 0.01;
 
-    if matches!(normalized.as_str(), "en-gb" | "en-uk") {
-        return Some("en-gb");
+/// Joins the audio of consecutive parts: at each junction the edge silence
+/// of both sides is cut to [`EDGE_SILENCE_KEPT`], then the two overlap in a
+/// short crossfade. The outer edges stay as they are.
+fn join_parts(parts: Vec<Vec<f32>>, rate: u32) -> Vec<f32> {
+    let keep = (EDGE_SILENCE_KEPT * rate as f32) as usize;
+    let fade = (JUNCTION_CROSSFADE * rate as f32) as usize;
+    let count = parts.len();
+    let mut out: Vec<f32> = Vec::new();
+    for (i, mut audio) in parts.into_iter().enumerate() {
+        if audio.is_empty() {
+            continue;
+        }
+        if i + 1 < count {
+            let loud_end = audio
+                .iter()
+                .rposition(|s| s.abs() > PART_SILENCE_THRESHOLD)
+                .map_or(0, |p| p + 1);
+            audio.truncate((loud_end + keep).min(audio.len()));
+        }
+        if i > 0 && !out.is_empty() {
+            let loud_start = audio
+                .iter()
+                .position(|s| s.abs() > PART_SILENCE_THRESHOLD)
+                .unwrap_or(audio.len());
+            audio.drain(..loud_start.saturating_sub(keep));
+            let overlap = fade.min(out.len()).min(audio.len());
+            let start = out.len() - overlap;
+            for k in 0..overlap {
+                let t = (k + 1) as f32 / (overlap as f32 + 1.0);
+                out[start + k] = out[start + k] * (1.0 - t) + audio[k] * t;
+            }
+            out.extend_from_slice(&audio[overlap..]);
+        } else {
+            out.extend_from_slice(&audio);
+        }
     }
-    if matches!(
-        normalized.as_str(),
-        "zh-hans"
-            | "zh-hant"
-            | "zh-cn"
-            | "zh-tw"
-            | "zh-hk"
-            | "cmn"
-            | "cmn-hans"
-            | "cmn-hant"
-            | "yue"
-            | "yue-hk"
-    ) {
-        return Some("cmn");
-    }
-    if normalized == "pt-br" {
-        return Some("pt-br");
-    }
-
-    match base {
-        "en" => Some("en-us"),
-        "es" => Some("es"),
-        "fr" => Some("fr"),
-        "hi" => Some("hi"),
-        "it" => Some("it"),
-        "ja" | "jp" => Some("ja"),
-        "pt" => Some("pt-br"),
-        "zh" => Some("cmn"),
-        _ => None,
-    }
+    out
 }
 
 /// Pause or resume, under the sink lock. A resume while the start cue
@@ -3634,18 +3707,18 @@ fn push_ramped_chunk(
 
 #[cfg(test)]
 fn split_text_for_playback(text: &str, shorten_first_chunk: bool) -> Vec<String> {
-    split_text_with_limits(text, shorten_first_chunk, BUFFERED_CHUNK_LIMITS, &[], false)
+    split_text_with_limits(text, shorten_first_chunk, BUFFERED_CHUNK_LIMITS, &[], &[])
 }
 
 /// Splits `text` into the chunks of a read with `limits`, never inside a
 /// term of the pronunciation dictionary (`protected`), a dotted token or,
-/// when `pt_br`, a span the pt-BR normalizer reads as one piece.
+/// a span a normalizer of `normalizer_languages` reads as one piece.
 fn split_text_with_limits(
     text: &str,
     shorten_first_chunk: bool,
     limits: ChunkLimits,
     protected: &[crate::pronunciation::PronunciationRule],
-    pt_br: bool,
+    normalizer_languages: &[Lang],
 ) -> Vec<String> {
     let normalized = normalize_text_whitespace(text);
     if normalized.is_empty() {
@@ -3653,11 +3726,11 @@ fn split_text_with_limits(
     }
     // The splitters only cut at punctuation and spaces, so those characters
     // are masked inside protected spans and restored in each chunk.
-    let extra = if pt_br {
-        crate::pt_br_normalizer::protected_spans(&normalized)
-    } else {
-        Vec::new()
-    };
+    let extra: Vec<(usize, usize)> = normalizer_languages
+        .iter()
+        .filter_map(|l| crate::normalizer::for_language(*l))
+        .flat_map(|n| n.protected_spans(&normalized))
+        .collect();
     let Some((masked, spans)) = mask_protected_spans(&normalized, protected, extra) else {
         return split_with_short_start(&normalized, shorten_first_chunk, limits, &Protected::NONE);
     };
@@ -4300,29 +4373,56 @@ fn split_breaks_numeric_connector(text: &str, idx: usize) -> bool {
 #[cfg(test)]
 mod measurements {
     use super::{
-        estimate_kokoro_style_index, split_text_with_limits, ChunkJoiner, BUFFERED_CHUNK_LIMITS,
+        estimate_kokoro_style_index, split_text_with_limits, synthesize_by_language, ChunkJoiner,
+        LanguageVoices, StreamControl, BUFFERED_CHUNK_LIMITS,
     };
+    use crate::language::{Lang, ReadLanguages, Segment};
     use crate::managers::model::EngineType;
-    use crate::model_families::{family_for, LoadContext};
-    use crate::text_rules::{apply_text_rules, TextRules};
+    use crate::model_families::{family_for, LoadContext, SpeechEngine};
+    use crate::settings::LanguageChoice;
+    use crate::text_rules::{apply_text_rules_by_language, TextRules};
     use std::time::Instant;
 
     fn env(key: &str) -> String {
         std::env::var(key).unwrap_or_else(|_| panic!("{key} not set"))
     }
 
+    /// The languages of the read: `LATENCY_LANGS` ("pt-BR" or
+    /// "pt-BR,en-US"), the main voice `LATENCY_VOICE` and, optionally, the
+    /// second language's voice `LATENCY_SECOND_VOICE`.
+    fn choice() -> LanguageChoice {
+        let langs = std::env::var("LATENCY_LANGS").unwrap_or_else(|_| "pt-BR".into());
+        let mut tags = langs
+            .split(',')
+            .map(|t| Lang::from_tag(t).expect("a language tag"));
+        LanguageChoice {
+            languages: ReadLanguages {
+                primary: tags.next().expect("a main language"),
+                secondary: tags.next(),
+            },
+            primary_voice: Some(env("LATENCY_VOICE")),
+            secondary_voice: std::env::var("LATENCY_SECOND_VOICE").ok(),
+        }
+    }
+
     /// The chunks a read of `LATENCY_TEXT` plays, as the read prepares
-    /// them: split with the first chunk shortened, then the pt-BR rules.
-    fn read_chunks() -> Vec<String> {
+    /// them: split with the first chunk shortened, then the text rules of
+    /// each passage's language.
+    fn read_chunks(choice: &LanguageChoice) -> Vec<Vec<Segment>> {
         let text = crate::text_normalization::normalize_text_for_tts(&env("LATENCY_TEXT"));
-        let rules = TextRules::none().normalizing_pt_br(true);
-        split_text_with_limits(&text, true, BUFFERED_CHUNK_LIMITS, &[], true)
+        let rules = TextRules::none().reading(choice.languages, true);
+        let langs: Vec<Lang> = choice.languages.all().collect();
+        split_text_with_limits(&text, true, BUFFERED_CHUNK_LIMITS, &[], &langs)
             .iter()
-            .map(|chunk| apply_text_rules(chunk, &rules))
+            .map(|chunk| apply_text_rules_by_language(chunk, &rules))
             .collect()
     }
 
-    fn load(cache: &std::path::Path) -> Box<dyn crate::model_families::SpeechEngine> {
+    fn joined(runs: &[Segment]) -> String {
+        runs.iter().map(|r| r.text.as_str()).collect()
+    }
+
+    fn load(cache: &std::path::Path) -> Box<dyn SpeechEngine> {
         let dir = std::path::PathBuf::from(env("LATENCY_MODEL_DIR"));
         let ctx = LoadContext {
             model_dir: &dir,
@@ -4334,14 +4434,46 @@ mod measurements {
         family_for(&EngineType::Kokoro).load(&ctx).unwrap()
     }
 
+    /// One chunk, by language, as the read synthesizes it.
+    fn synthesize(
+        engine: &mut dyn SpeechEngine,
+        runs: &[Segment],
+        voices: &LanguageVoices,
+        style: usize,
+    ) -> (Vec<f32>, u32) {
+        let keep_going = || true;
+        let has_room = || true;
+        let control = StreamControl {
+            keep_going: &keep_going,
+            has_room: &has_room,
+        };
+        let mut samples = Vec::new();
+        let mut rate = 0;
+        synthesize_by_language(
+            engine,
+            runs,
+            voices,
+            style,
+            1.0,
+            &mut |piece, r| {
+                rate = r;
+                samples.extend(piece);
+            },
+            &control,
+        )
+        .unwrap();
+        (samples, rate)
+    }
+
     /// Time from the click to the first sound: loading the model (or not)
     /// and synthesizing the first chunk, which plays only once it is whole.
     #[test]
     #[ignore]
     fn first_sound_latency() {
-        let voice = env("LATENCY_VOICE");
-        let chunks = read_chunks();
-        let style = estimate_kokoro_style_index(&chunks);
+        let choice = choice();
+        let chunks = read_chunks(&choice);
+        let texts: Vec<String> = chunks.iter().map(|c| joined(c)).collect();
+        let style = estimate_kokoro_style_index(&texts);
         let first = &chunks[0];
         let cache = tempfile::tempdir().unwrap();
         for (label, warm) in [
@@ -4355,17 +4487,19 @@ mod measurements {
             if warm {
                 engine.warmup();
             }
+            let voices =
+                LanguageVoices::resolve(&choice, Some(&EngineType::Kokoro), &engine.list_voices());
             let t = Instant::now();
-            let audio = engine.synthesize(first, &voice, style, 1.0).unwrap();
+            let (samples, rate) = synthesize(engine.as_mut(), first, &voices, style);
             let synth = t.elapsed().as_secs_f32();
             let total = if warm { synth } else { load_secs + synth };
             println!(
                 "LATENCY {label}: load {load_secs:.2}s, first chunk ({} chars, {:.1}s of audio) {synth:.2}s, to first sound {total:.2}s",
-                first.chars().count(),
-                audio.samples.len() as f32 / audio.sample_rate as f32
+                joined(first).chars().count(),
+                samples.len() as f32 / rate as f32
             );
         }
-        println!("FIRST CHUNK: {first}");
+        println!("FIRST CHUNK: {}", joined(first));
     }
 
     /// Writes the whole read of `LATENCY_TEXT` to `SAMPLE_OUT` (a WAV
@@ -4373,20 +4507,30 @@ mod measurements {
     #[test]
     #[ignore]
     fn render_read_sample() {
-        let voice = env("LATENCY_VOICE");
-        let chunks = read_chunks();
-        let style = estimate_kokoro_style_index(&chunks);
+        let choice = choice();
+        let chunks = read_chunks(&choice);
+        let texts: Vec<String> = chunks.iter().map(|c| joined(c)).collect();
+        let style = estimate_kokoro_style_index(&texts);
         let cache = tempfile::tempdir().unwrap();
         let mut engine = load(cache.path());
+        let voices =
+            LanguageVoices::resolve(&choice, Some(&EngineType::Kokoro), &engine.list_voices());
+        println!("VOICES: {voices:?}");
         let mut joiner = ChunkJoiner::default();
         let mut samples = Vec::new();
         let mut rate = 0;
-        for chunk in &chunks {
-            println!("CHUNK: {chunk}");
-            let audio = engine.synthesize(chunk, &voice, style, 1.0).unwrap();
-            rate = audio.sample_rate;
+        for runs in &chunks {
+            println!(
+                "CHUNK: {}",
+                runs.iter()
+                    .map(|r| format!("[{}] {}", r.lang.tag(), r.text))
+                    .collect::<Vec<_>>()
+                    .join(" | ")
+            );
+            let (audio, r) = synthesize(engine.as_mut(), runs, &voices, style);
+            rate = r;
             joiner.begin_chunk();
-            samples.extend(joiner.push(&audio.samples));
+            samples.extend(joiner.push(&audio));
             samples.extend(joiner.finish_chunk());
         }
         samples.extend(joiner.flush());
@@ -4407,14 +4551,16 @@ mod measurements {
 #[cfg(test)]
 mod tests {
     use super::TtsLifecycleState;
+    use super::{EngineType, LanguageVoices, SpeechEngine, StreamControl};
+    use crate::language::{Lang, ReadLanguages};
+    const PT_BR_ONLY: &[Lang] = &[Lang::PtBr];
     use super::{
         apply_chunk_audio, player_starved, playing_entry, AudioPrep, ChunkAudio, OverlayEntry,
         PushStop, ReadOutput, PUSH_BLOCK_SECS,
     };
     use super::{
         apply_crossfade, chunk_target_chars, estimate_kokoro_style_index, find_split_index,
-        infer_kokoro_thread_count_for_cpu_count, normalize_kokoro_language_code, request_is_active,
-        select_kokoro_voice_for_text, select_voice_for_language, split_into_sentences,
+        infer_kokoro_thread_count_for_cpu_count, request_is_active, split_into_sentences,
         split_text_for_playback, split_text_with_limits, take_engine_for_active_request,
         ChunkJoiner, EngineTake, BUFFERED_CHUNK_LIMITS, CROSSFADE_SAMPLES,
         FIRST_CHUNK_TARGET_CHARS, STREAMING_CHUNK_LIMITS,
@@ -4455,13 +4601,8 @@ mod tests {
                     "e depois mais texto para ler em voz alta, com calma. ".repeat(6)
                 );
                 for shorten in [true, false] {
-                    let chunks = split_text_with_limits(
-                        &text,
-                        shorten,
-                        BUFFERED_CHUNK_LIMITS,
-                        &rules,
-                        false,
-                    );
+                    let chunks =
+                        split_text_with_limits(&text, shorten, BUFFERED_CHUNK_LIMITS, &rules, &[]);
                     assert!(
                         chunks.iter().any(|c| c.contains(token)),
                         "{token:?} split at pad {pad}: {chunks:?}"
@@ -4485,7 +4626,7 @@ mod tests {
         for (text, token) in [(&decimal, "2.0"), (&term, "C++Builder")] {
             for shorten in [true, false] {
                 let chunks =
-                    split_text_with_limits(text, shorten, BUFFERED_CHUNK_LIMITS, &rules, false);
+                    split_text_with_limits(text, shorten, BUFFERED_CHUNK_LIMITS, &rules, &[]);
                 assert!(
                     chunks.iter().any(|c| c.contains(token)),
                     "{token:?} split: {chunks:?}"
@@ -4518,8 +4659,13 @@ mod tests {
             for pad in 150..165 {
                 let text = format!("{}{token} e fim.", "a ".repeat(pad));
                 for shorten in [true, false] {
-                    let chunks =
-                        split_text_with_limits(&text, shorten, BUFFERED_CHUNK_LIMITS, &[], true);
+                    let chunks = split_text_with_limits(
+                        &text,
+                        shorten,
+                        BUFFERED_CHUNK_LIMITS,
+                        &[],
+                        PT_BR_ONLY,
+                    );
                     assert!(
                         chunks.iter().any(|c| c.contains(token)),
                         "{token:?} split at pad {pad}: {chunks:?}"
@@ -4543,7 +4689,8 @@ mod tests {
                 "a ".repeat(pad),
                 "x ".repeat(20)
             );
-            let chunks = split_text_with_limits(&text, false, BUFFERED_CHUNK_LIMITS, &[], true);
+            let chunks =
+                split_text_with_limits(&text, false, BUFFERED_CHUNK_LIMITS, &[], PT_BR_ONLY);
             let read: Vec<String> = chunks
                 .iter()
                 .map(|c| crate::text_rules::apply_text_rules(c, &rules))
@@ -4555,7 +4702,7 @@ mod tests {
         }
         // Without pt-BR the same text may be cut anywhere a space allows.
         let text = format!("{}R$ 10 e fim.", "a ".repeat(159));
-        let plain = split_text_with_limits(&text, false, BUFFERED_CHUNK_LIMITS, &[], false);
+        let plain = split_text_with_limits(&text, false, BUFFERED_CHUNK_LIMITS, &[], &[]);
         assert!(plain.iter().any(|c| c.ends_with("R$")), "{plain:?}");
     }
 
@@ -4569,7 +4716,8 @@ mod tests {
         let split = |n: usize| {
             let text = "O preço é R$ 10 por item. ".repeat(n);
             let started = std::time::Instant::now();
-            let chunks = split_text_with_limits(&text, true, BUFFERED_CHUNK_LIMITS, &[], true);
+            let chunks =
+                split_text_with_limits(&text, true, BUFFERED_CHUNK_LIMITS, &[], PT_BR_ONLY);
             (started.elapsed(), chunks)
         };
         split(10); // compile the patterns outside the measurement
@@ -4601,7 +4749,7 @@ mod tests {
             assert_eq!(text.find('.'), Some(320));
             for shorten in [true, false] {
                 let chunks =
-                    split_text_with_limits(&text, shorten, BUFFERED_CHUNK_LIMITS, &[], false);
+                    split_text_with_limits(&text, shorten, BUFFERED_CHUNK_LIMITS, &[], &[]);
                 assert!(
                     chunks.iter().any(|c| c.contains(token)),
                     "{token:?} split: {chunks:?}"
@@ -4756,7 +4904,7 @@ mod tests {
             true,
             BUFFERED_CHUNK_LIMITS,
             std::slice::from_ref(&rule),
-            false,
+            &[],
         );
         assert!(
             chunks.iter().any(|c| c.contains("公园散步，然后")),
@@ -5259,8 +5407,8 @@ mod tests {
     #[test]
     fn streaming_keeps_the_ramp_then_takes_whole_sentences() {
         let text = prose();
-        let streaming = split_text_with_limits(&text, true, STREAMING_CHUNK_LIMITS, &[], false);
-        let buffered = split_text_with_limits(&text, true, BUFFERED_CHUNK_LIMITS, &[], false);
+        let streaming = split_text_with_limits(&text, true, STREAMING_CHUNK_LIMITS, &[], &[]);
+        let buffered = split_text_with_limits(&text, true, BUFFERED_CHUNK_LIMITS, &[], &[]);
         assert_eq!(words(&streaming.join(" ")), words(&text));
         // Same short first chunk.
         assert_eq!(streaming[0], buffered[0]);
@@ -5295,18 +5443,18 @@ mod tests {
         // chars are two chunks with the buffered limits, one when streaming.
         let pair = format!("{} {}", sentence(1, 170), sentence(2, 170));
         assert_eq!(
-            split_text_with_limits(&pair, false, BUFFERED_CHUNK_LIMITS, &[], false).len(),
+            split_text_with_limits(&pair, false, BUFFERED_CHUNK_LIMITS, &[], &[]).len(),
             2
         );
         assert_eq!(
-            split_text_with_limits(&pair, false, STREAMING_CHUNK_LIMITS, &[], false),
+            split_text_with_limits(&pair, false, STREAMING_CHUNK_LIMITS, &[], &[]),
             vec![pair.clone()]
         );
         // A 400-char sentence: cut by the buffered limits, whole when streaming.
         let long = sentence(3, 400);
-        assert!(split_text_with_limits(&long, false, BUFFERED_CHUNK_LIMITS, &[], false).len() > 1);
+        assert!(split_text_with_limits(&long, false, BUFFERED_CHUNK_LIMITS, &[], &[]).len() > 1);
         assert_eq!(
-            split_text_with_limits(&long, false, STREAMING_CHUNK_LIMITS, &[], false),
+            split_text_with_limits(&long, false, STREAMING_CHUNK_LIMITS, &[], &[]),
             vec![long.clone()]
         );
     }
@@ -5321,7 +5469,7 @@ mod tests {
                 shorten_first_chunk,
                 STREAMING_CHUNK_LIMITS,
                 &[],
-                false,
+                &[],
             );
             assert_eq!(words(&chunks.join(" ")), words(&text));
             for chunk in chunks {
@@ -5409,104 +5557,263 @@ Finally, the third paragraph closes the test. If you can hear this sentence, pla
         assert!(estimate_kokoro_style_index(&chunks) > 0);
     }
 
-    #[test]
-    fn selects_french_voice_when_available() {
-        let voices = vec![
-            "af_heart".to_string(),
-            "ff_siwis".to_string(),
-            "bf_emma".to_string(),
-        ];
-        let selected = select_kokoro_voice_for_text(Some("fr"), None, &voices);
-        assert_eq!(selected, "ff_siwis");
+    fn choice(
+        primary: Lang,
+        primary_voice: Option<&str>,
+        secondary: Option<Lang>,
+        secondary_voice: Option<&str>,
+    ) -> crate::settings::LanguageChoice {
+        crate::settings::LanguageChoice {
+            languages: ReadLanguages { primary, secondary },
+            primary_voice: primary_voice.map(String::from),
+            secondary_voice: secondary_voice.map(String::from),
+        }
     }
 
-    #[test]
-    fn normalizes_all_kokoro_supported_languages() {
-        assert_eq!(normalize_kokoro_language_code(Some("en-US")), Some("en-us"));
-        assert_eq!(normalize_kokoro_language_code(Some("en-GB")), Some("en-gb"));
-        assert_eq!(normalize_kokoro_language_code(Some("es-AR")), Some("es"));
-        assert_eq!(normalize_kokoro_language_code(Some("fr-CA")), Some("fr"));
-        assert_eq!(normalize_kokoro_language_code(Some("hi-IN")), Some("hi"));
-        assert_eq!(normalize_kokoro_language_code(Some("it-IT")), Some("it"));
-        assert_eq!(normalize_kokoro_language_code(Some("ja-JP")), Some("ja"));
-        assert_eq!(normalize_kokoro_language_code(Some("pt-PT")), Some("pt-br"));
-        assert_eq!(normalize_kokoro_language_code(Some("zh-Hant")), Some("cmn"));
-        assert_eq!(normalize_kokoro_language_code(Some("zh-CN")), Some("cmn"));
-        assert_eq!(normalize_kokoro_language_code(Some("yue")), Some("cmn"));
-        assert_eq!(normalize_kokoro_language_code(Some("cmn")), Some("cmn"));
+    fn kokoro_voices() -> Vec<String> {
+        [
+            "af_alloy",
+            "af_heart",
+            "am_michael",
+            "bf_emma",
+            "ef_dora",
+            "ff_siwis",
+            "pf_dora",
+            "pm_alex",
+            "zf_xiaobei",
+        ]
+        .map(String::from)
+        .to_vec()
     }
 
+    /// Each language reads with its chosen voice, or the preferred voice of
+    /// that language, or its first one.
     #[test]
-    fn selects_voice_for_each_supported_kokoro_language() {
-        let voices = vec![
-            "af_heart".to_string(),
-            "bf_emma".to_string(),
-            "ef_dora".to_string(),
-            "ff_siwis".to_string(),
-            "hf_beta".to_string(),
-            "if_alpha".to_string(),
-            "jf_alpha".to_string(),
-            "pf_dora".to_string(),
-            "zf_xiaobei".to_string(),
-        ];
-
-        assert!(select_voice_for_language("en-us", &voices).starts_with("af_"));
-        assert!(select_voice_for_language("en-gb", &voices).starts_with("bf_"));
-        assert!(select_voice_for_language("es", &voices).starts_with("ef_"));
-        assert!(select_voice_for_language("fr", &voices).starts_with("ff_"));
-        assert!(select_voice_for_language("hi", &voices).starts_with("hf_"));
-        assert!(select_voice_for_language("it", &voices).starts_with("if_"));
-        assert!(select_voice_for_language("ja", &voices).starts_with("jf_"));
-        assert!(select_voice_for_language("pt-br", &voices).starts_with("pf_"));
-        assert!(select_voice_for_language("cmn", &voices).starts_with("zf_"));
-    }
-
-    #[test]
-    fn a_read_speaks_pt_br_by_its_engine_type() {
-        use super::speaks_pt_br;
-        use crate::managers::model::EngineType;
+    fn each_language_gets_a_voice_of_its_own() {
         let kokoro = Some(&EngineType::Kokoro);
-        let remote = Some(&EngineType::OpenAiCompatible);
-        // Kokoro: the voice's language, from its prefix.
-        assert!(speaks_pt_br(kokoro, "pf_dora", Some("en-US")));
-        assert!(speaks_pt_br(kokoro, "pm_alex", None));
-        assert!(!speaks_pt_br(kokoro, "af_heart", Some("pt-BR")));
-        assert!(!speaks_pt_br(kokoro, "ef_dora", Some("pt-BR")));
-        // A remote engine: the configured language, whatever the voice is
-        // called, even a name that looks like a Kokoro voice.
-        assert!(speaks_pt_br(remote, "alloy", Some("pt-BR")));
-        assert!(speaks_pt_br(remote, "alloy", Some("pt_BR")));
-        assert!(speaks_pt_br(remote, "af_reader", Some("pt-BR")));
-        assert!(!speaks_pt_br(remote, "pf_reader", Some("en-US")));
-        // "pt" is the app's Portuguese option, which reads pt-BR. A locale
-        // for another variant is not pt-BR.
-        assert!(speaks_pt_br(remote, "alloy", Some("pt")));
-        assert!(!speaks_pt_br(remote, "alloy", Some("pt-PT")));
-        assert!(!speaks_pt_br(remote, "alloy", Some("pt_AO")));
-        assert!(!speaks_pt_br(remote, "alloy", Some("en-US")));
-        assert!(!speaks_pt_br(remote, "alloy", None));
-        // Unknown engine: the configured language too.
-        assert!(speaks_pt_br(None, "pf_dora", Some("pt-BR")));
-        assert!(!speaks_pt_br(None, "pf_dora", Some("en-US")));
+        let voices = LanguageVoices::resolve(
+            &choice(Lang::PtBr, Some("pm_alex"), Some(Lang::EnUs), None),
+            kokoro,
+            &kokoro_voices(),
+        );
+        assert_eq!(voices.for_language(Lang::PtBr), ("pm_alex", None));
+        assert_eq!(voices.for_language(Lang::EnUs), ("af_heart", None));
+        // A chosen voice of another language does not count.
+        let voices = LanguageVoices::resolve(
+            &choice(Lang::Fr, Some("pf_dora"), Some(Lang::EnGb), Some("bf_emma")),
+            kokoro,
+            &kokoro_voices(),
+        );
+        assert_eq!(voices.for_language(Lang::Fr), ("ff_siwis", None));
+        assert_eq!(voices.for_language(Lang::EnGb), ("bf_emma", None));
+        // Canora's voice is preferred for pt-BR when the model has it.
+        let mut canora = kokoro_voices();
+        canora.push("pf_beatriz".into());
+        let voices =
+            LanguageVoices::resolve(&choice(Lang::PtBr, None, None, None), kokoro, &canora);
+        assert_eq!(voices.for_language(Lang::PtBr), ("pf_beatriz", None));
     }
 
+    /// A language the model has no voice for is read by the main voice
+    /// with that language's pronunciation.
     #[test]
-    fn selected_voice_override_has_priority() {
-        let voices = vec![
-            "af_heart".to_string(),
-            "ff_siwis".to_string(),
-            "jf_alpha".to_string(),
+    fn a_language_without_a_voice_is_read_by_the_main_voice() {
+        let voices = LanguageVoices::resolve(
+            &choice(Lang::PtBr, Some("pf_dora"), Some(Lang::Ja), None),
+            Some(&EngineType::Kokoro),
+            &kokoro_voices(),
+        );
+        assert_eq!(voices.for_language(Lang::Ja), ("pf_dora", Some("ja")));
+        // A language outside the read gets the main voice as it is.
+        assert_eq!(voices.for_language(Lang::Es), ("pf_dora", None));
+    }
+
+    /// Another engine has one voice of its own, which reads every language.
+    #[test]
+    fn a_remote_engine_reads_every_language_with_its_voice() {
+        let voices = LanguageVoices::resolve(
+            &choice(
+                Lang::PtBr,
+                Some("pf_dora"),
+                Some(Lang::EnUs),
+                Some("af_heart"),
+            ),
+            Some(&EngineType::OpenAiCompatible),
+            &["ryan".to_string()],
+        );
+        assert_eq!(voices.for_language(Lang::PtBr), ("ryan", None));
+        assert_eq!(voices.for_language(Lang::EnUs), ("ryan", None));
+        let runs = vec![
+            crate::language::Segment {
+                text: "Olá. ".into(),
+                lang: Lang::PtBr,
+            },
+            crate::language::Segment {
+                text: "Hello there.".into(),
+                lang: Lang::EnUs,
+            },
         ];
-
-        let selected = select_kokoro_voice_for_text(Some("fr"), Some("jf_alpha"), &voices);
-        assert_eq!(selected, "jf_alpha");
+        assert_eq!(
+            voices.parts(&runs),
+            vec![("Olá. Hello there.".to_string(), "ryan", None)]
+        );
     }
 
+    /// Runs are grouped by voice: a run of each language is a part.
     #[test]
-    fn selected_voice_override_falls_back_when_unavailable() {
-        let voices = vec!["af_heart".to_string(), "ff_siwis".to_string()];
-        let selected = select_kokoro_voice_for_text(Some("fr"), Some("jf_alpha"), &voices);
-        assert_eq!(selected, "ff_siwis");
+    fn runs_are_read_in_parts_by_voice() {
+        let voices = LanguageVoices::resolve(
+            &choice(Lang::PtBr, Some("pf_dora"), Some(Lang::EnUs), None),
+            Some(&EngineType::Kokoro),
+            &kokoro_voices(),
+        );
+        let run = |text: &str, lang| crate::language::Segment {
+            text: text.into(),
+            lang,
+        };
+        let runs = vec![
+            run("Você confirmou? ", Lang::PtBr),
+            run("Please don't be late.", Lang::EnUs),
+            run(" Até já.", Lang::PtBr),
+        ];
+        assert_eq!(
+            voices.parts(&runs),
+            vec![
+                ("Você confirmou? ".to_string(), "pf_dora", None),
+                ("Please don't be late.".to_string(), "af_heart", None),
+                (" Até já.".to_string(), "pf_dora", None),
+            ]
+        );
+    }
+
+    /// A fake engine that records what it is asked to read.
+    struct Recorder {
+        streams: bool,
+        calls: Vec<(String, String, Option<String>)>,
+    }
+
+    impl SpeechEngine for Recorder {
+        fn list_voices(&self) -> Vec<String> {
+            Vec::new()
+        }
+        fn synthesize(
+            &mut self,
+            text: &str,
+            voice: &str,
+            style_index: usize,
+            speed: f32,
+        ) -> Result<tts_rs::SynthesisResult, String> {
+            self.synthesize_in(text, voice, None, style_index, speed)
+        }
+        fn synthesize_in(
+            &mut self,
+            text: &str,
+            voice: &str,
+            lang: Option<&str>,
+            _style_index: usize,
+            _speed: f32,
+        ) -> Result<tts_rs::SynthesisResult, String> {
+            self.calls
+                .push((text.to_string(), voice.to_string(), lang.map(String::from)));
+            Ok(tts_rs::SynthesisResult {
+                samples: vec![0.5; 2400],
+                sample_rate: 24_000,
+            })
+        }
+        fn streams(&self) -> bool {
+            self.streams
+        }
+    }
+
+    /// A chunk with runs in two languages is read part by part, each with
+    /// its voice and pronunciation, and handed over as one joined piece.
+    #[test]
+    fn a_chunk_is_synthesized_by_language() {
+        let voices = LanguageVoices::resolve(
+            &choice(Lang::PtBr, Some("pf_dora"), Some(Lang::Ja), None),
+            Some(&EngineType::Kokoro),
+            &kokoro_voices(),
+        );
+        let runs = vec![
+            crate::language::Segment {
+                text: "Bom dia. ".into(),
+                lang: Lang::PtBr,
+            },
+            crate::language::Segment {
+                text: "おはようございます。".into(),
+                lang: Lang::Ja,
+            },
+        ];
+        let mut engine = Recorder {
+            streams: false,
+            calls: Vec::new(),
+        };
+        let mut pieces = Vec::new();
+        let keep_going = || true;
+        let has_room = || true;
+        let control = StreamControl {
+            keep_going: &keep_going,
+            has_room: &has_room,
+        };
+        super::synthesize_by_language(
+            &mut engine,
+            &runs,
+            &voices,
+            0,
+            1.0,
+            &mut |samples, rate| pieces.push((samples.len(), rate)),
+            &control,
+        )
+        .unwrap();
+        assert_eq!(
+            engine.calls,
+            vec![
+                ("Bom dia. ".into(), "pf_dora".into(), None),
+                (
+                    "おはようございます。".into(),
+                    "pf_dora".into(),
+                    Some("ja".into())
+                ),
+            ]
+        );
+        assert_eq!(pieces.len(), 1);
+        // One voice for the whole chunk: one call, as the engine streams it.
+        let mut engine = Recorder {
+            streams: true,
+            calls: Vec::new(),
+        };
+        let pt = vec![runs[0].clone()];
+        super::synthesize_by_language(&mut engine, &pt, &voices, 0, 1.0, &mut |_, _| {}, &control)
+            .unwrap();
+        assert_eq!(engine.calls.len(), 1);
+    }
+
+    /// Each part is synthesized on its own and starts and ends with some
+    /// silence: at a junction at most EDGE_SILENCE_KEPT of it stays on each
+    /// side, so the voices follow each other without a long gap.
+    #[test]
+    fn parts_join_without_a_long_silence() {
+        use super::{join_parts, EDGE_SILENCE_KEPT};
+        let rate = 24_000;
+        let silence = |secs: f32| vec![0.0f32; (secs * rate as f32) as usize];
+        let tone = |secs: f32| vec![0.5f32; (secs * rate as f32) as usize];
+        let a = [silence(0.05), tone(1.0), silence(0.6)].concat();
+        let b = [silence(0.5), tone(1.0), silence(0.05)].concat();
+        let joined = join_parts(vec![a, b], rate);
+        let first_loud = joined.iter().position(|s| s.abs() > 0.01).unwrap();
+        let gap_start = first_loud + rate as usize;
+        let gap = joined[gap_start..]
+            .iter()
+            .position(|s| s.abs() > 0.01)
+            .unwrap();
+        let max_gap = 2.0 * EDGE_SILENCE_KEPT * rate as f32;
+        assert!((gap as f32) <= max_gap + 1.0, "gap of {gap} samples");
+        assert!((gap as f32) >= max_gap * 0.8, "gap of {gap} samples");
+        assert_eq!(first_loud, (0.05 * rate as f32) as usize);
+        assert!(joined.ends_with(&silence(0.05)));
+        let single = vec![0.0, 0.3, 0.0];
+        assert_eq!(join_parts(vec![single.clone()], rate), single);
+        assert!(join_parts(vec![], rate).is_empty());
     }
 
     #[test]

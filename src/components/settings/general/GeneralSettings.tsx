@@ -6,7 +6,7 @@ import { OutputDeviceSelector } from "../OutputDeviceSelector";
 import { AudioFeedback } from "../AudioFeedback";
 import { useSettings } from "../../../hooks/useSettings";
 import { VolumeSlider } from "../VolumeSlider";
-import { ModelSettingsCard } from "./ModelSettingsCard";
+import { ReadingLanguages } from "../ReadingLanguages";
 import { ShowCloseButton } from "../ShowCloseButton";
 
 export const GeneralSettings: React.FC = () => {
@@ -23,7 +23,7 @@ export const GeneralSettings: React.FC = () => {
         />
         <ShowCloseButton descriptionMode="tooltip" grouped={true} />
       </SettingsGroup>
-      <ModelSettingsCard />
+      <ReadingLanguages />
       <SettingsGroup title={t("settings.sound.title")}>
         <OutputDeviceSelector descriptionMode="tooltip" grouped={true} />
         <AudioFeedback descriptionMode="tooltip" grouped={true} />

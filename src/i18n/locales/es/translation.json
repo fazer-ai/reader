@@ -35,6 +35,12 @@
       "fazer-ai-voice": {
         "name": "fazer.ai voice",
         "description": "Hosted voice of your fazer.ai account"
+      },
+      "kokoro": {
+        "description": "Rápido, con voces en 9 idiomas"
+      },
+      "canora-portuguese": {
+        "description": "Portugués de Brasil, dos voces"
       }
     },
     "errors": {
@@ -96,19 +102,6 @@
     "howToUseTitle": "Cómo usar",
     "howToUseStep1": "Selecciona cualquier texto",
     "howToUseStep2": "Presiona <shortcut /> para leer en voz alta",
-    "modelSettings": {
-      "title": "Configuración de {{model}}",
-      "noSettingsNeeded": "Este modelo funciona automáticamente sin necesidad de configuración.",
-      "kokoroVoice": {
-        "title": "Voz",
-        "description": "Selecciona qué voz de Kokoro usar. Auto sigue la configuración de idioma.",
-        "auto": "Auto (Por Idioma)",
-        "searchPlaceholder": "Buscar voces...",
-        "loading": "Cargando voces...",
-        "noResults": "No se encontraron voces",
-        "loadError": "No se pudieron cargar las voces disponibles."
-      }
-    },
     "general": {
       "title": "General",
       "shortcut": {
@@ -345,10 +338,12 @@
       "saveError": "Could not save the rule.",
       "removeError": "Could not remove the rule.",
       "listenError": "Could not read the example.",
-      "ptBr": {
-        "group": "Lectura en portugués de Brasil",
-        "title": "Escribir para la lectura",
-        "description": "Antes de que una voz en portugués de Brasil lea, escribe cantidades, números, fechas, horas, unidades, siglas y direcciones como se dicen. Funciona sin clave de LLM."
+      "normalizer": {
+        "group": "Números y fechas",
+        "title": "Escribir con letras para la lectura",
+        "description": "Antes de leer, escribe importes, números, fechas, horas, unidades, siglas y direcciones tal como se dicen, en los idiomas compatibles. Funciona sin clave de LLM.",
+        "supported": "Idiomas compatibles: {{languages}}.",
+        "supportedLabel": "Idiomas compatibles"
       }
     },
     "preprocess": {
@@ -601,6 +596,28 @@
       "localModel": "Change the model to one you downloaded in {{name}}.",
       "voiceOther": "Other voice…",
       "voiceList": "Choose from the list"
+    },
+    "languages": {
+      "title": "Idiomas de lectura",
+      "description": "La app detecta, fragmento a fragmento, en cuál de los dos idiomas está el texto y lee cada fragmento con la voz y la pronunciación de ese idioma.",
+      "primary": {
+        "title": "Idioma principal",
+        "description": "El idioma que más lees. Los fragmentos cortos o dudosos se leen en él."
+      },
+      "secondary": {
+        "title": "Segundo idioma",
+        "description": "Los fragmentos en este idioma se leen con su propia voz y pronunciación.",
+        "none": "Ninguno"
+      },
+      "voice": {
+        "title": "Voz para {{language}}",
+        "description": "La voz que lee este idioma.",
+        "auto": "Automática",
+        "female": "femenina",
+        "male": "masculina"
+      },
+      "noVoice": "{{model}} no tiene voz para {{language}}. Esos fragmentos los lee otra voz del modelo, con la pronunciación de {{language}}.",
+      "serverVoice": "La voz del servidor lee los dos idiomas. El idioma decide cómo se escriben los números y las fechas."
     }
   },
   "footer": {

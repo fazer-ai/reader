@@ -35,6 +35,12 @@
       "fazer-ai-voice": {
         "name": "fazer.ai voice",
         "description": "Hosted voice of your fazer.ai account"
+      },
+      "kokoro": {
+        "description": "빠르고 9개 언어 음성 제공"
+      },
+      "canora-portuguese": {
+        "description": "브라질 포르투갈어, 음성 2개"
       }
     },
     "errors": {
@@ -96,19 +102,6 @@
     "howToUseTitle": "사용 방법",
     "howToUseStep1": "텍스트를 선택",
     "howToUseStep2": "<shortcut />을 눌러 소리 내어 읽기",
-    "modelSettings": {
-      "title": "{{model}} 설정",
-      "noSettingsNeeded": "이 모델은 별도의 설정 없이 자동으로 작동합니다.",
-      "kokoroVoice": {
-        "title": "Voice",
-        "description": "Select which Kokoro voice to use. Auto follows the language setting.",
-        "auto": "Auto (By Language)",
-        "searchPlaceholder": "Search voices...",
-        "loading": "Loading voices...",
-        "noResults": "No voices found",
-        "loadError": "Could not load available voices."
-      }
-    },
     "general": {
       "title": "일반",
       "shortcut": {
@@ -345,10 +338,12 @@
       "saveError": "Could not save the rule.",
       "removeError": "Could not remove the rule.",
       "listenError": "Could not read the example.",
-      "ptBr": {
-        "group": "브라질 포르투갈어 읽기",
+      "normalizer": {
+        "group": "숫자와 날짜",
         "title": "읽기용으로 풀어 쓰기",
-        "description": "브라질 포르투갈어 음성이 읽기 전에 금액, 숫자, 날짜, 시간, 단위, 약어, 주소를 말하는 방식대로 풀어 씁니다. LLM 키 없이 작동합니다."
+        "description": "읽기 전에 금액, 숫자, 날짜, 시간, 단위, 약어, 주소를 말하는 그대로 풀어 씁니다(지원되는 언어). LLM 키 없이 작동합니다.",
+        "supported": "지원되는 언어: {{languages}}.",
+        "supportedLabel": "지원되는 언어"
       }
     },
     "preprocess": {
@@ -601,6 +596,28 @@
       "localModel": "Change the model to one you downloaded in {{name}}.",
       "voiceOther": "Other voice…",
       "voiceList": "Choose from the list"
+    },
+    "languages": {
+      "title": "읽기 언어",
+      "description": "앱이 텍스트를 구간마다 두 언어 중 어느 쪽인지 판단하고, 각 구간을 그 언어의 음성과 발음으로 읽습니다.",
+      "primary": {
+        "title": "주 언어",
+        "description": "가장 많이 읽는 언어입니다. 짧거나 애매한 구간은 이 언어로 읽습니다."
+      },
+      "secondary": {
+        "title": "두 번째 언어",
+        "description": "이 언어로 된 구간은 해당 언어의 음성과 발음으로 읽습니다.",
+        "none": "없음"
+      },
+      "voice": {
+        "title": "{{language}} 음성",
+        "description": "이 언어를 읽는 음성입니다.",
+        "auto": "자동",
+        "female": "여성",
+        "male": "남성"
+      },
+      "noVoice": "{{model}}에는 {{language}} 음성이 없습니다. 해당 구간은 모델의 다른 음성이 {{language}} 발음으로 읽습니다.",
+      "serverVoice": "서버 음성이 두 언어를 모두 읽습니다. 숫자와 날짜를 글자로 바꾸는 방식은 언어에 따라 정해집니다."
     }
   },
   "footer": {

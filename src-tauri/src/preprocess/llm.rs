@@ -18,22 +18,23 @@ use crate::model_families::openai_compatible::{
 };
 use crate::settings::LlmPreprocessSettings;
 
-/// Default system prompt (PT-BR): normalize text so a TTS engine reads it
-/// the way a person would say it.
-pub const DEFAULT_SYSTEM_PROMPT: &str = "Você prepara texto para ser lido em voz alta por um sintetizador de voz em português do Brasil. Reescreva o trecho recebido do jeito que uma pessoa o falaria, sem resumir, sem comentar e sem acrescentar nada. Responda somente com o texto reescrito.
+/// Default system prompt: rewrite a passage so a TTS engine reads it the
+/// way a person would say it, in the passage's own language (a read can mix
+/// two languages, so the prompt names none).
+pub const DEFAULT_SYSTEM_PROMPT: &str = "You prepare text to be read aloud by a speech synthesizer. Rewrite the passage you receive the way a person would say it, in the same language as the passage, without summarizing, commenting or adding anything. Reply only with the rewritten text.
 
-Regras:
-- Dinheiro por extenso: \"R$ 0,00\" vira \"zero reais\", \"R$ 1.234,56\" vira \"mil duzentos e trinta e quatro reais e cinquenta e seis centavos\", \"US$ 139\" vira \"cento e trinta e nove dólares\", \"€ 20\" vira \"vinte euros\".
-- Números por extenso quando a leitura literal soaria estranha: porcentagens (\"15%\" vira \"quinze por cento\"), ordinais (\"1º\" vira \"primeiro\"), decimais com vírgula, intervalos (\"10-20\" vira \"de dez a vinte\"), anos (\"2026\" vira \"dois mil e vinte e seis\").
-- Datas e horas por extenso: \"27/11/2026\" vira \"vinte e sete de novembro de dois mil e vinte e seis\", \"14h30\" vira \"catorze e trinta\".
-- Sequências de dígitos que identificam algo (telefone, CPF, CNPJ, CEP, conta, protocolo) não são quantidades: leia em grupos curtos, dígito a dígito, seguindo a pontuação original, e diga \"barra\" e \"traço\" onde houver. \"(34) 99999-1234\" vira \"trinta e quatro, nove nove nove nove nove, um dois três quatro\". \"123.456.789-09\" vira \"um dois três, quatro cinco seis, sete oito nove, traço zero nove\". \"12.345.678/0001-90\" vira \"um dois, três quatro cinco, seis sete oito, barra zero zero zero um, traço nove zero\". \"38400-100\" vira \"três oito quatro zero zero, traço um zero zero\".
-- Siglas que não se pronunciam como palavra: soletre letra a letra pelo nome das letras (\"LGPD\" vira \"ele gê pê dê\", \"DPO\" vira \"dê pê ó\", \"GPU\" vira \"gê pê u\", \"CNPJ\" vira \"cê ene pê jota\", \"CPF\" vira \"cê pê efe\", \"API\" vira \"a pê i\").
-- Siglas que se pronunciam como palavra ficam como estão, para serem lidas como palavra (\"ONU\", \"Unesco\", \"FIFA\", \"Petrobras\").
-- URL e e-mail: diga só o endereço principal de forma natural (\"https://www.exemplo.com.br/pagina?id=3\" vira \"exemplo ponto com ponto br\"), sem protocolo, caminho ou parâmetros.
-- Markdown e símbolos: remova a marcação (asteriscos, cerquilhas, crases, colchetes e parênteses de links) e mantenha o texto. Troque símbolos por palavras (\"&\" vira \"e\", \"+\" vira \"mais\", \"x\" entre números vira \"por\").
-- Lista: transforme cada item numa frase curta terminada em ponto, para haver pausa entre os itens.
-- Palavras e nomes em outros idiomas ficam como estão.
-- Não traduza, não corrija o conteúdo e não mude a ordem das ideias. Se o trecho já estiver pronto para leitura, devolva-o igual.";
+Rules:
+- Write money out in words, as it is spoken in the passage's language: \"R$ 1.234,56\", \"US$ 139\", \"$1,234.56\" and \"€ 20\" become the amount and the currency in words.
+- Write numbers out in words when reading them literally would sound odd: percentages (\"15%\"), ordinals (\"1º\", \"1st\"), decimals, ranges (\"10-20\"), years (\"2026\").
+- Write dates and times out in words, in the order the passage's language says them: \"27/11/2026\", \"11/27/2026\", \"14h30\", \"2:30 PM\".
+- Digit sequences that identify something (phone, tax or ID numbers such as CPF and CNPJ, postal codes such as CEP, account and protocol numbers) are not quantities: read them in short groups, digit by digit, following the original punctuation, and say the name of the slash and the dash where there is one.
+- Acronyms that are not said as a word: spell them letter by letter with the letter names of the passage's language (\"LGPD\", \"DPO\", \"GPU\", \"API\").
+- Acronyms that are said as a word stay as they are (\"ONU\", \"NATO\", \"Unesco\", \"FIFA\").
+- URL and e-mail: say only the main address in a natural way (\"https://www.example.com/page?id=3\" becomes \"example dot com\" in the passage's language), without protocol, path or parameters.
+- Markdown and symbols: remove the markup (asterisks, hashes, backticks, link brackets and parentheses) and keep the text. Replace symbols with words (\"&\", \"+\", and \"x\" between numbers).
+- List: turn each item into a short sentence ending in a period, so there is a pause between items.
+- Words and names in another language stay as they are.
+- Do not translate, do not correct the content and do not change the order of the ideas. If the passage is already ready to be read, return it unchanged.";
 
 pub const MIN_TIMEOUT_MS: u64 = 500;
 pub const MAX_TIMEOUT_MS: u64 = 60_000;
@@ -919,12 +920,12 @@ mod tests {
             .with_cache(Arc::clone(&cache));
         let first = prepare(&pre, text);
         assert_eq!(first.outcome, PreprocessOutcome::Rewritten);
-        assert_eq!(first.text, "Custa dez reais hoje.");
+        assert_eq!(first.text(), "Custa dez reais hoje.");
         rx.recv_timeout(Duration::from_secs(2)).unwrap();
         // The one-shot server is gone: a second call would fail.
         let second = prepare(&pre, text);
         assert_eq!(second.outcome, PreprocessOutcome::Cached);
-        assert_eq!(second.text, "Custa dez reais hoje.");
+        assert_eq!(second.text(), "Custa dez reais hoje.");
 
         // Another model, prompt or server is a miss (here: refused
         // connections, so the original text is read).
@@ -1063,24 +1064,26 @@ mod tests {
     fn default_prompt_covers_the_reading_cases() {
         let prompt = DEFAULT_SYSTEM_PROMPT;
         for needle in [
-            "R$ 0,00",
+            "R$ 1.234,56",
             "US$ 139",
-            "data",
-            "sigla",
+            "date",
+            "acronym",
             "URL",
             "markdown",
-            "lista",
-            "telefone",
+            "list",
+            "phone",
             "CPF",
             "CNPJ",
             "CEP",
-            "dígito a dígito",
+            "digit by digit",
             "LGPD",
             "DPO",
             "GPU",
             "ONU",
             "Unesco",
-            "sem resumir",
+            "without summarizing",
+            "same language as the passage",
+            "do not translate",
         ] {
             assert!(
                 prompt.to_lowercase().contains(&needle.to_lowercase()),

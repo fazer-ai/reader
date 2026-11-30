@@ -22,7 +22,8 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use super::cancel::CancelToken;
-use crate::text_rules::{apply_text_rules, TextRules};
+use crate::language::Segment;
+use crate::text_rules::{apply_text_rules_by_language, TextRules};
 
 /// Rewrites one chunk of text for reading aloud. Implementations return
 /// promptly once `cancel` is cancelled.
@@ -53,10 +54,19 @@ pub enum PreprocessOutcome {
 #[derive(Debug, Clone)]
 pub struct PreparedChunk {
     pub index: usize,
-    /// Text handed to the engine (preprocessed or original, after text rules).
-    pub text: String,
+    /// Text handed to the engine (preprocessed or original, after text
+    /// rules), in runs, each in its language.
+    pub segments: Vec<Segment>,
     pub outcome: PreprocessOutcome,
     pub preprocess_ms: u64,
+}
+
+impl PreparedChunk {
+    /// The text handed to the engine, all runs joined.
+    #[cfg(test)]
+    pub fn text(&self) -> String {
+        self.segments.iter().map(|s| s.text.as_str()).collect()
+    }
 }
 
 /// Validates a preprocessor's output for `original` and falls back (Err)
@@ -893,9 +903,10 @@ pub fn prepare_chunk(
             }
         }
     };
+    let segments = apply_text_rules_by_language(&text, rules);
     PreparedChunk {
         index,
-        text: apply_text_rules(&text, rules),
+        segments,
         outcome,
         preprocess_ms: started.elapsed().as_millis() as u64,
     }
@@ -1200,7 +1211,7 @@ mod tests {
         assert!(second
             .iter()
             .all(|c| c.outcome == PreprocessOutcome::Cached));
-        let texts = |c: &[PreparedChunk]| c.iter().map(|c| c.text.clone()).collect::<Vec<_>>();
+        let texts = |c: &[PreparedChunk]| c.iter().map(|c| c.text()).collect::<Vec<_>>();
         assert_eq!(texts(&first), texts(&second));
     }
 
@@ -1215,7 +1226,7 @@ mod tests {
         let prepared = prepare_chunk(0, text, Some(&pre), &TextRules::none(), &CancelToken::new());
         assert_eq!(prepared.outcome, PreprocessOutcome::Rewritten);
         assert_eq!(pre.calls.load(Ordering::SeqCst), 1);
-        assert_eq!(prepared.text, text.to_uppercase());
+        assert_eq!(prepared.text(), text.to_uppercase());
     }
 
     #[test]
@@ -1227,7 +1238,7 @@ mod tests {
         let mut source =
             ChunkSource::new(input, Some(Arc::new(upper)), no_rules(), CancelToken::new());
         let prepared = collect(&mut source);
-        let texts: Vec<_> = prepared.iter().map(|c| c.text.as_str()).collect();
+        let texts: Vec<_> = prepared.iter().map(|c| c.text()).collect();
         assert_eq!(texts, vec!["A UM", "B DOIS", "C TRES", "D QUATRO"]);
         let indices: Vec<_> = prepared.iter().map(|c| c.index).collect();
         assert_eq!(indices, vec![0, 1, 2, 3]);
@@ -1261,12 +1272,12 @@ mod tests {
             Arc::clone(&rules),
             CancelToken::new(),
         );
-        let texts: Vec<_> = collect(&mut source).into_iter().map(|c| c.text).collect();
+        let texts: Vec<_> = collect(&mut source).into_iter().map(|c| c.text()).collect();
         // "um" only becomes "UM" (and so "1") after the preprocessing.
         assert_eq!(texts, vec!["A 1", "esse erro", "1"]);
 
         let mut inline = ChunkSource::new(input, None, rules, CancelToken::new());
-        let texts: Vec<_> = collect(&mut inline).into_iter().map(|c| c.text).collect();
+        let texts: Vec<_> = collect(&mut inline).into_iter().map(|c| c.text()).collect();
         assert_eq!(texts, vec!["a um", "esse erro", "um"]);
     }
 
@@ -1279,13 +1290,13 @@ mod tests {
             ChunkSource::new(input, Some(Arc::new(upper)), no_rules(), CancelToken::new());
         let prepared = collect(&mut source);
         assert_eq!(prepared.len(), 3);
-        assert_eq!(prepared[0].text, "PRIMEIRO");
-        assert_eq!(prepared[1].text, "esse falha");
+        assert_eq!(prepared[0].text(), "PRIMEIRO");
+        assert_eq!(prepared[1].text(), "esse falha");
         assert!(matches!(
             prepared[1].outcome,
             PreprocessOutcome::FellBack(_)
         ));
-        assert_eq!(prepared[2].text, "TERCEIRO");
+        assert_eq!(prepared[2].text(), "TERCEIRO");
     }
 
     #[test]
@@ -1294,7 +1305,7 @@ mod tests {
         let mut source = ChunkSource::new(input, None, no_rules(), CancelToken::new());
         assert!(source.is_inline());
         let prepared = collect(&mut source);
-        let texts: Vec<_> = prepared.iter().map(|c| c.text.as_str()).collect();
+        let texts: Vec<_> = prepared.iter().map(|c| c.text()).collect();
         assert_eq!(texts, vec!["R$ 0,00", "US$ 139"]);
         assert!(prepared
             .iter()
@@ -1465,7 +1476,7 @@ mod tests {
             CancelToken::new(),
         );
         let prepared = collect(&mut source);
-        let texts: Vec<_> = prepared.iter().map(|c| c.text.as_str()).collect();
+        let texts: Vec<_> = prepared.iter().map(|c| c.text()).collect();
         assert_eq!(texts, vec!["UM", "boom", "tres", "quatro"]);
         let indices: Vec<_> = prepared.iter().map(|c| c.index).collect();
         assert_eq!(indices, vec![0, 1, 2, 3]);
@@ -1622,11 +1633,11 @@ mod tests {
         let mut upper = Upper::new();
         upper.fail_on = Some("falha");
         let rewritten = prepare_chunk(0, "custa r$ 5", Some(&upper), &rules, &CancelToken::new());
-        assert_eq!(rewritten.text, "CUSTA cinco reais");
+        assert_eq!(rewritten.text(), "CUSTA cinco reais");
         let fell_back = prepare_chunk(1, "falha em 50%", Some(&upper), &rules, &CancelToken::new());
-        assert_eq!(fell_back.text, "falha em cinquenta por cento");
+        assert_eq!(fell_back.text(), "falha em cinquenta por cento");
         let off = prepare_chunk(2, "em 50%", None, &rules, &CancelToken::new());
-        assert_eq!(off.text, "em cinquenta por cento");
+        assert_eq!(off.text(), "em cinquenta por cento");
     }
 
     #[test]
@@ -1641,7 +1652,7 @@ mod tests {
             &CancelToken::new(),
         );
         assert_eq!(chunk.index, 3);
-        assert_eq!(chunk.text, "x");
+        assert_eq!(chunk.text(), "x");
         assert_eq!(
             chunk.outcome,
             PreprocessOutcome::FellBack("timed out".into())

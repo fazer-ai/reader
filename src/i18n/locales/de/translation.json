@@ -35,6 +35,12 @@
       "fazer-ai-voice": {
         "name": "fazer.ai voice",
         "description": "Hosted voice of your fazer.ai account"
+      },
+      "kokoro": {
+        "description": "Schnell, mit Stimmen in 9 Sprachen"
+      },
+      "canora-portuguese": {
+        "description": "Brasilianisches Portugiesisch, zwei Stimmen"
       }
     },
     "errors": {
@@ -96,19 +102,6 @@
     "howToUseTitle": "Anleitung",
     "howToUseStep1": "Text auswählen",
     "howToUseStep2": "<shortcut /> drücken zum Vorlesen",
-    "modelSettings": {
-      "title": "{{model}}-Einstellungen",
-      "noSettingsNeeded": "Dieses Modell funktioniert automatisch ohne Konfiguration.",
-      "kokoroVoice": {
-        "title": "Voice",
-        "description": "Select which Kokoro voice to use. Auto follows the language setting.",
-        "auto": "Auto (By Language)",
-        "searchPlaceholder": "Search voices...",
-        "loading": "Loading voices...",
-        "noResults": "No voices found",
-        "loadError": "Could not load available voices."
-      }
-    },
     "general": {
       "title": "Allgemein",
       "shortcut": {
@@ -345,10 +338,12 @@
       "saveError": "Could not save the rule.",
       "removeError": "Could not remove the rule.",
       "listenError": "Could not read the example.",
-      "ptBr": {
-        "group": "Lesen auf brasilianischem Portugiesisch",
-        "title": "Zum Vorlesen ausschreiben",
-        "description": "Bevor eine brasilianisch-portugiesische Stimme liest, werden Beträge, Zahlen, Daten, Uhrzeiten, Einheiten, Abkürzungen und Adressen so ausgeschrieben, wie man sie spricht. Funktioniert ohne LLM-Schlüssel."
+      "normalizer": {
+        "group": "Zahlen und Daten",
+        "title": "Für das Vorlesen ausschreiben",
+        "description": "Schreibt vor dem Vorlesen Beträge, Zahlen, Daten, Uhrzeiten, Einheiten, Abkürzungen und Adressen so aus, wie man sie spricht, in den unterstützten Sprachen. Funktioniert ohne LLM-Schlüssel.",
+        "supported": "Unterstützte Sprachen: {{languages}}.",
+        "supportedLabel": "Unterstützte Sprachen"
       }
     },
     "preprocess": {
@@ -601,6 +596,28 @@
       "localModel": "Change the model to one you downloaded in {{name}}.",
       "voiceOther": "Other voice…",
       "voiceList": "Choose from the list"
+    },
+    "languages": {
+      "title": "Lesesprachen",
+      "description": "Die App erkennt Abschnitt für Abschnitt, in welcher der beiden Sprachen ein Text steht, und liest jeden Abschnitt mit der Stimme und Aussprache dieser Sprache.",
+      "primary": {
+        "title": "Hauptsprache",
+        "description": "Die Sprache, die du am meisten liest. Kurze oder unklare Abschnitte werden in ihr gelesen."
+      },
+      "secondary": {
+        "title": "Zweite Sprache",
+        "description": "Abschnitte in dieser Sprache werden mit eigener Stimme und Aussprache gelesen.",
+        "none": "Keine"
+      },
+      "voice": {
+        "title": "Stimme für {{language}}",
+        "description": "Die Stimme, die diese Sprache liest.",
+        "auto": "Automatisch",
+        "female": "weiblich",
+        "male": "männlich"
+      },
+      "noVoice": "{{model}} hat keine Stimme für {{language}}. Diese Abschnitte liest eine andere Stimme des Modells mit der Aussprache von {{language}}.",
+      "serverVoice": "Die Stimme des Servers liest beide Sprachen. Die Sprache bestimmt, wie Zahlen und Daten ausgeschrieben werden."
     }
   },
   "footer": {

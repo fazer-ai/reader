@@ -13,6 +13,7 @@ mod handler;
 pub mod handy_keys;
 mod tauri_impl;
 
+use crate::language::Lang;
 use log::{error, info, warn};
 use serde::Serialize;
 use specta::Type;
@@ -522,21 +523,97 @@ pub fn change_sound_theme_setting(app: AppHandle, theme: String) -> Result<(), S
     Ok(())
 }
 
+/// A voice name as stored: trimmed, `None` when empty (the app picks one).
+fn voice_setting(voice: Option<String>) -> Option<String> {
+    voice
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+}
+
+/// The main language. Its voice goes back to the app's pick, and a second
+/// language equal to it is dropped.
 #[tauri::command]
 #[specta::specta]
-pub fn change_selected_language_setting(app: AppHandle, language: String) -> Result<(), String> {
-    settings::update_settings(&app, |s| s.selected_language = language);
+pub fn change_primary_language_setting(app: AppHandle, language: Lang) -> Result<(), String> {
+    settings::update_settings(&app, |s| {
+        if s.primary_language != Some(language) {
+            s.primary_voice = None;
+        }
+        s.primary_language = Some(language);
+        if s.secondary_language
+            .is_some_and(|second| !second.detected_apart_from(language))
+        {
+            s.secondary_language = None;
+            s.secondary_voice = None;
+        }
+    });
     Ok(())
 }
 
 #[tauri::command]
 #[specta::specta]
-pub fn change_kokoro_voice_setting(app: AppHandle, voice: Option<String>) -> Result<(), String> {
-    let voice = voice
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty());
-    settings::update_settings(&app, |s| s.selected_kokoro_voice = voice);
-    Ok(())
+pub fn change_primary_voice_setting(app: AppHandle, voice: Option<String>) -> Result<(), String> {
+    let voice = voice_setting(voice);
+    settings::update_settings(&app, |s| {
+        if !voice_fits(voice.as_deref(), s.primary_language) {
+            return Err("The voice is not of the main language".to_string());
+        }
+        s.primary_voice = voice;
+        Ok(())
+    })
+}
+
+/// Whether `voice` may be stored for a language slot holding `language`:
+/// none (the app's pick), or a voice the app cannot place (a custom one),
+/// or a voice of that language. A choice sent for a slot whose language
+/// changed meanwhile is refused.
+fn voice_fits(voice: Option<&str>, language: Option<Lang>) -> bool {
+    match voice.and_then(Lang::of_voice) {
+        None => true,
+        Some(of_voice) => Some(of_voice) == language,
+    }
+}
+
+/// The second language (`None`: none). Its voice goes back to the app's
+/// pick. The main language itself is refused.
+#[tauri::command]
+#[specta::specta]
+pub fn change_secondary_language_setting(
+    app: AppHandle,
+    language: Option<Lang>,
+) -> Result<(), String> {
+    settings::update_settings(&app, |s| {
+        if let (Some(second), Some(main)) = (language, s.primary_language) {
+            if !second.detected_apart_from(main) {
+                return Err("The second language must differ from the main one".to_string());
+            }
+        }
+        if s.secondary_language != language {
+            s.secondary_voice = None;
+        }
+        s.secondary_language = language;
+        Ok(())
+    })
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn change_secondary_voice_setting(app: AppHandle, voice: Option<String>) -> Result<(), String> {
+    let voice = voice_setting(voice);
+    settings::update_settings(&app, |s| {
+        if !voice_fits(voice.as_deref(), s.secondary_language) {
+            return Err("The voice is not of the second language".to_string());
+        }
+        s.secondary_voice = voice;
+        Ok(())
+    })
+}
+
+/// The languages that have a normalizer, for the screen that turns it on.
+#[tauri::command]
+#[specta::specta]
+pub fn get_normalizer_languages() -> Vec<Lang> {
+    crate::normalizer::languages()
 }
 
 #[tauri::command]
@@ -680,8 +757,8 @@ pub fn change_tts_shorten_first_chunk_setting(app: AppHandle, enabled: bool) -> 
 
 #[tauri::command]
 #[specta::specta]
-pub fn change_pt_br_normalizer_setting(app: AppHandle, enabled: bool) -> Result<(), String> {
-    settings::update_settings(&app, |s| s.pt_br_normalizer_enabled = enabled);
+pub fn change_text_normalizer_setting(app: AppHandle, enabled: bool) -> Result<(), String> {
+    settings::update_settings(&app, |s| s.text_normalizer_enabled = enabled);
     Ok(())
 }
 
@@ -693,4 +770,19 @@ pub fn change_tts_continue_with_selection_setting(
 ) -> Result<(), String> {
     settings::update_settings(&app, |s| s.tts_continue_with_selection = enabled);
     Ok(())
+}
+
+#[cfg(test)]
+mod language_setting_tests {
+    use super::voice_fits;
+    use crate::language::Lang;
+
+    #[test]
+    fn a_voice_must_be_of_its_slot_language() {
+        assert!(voice_fits(None, Some(Lang::PtBr)));
+        assert!(voice_fits(Some("pf_dora"), Some(Lang::PtBr)));
+        assert!(!voice_fits(Some("af_heart"), Some(Lang::PtBr)));
+        assert!(!voice_fits(Some("af_heart"), None));
+        assert!(voice_fits(Some("custom"), Some(Lang::PtBr)));
+    }
 }

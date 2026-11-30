@@ -61,21 +61,51 @@ async changeAutostartSetting(enabled: boolean) : Promise<Result<null, string>> {
     else return { status: "error", error: e  as any };
 }
 },
-async changeSelectedLanguageSetting(language: string) : Promise<Result<null, string>> {
+/**
+ * The main language. Its voice goes back to the app's pick, and a second
+ * language equal to it is dropped.
+ */
+async changePrimaryLanguageSetting(language: Lang) : Promise<Result<null, string>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("change_selected_language_setting", { language }) };
+    return { status: "ok", data: await TAURI_INVOKE("change_primary_language_setting", { language }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
 }
 },
-async changeKokoroVoiceSetting(voice: string | null) : Promise<Result<null, string>> {
+async changePrimaryVoiceSetting(voice: string | null) : Promise<Result<null, string>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("change_kokoro_voice_setting", { voice }) };
+    return { status: "ok", data: await TAURI_INVOKE("change_primary_voice_setting", { voice }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
 }
+},
+/**
+ * The second language (`None`: none). Its voice goes back to the app's
+ * pick. The main language itself is refused.
+ */
+async changeSecondaryLanguageSetting(language: Lang | null) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("change_secondary_language_setting", { language }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async changeSecondaryVoiceSetting(voice: string | null) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("change_secondary_voice_setting", { voice }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * The languages that have a normalizer, for the screen that turns it on.
+ */
+async getNormalizerLanguages() : Promise<Lang[]> {
+    return await TAURI_INVOKE("get_normalizer_languages");
 },
 async changeOverlayPositionSetting(position: string) : Promise<Result<null, string>> {
     try {
@@ -200,9 +230,9 @@ async changeTtsContinueWithSelectionSetting(enabled: boolean) : Promise<Result<n
     else return { status: "error", error: e  as any };
 }
 },
-async changePtBrNormalizerSetting(enabled: boolean) : Promise<Result<null, string>> {
+async changeTextNormalizerSetting(enabled: boolean) : Promise<Result<null, string>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("change_pt_br_normalizer_setting", { enabled }) };
+    return { status: "ok", data: await TAURI_INVOKE("change_text_normalizer_setting", { enabled }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -356,6 +386,18 @@ async getModelInfo(modelId: string) : Promise<Result<ModelInfo | null, string>> 
 async getKokoroVoices() : Promise<Result<string[], string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("get_kokoro_voices") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * The voices of the loaded Kokoro model, by language, for every language
+ * the app reads (an empty list: the model has no voice for it).
+ */
+async getVoicesByLanguage() : Promise<Result<LanguageVoiceList[], string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_voices_by_language") };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -869,17 +911,46 @@ custom_origin: boolean; voice: string | null;
  * A sign-in is waiting for the browser.
  */
 signing_in: boolean }
-export type AppSettings = { bindings: Partial<{ [key in string]: ShortcutBinding }>; audio_feedback: boolean; audio_feedback_volume?: number; sound_theme?: SoundTheme; start_hidden?: boolean; autostart_enabled?: boolean; update_checks_enabled?: boolean; selected_model?: string; selected_output_device?: string | null; selected_language?: string; selected_kokoro_voice?: string | null; show_close_button?: boolean; overlay_position?: OverlayPosition; debug_mode?: boolean; log_level?: LogLevel; model_unload_timeout?: ModelUnloadTimeout; history_limit?: number; history_retention_period?: HistoryRetentionPeriod; app_language?: string; keyboard_implementation?: KeyboardImplementation; show_tray_icon?: boolean; tts_speed?: number; tts_shorten_first_chunk?: boolean; 
+export type AppSettings = { bindings: Partial<{ [key in string]: ShortcutBinding }>; audio_feedback: boolean; audio_feedback_volume?: number; sound_theme?: SoundTheme; start_hidden?: boolean; autostart_enabled?: boolean; update_checks_enabled?: boolean; selected_model?: string; selected_output_device?: string | null; 
+/**
+ * The voice of versions before reading by language. Only the
+ * migration to [`AppSettings::primary_language`] reads it.
+ */
+selected_kokoro_voice?: string | null; 
+/**
+ * The reading language of versions before reading by language ("auto"
+ * or a tag). Only the migration reads it.
+ */
+selected_language?: string | null; 
+/**
+ * The main language of a read. `None` until the first start of a
+ * version with reading by language, which fills it (see
+ * [`initial_languages`]).
+ */
+primary_language?: Lang | null; 
+/**
+ * The Kokoro voice of the main language (`None`: the app picks one).
+ */
+primary_voice?: string | null; 
+/**
+ * The second language, detected passage by passage (`None`: none).
+ */
+secondary_language?: Lang | null; 
+/**
+ * The Kokoro voice of the second language (`None`: the app picks one).
+ */
+secondary_voice?: string | null; show_close_button?: boolean; overlay_position?: OverlayPosition; debug_mode?: boolean; log_level?: LogLevel; model_unload_timeout?: ModelUnloadTimeout; history_limit?: number; history_retention_period?: HistoryRetentionPeriod; app_language?: string; keyboard_implementation?: KeyboardImplementation; show_tray_icon?: boolean; tts_speed?: number; tts_shorten_first_chunk?: boolean; 
 /**
  * When the last chunk of a read starts, go on with the text selected
  * meanwhile (read cleanly, never through the clipboard).
  */
 tts_continue_with_selection?: boolean; 
 /**
- * Spell out money, numbers, dates, ids and acronyms before a pt-BR
- * voice reads them (see `pt_br_normalizer`).
+ * Spell out money, numbers, dates, ids and acronyms of each passage
+ * with its language's normalizer, for the languages that have one
+ * (see `normalizer`).
  */
-pt_br_normalizer_enabled?: boolean; llm_preprocess?: LlmPreprocessSettings; 
+text_normalizer_enabled?: boolean; llm_preprocess?: LlmPreprocessSettings; 
 /**
  * Keep LLM preprocessing results on disk, so reading the same text
  * again does not call the LLM (see `preprocess::cache`).
@@ -928,6 +999,14 @@ export type ImplementationChangeResult = { success: boolean;
  */
 reset_bindings: string[] }
 export type KeyboardImplementation = "tauri" | "handy_keys"
+/**
+ * A language the app reads: the languages Kokoro has voices for.
+ */
+export type Lang = "en-US" | "en-GB" | "es" | "fr" | "hi" | "it" | "ja" | "pt-BR" | "zh"
+/**
+ * The voices of the loaded Kokoro model for one language.
+ */
+export type LanguageVoiceList = { language: Lang; voices: string[] }
 /**
  * Optional LLM rewrite of each chunk before synthesis (numbers, currency,
  * dates, acronyms, URLs, markdown), through an OpenAI-compatible

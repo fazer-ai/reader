@@ -101,7 +101,8 @@ describe("Intel Mac build", () => {
     const build = read(".github/workflows/build.yml");
     expect(build).toContain("arm64) TAG=arm64_ventura ;;");
     expect(build).toContain("x86_64) TAG=ventura ;;");
-    expect(build).toContain('brew fetch --force --bottle-tag="$TAG"');
+    expect(build).toContain(".bottle.stable.files[$t].url");
+    expect(build).toContain('shasum -a 256 -c -');
     expect(build).not.toMatch(/^\s*brew install espeak-ng\s*$/m);
     expect(
       json("src-tauri/tauri.conf.json").bundle.macOS.minimumSystemVersion,

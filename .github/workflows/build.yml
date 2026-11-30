@@ -404,25 +404,36 @@ jobs:
           set -euo pipefail
           # Bottles for the oldest macOS the app supports (Ventura, 13), not
           # the runner's own: on macos-latest those are built for macOS 26
-          # and do not load on anything older (verify-bundle checks it).
+          # and do not load on anything older (verify-bundle checks it). The
+          # brew on the runner no longer pours Ventura bottles, so they are
+          # fetched straight from the formula's bottle table, checked against
+          # its SHA-256 and unpacked into a Cellar of their own.
           case "$(uname -m)" in
             arm64) TAG=arm64_ventura ;;
             x86_64) TAG=ventura ;;
             *) echo "::error::no Homebrew bottle tag for $(uname -m)"; exit 1 ;;
           esac
-          # A keg already there (the runner's own bottle) would be kept by
-          # brew install, so it goes first.
-          brew uninstall --ignore-dependencies --force espeak-ng pcaudiolib 2>/dev/null || true
+          CELLAR="$RUNNER_TEMP/bottles/Cellar"
+          mkdir -p "$CELLAR"
           for formula in pcaudiolib espeak-ng; do
-            brew fetch --force --bottle-tag="$TAG" "$formula"
-            brew install --ignore-dependencies "$(brew --cache --bottle-tag="$TAG" "$formula")"
+            json="$(curl -fsSL --proto '=https' "https://formulae.brew.sh/api/formula/$formula.json")"
+            url="$(jq -r --arg t "$TAG" '.bottle.stable.files[$t].url // empty' <<<"$json")"
+            sha="$(jq -r --arg t "$TAG" '.bottle.stable.files[$t].sha256 // empty' <<<"$json")"
+            if [ -z "$url" ] || [ -z "$sha" ]; then
+              echo "::error::$formula has no $TAG bottle"
+              exit 1
+            fi
+            bottle="$RUNNER_TEMP/bottles/$formula.$TAG.bottle.tar.gz"
+            curl -fsSL --proto '=https' -H "Authorization: Bearer QQ==" -o "$bottle" "$url"
+            echo "$sha  $bottle" | shasum -a 256 -c -
+            tar -xzf "$bottle" -C "$CELLAR"
           done
           DEST="src-tauri/resources/espeak-ng"
           mkdir -p "$DEST"
 
           # Copy from the real keg paths, so the provenance names the exact
           # formula version each file came from.
-          PREFIX="$(brew --prefix espeak-ng)"
+          PREFIX="$(find "$CELLAR/espeak-ng" -mindepth 1 -maxdepth 1 -type d | head -1)"
           ESPEAK_BIN_SRC="$(realpath "$PREFIX/bin/espeak-ng")"
           ESPEAK_LIB_SRC="$(realpath "$PREFIX/lib/libespeak-ng.1.dylib")"
           cp "$ESPEAK_BIN_SRC" "$DEST/espeak-ng"
@@ -430,7 +441,7 @@ jobs:
           # Without these, the binary crashes on machines without Homebrew.
           cp "$ESPEAK_LIB_SRC" "$DEST/libespeak-ng.1.dylib"
           COPIED=("espeak-ng=$ESPEAK_BIN_SRC" "libespeak-ng.1.dylib=$ESPEAK_LIB_SRC")
-          PCAUDIO="$(brew --prefix pcaudiolib)/lib/libpcaudio.0.dylib"
+          PCAUDIO="$(find "$CELLAR/pcaudiolib" -mindepth 1 -maxdepth 1 -type d | head -1)/lib/libpcaudio.0.dylib"
           if [ -f "$PCAUDIO" ]; then
             PCAUDIO_SRC="$(realpath "$PCAUDIO")"
             cp "$PCAUDIO_SRC" "$DEST/libpcaudio.0.dylib"

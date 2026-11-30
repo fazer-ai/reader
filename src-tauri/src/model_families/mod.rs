@@ -125,6 +125,7 @@ impl HfRepo<'_> {
             url: hf_file_url(self.id, path),
             filename,
             size_mb: self.size(path).map(size_mb).unwrap_or(0),
+            sha256: None,
         }
     }
 }

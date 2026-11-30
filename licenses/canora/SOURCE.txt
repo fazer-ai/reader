@@ -1,0 +1,15 @@
+Canora Portuguese, by EmpirioLabs.ai LLC, a fine-tune of hexgrad/Kokoro-82M
+for Brazilian Portuguese: https://huggingface.co/empiriolabsai/canora-portuguese
+Revision 31b9c7c904c196c84c530df7d3211e64dc8cd4b4.
+
+Two parts of it reach fazer.ai reader:
+
+- The model (onnx/model.onnx), its config.json and its voices beatriz and
+  rafael are downloaded from that revision when the user picks the model in
+  Settings, Models, and checked by SHA-256. They are not bundled.
+- The phoneme rules of its G2P (g2p_pt.py at that revision: the tied pairs
+  merged into single symbols, the language flags removed, the respellings and
+  the chunk-only "é" and "e") are ported to Rust in
+  src-tauri/crates/tts-rs/src/engines/kokoro/phonemizer.rs.
+
+Both are under the Apache License, Version 2.0, with the NOTICE below.

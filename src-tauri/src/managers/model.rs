@@ -38,6 +38,138 @@ impl EngineType {
 }
 
 const HF_BASE_URL: &str = "https://huggingface.co";
+
+/// Id (and directory) of Canora Portuguese.
+pub(crate) const CANORA_ID: &str = "canora-portuguese";
+/// The Canora Portuguese revision the app downloads.
+const CANORA_REVISION: &str = "31b9c7c904c196c84c530df7d3211e64dc8cd4b4";
+const KOKORO_VOICES_URL: &str =
+    "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/voices-v1.0.bin";
+const KOKORO_VOICES_SHA256: &str =
+    "bca610b8308e8d99f32e6fe4197e7ec01679264efed0cac9140fe9c29f1fbf7d";
+
+fn canora_file(path: &str) -> String {
+    format!("{HF_BASE_URL}/empiriolabsai/canora-portuguese/resolve/{CANORA_REVISION}/{path}")
+}
+
+fn component(url: String, filename: &str, size_mb: u64, sha256: &str) -> ModelComponent {
+    ModelComponent {
+        url,
+        filename: filename.to_string(),
+        size_mb,
+        sha256: Some(sha256.to_string()),
+    }
+}
+
+/// The models the app offers for download.
+pub(crate) fn builtin_models() -> Vec<ModelInfo> {
+    let model =
+        |id: &str, name: &str, description: &str, size_mb, recommended, languages, components| {
+            ModelInfo {
+                id: id.to_string(),
+                name: name.to_string(),
+                description: description.to_string(),
+                filename: id.to_string(), // directory name
+                url: None,
+                size_mb,
+                is_downloaded: false,
+                is_downloading: false,
+                partial_size: 0,
+                is_directory: true,
+                engine_type: EngineType::Kokoro,
+                accuracy_score: 0.80,
+                speed_score: 0.85,
+                is_recommended: recommended,
+                supported_languages: languages,
+                is_custom: false,
+                components,
+            }
+        };
+    vec![
+        // Kokoro TTS: the model and the voice archive, into models/kokoro/.
+        model(
+            "kokoro",
+            "Kokoro-82M",
+            "Fast and accurate",
+            115, // 88 MB ONNX + 27 MB voices
+            true,
+            kokoro_languages(),
+            vec![
+                component(
+                    "https://github.com/taylorchu/kokoro-onnx/releases/download/v0.2.0/kokoro-quant-convinteger.onnx".to_string(),
+                    "kokoro-quant-convinteger.onnx",
+                    88,
+                    "6e742170d309016e5891a994e1ce1559c702a2ccd0075e67ef7157974f6406cb",
+                ),
+                component(KOKORO_VOICES_URL.to_string(), "voices-v1.0.bin", 27, KOKORO_VOICES_SHA256),
+            ],
+        ),
+        // Canora Portuguese (EmpirioLabs, Apache-2.0): Kokoro-82M fine-tuned
+        // for Brazilian Portuguese, full precision, with its two voices as
+        // raw `.voice` files (which also selects Kokoro's own phoneme
+        // pipeline, see model_families::kokoro). The Kokoro archive lends
+        // the English voices that read English passages.
+        model(
+            CANORA_ID,
+            "Canora Portuguese",
+            "Brazilian Portuguese, two voices",
+            353,
+            false,
+            vec!["pt".to_string()],
+            vec![
+                component(
+                    canora_file("onnx/model.onnx"),
+                    "model.onnx",
+                    325,
+                    "b0c55f6b4125b551159bc13b6d27a31750f670392dacf0c7e829b1a7b304d1c7",
+                ),
+                component(
+                    canora_file("config.json"),
+                    "config.json",
+                    1,
+                    "e4da95d48ae0f937adeda8dd99a804941913327e6d7607a7a15de11abb69a120",
+                ),
+                component(
+                    canora_file("voices/beatriz.bin"),
+                    "pf_beatriz.voice",
+                    1,
+                    "2de1d337b1c2083ce6f2968f25899b87e2f3befd7c13046d47b4b1fd23c6e783",
+                ),
+                component(
+                    canora_file("voices/rafael.bin"),
+                    "pm_rafael.voice",
+                    1,
+                    "124e865dee641d8887094fe7ecc1c043e0ee8b38341290a3bb12329902a61a23",
+                ),
+                component(KOKORO_VOICES_URL.to_string(), "voices-v1.0.bin", 27, KOKORO_VOICES_SHA256),
+            ],
+        ),
+    ]
+}
+
+/// Fails unless the file at `path` has the SHA-256 `expected` (hex, any case).
+pub(crate) fn verify_sha256(path: &Path, expected: &str) -> Result<()> {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    let mut file = std::fs::File::open(path)?;
+    std::io::copy(&mut file, &mut hasher)?;
+    let actual: String = hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    if actual.eq_ignore_ascii_case(expected) {
+        Ok(())
+    } else {
+        anyhow::bail!(
+            "{} has SHA-256 {actual}, expected {}",
+            path.file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("download"),
+            expected.to_lowercase()
+        )
+    }
+}
 /// Models the user added from Hugging Face by repo id.
 const HF_MODELS_FILE: &str = "huggingface-models.json";
 
@@ -50,6 +182,9 @@ pub struct ModelComponent {
     pub filename: String,
     /// Approximate file size in MB (used for progress display).
     pub size_mb: u64,
+    /// Lowercase hex SHA-256 the downloaded file must have, when known.
+    #[serde(default)]
+    pub sha256: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
@@ -108,40 +243,9 @@ impl ModelManager {
 
         let mut available_models = HashMap::new();
 
-        // Kokoro TTS — two component files downloaded into models/kokoro/
-        available_models.insert(
-            "kokoro".to_string(),
-            ModelInfo {
-                id: "kokoro".to_string(),
-                name: "Kokoro-82M".to_string(),
-                description: "Fast and accurate".to_string(),
-                filename: "kokoro".to_string(), // directory name
-                url: None,
-                size_mb: 115, // 88 MB ONNX + 27 MB voices
-                is_downloaded: false,
-                is_downloading: false,
-                partial_size: 0,
-                is_directory: true,
-                engine_type: EngineType::Kokoro,
-                accuracy_score: 0.80,
-                speed_score: 0.85,
-                is_recommended: true,
-                supported_languages: kokoro_languages(),
-                is_custom: false,
-                components: vec![
-                    ModelComponent {
-                        url: "https://github.com/taylorchu/kokoro-onnx/releases/download/v0.2.0/kokoro-quant-convinteger.onnx".to_string(),
-                        filename: "kokoro-quant-convinteger.onnx".to_string(),
-                        size_mb: 88,
-                    },
-                    ModelComponent {
-                        url: "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/voices-v1.0.bin".to_string(),
-                        filename: "voices-v1.0.bin".to_string(),
-                        size_mb: 27,
-                    },
-                ],
-            },
-        );
+        for model in builtin_models() {
+            available_models.insert(model.id.clone(), model);
+        }
 
         // Move a key left in an older config to the credential store, retry
         // pending key deletions and finish a half-done removal, under the
@@ -616,6 +720,24 @@ impl ModelManager {
                             component_total,
                             actual
                         ));
+                    }
+                }
+
+                // A file that is not the one the model lists is discarded.
+                if let Some(expected) = component.sha256.as_deref() {
+                    if let Err(e) = verify_sha256(&partial_path, expected) {
+                        let _ = fs::remove_file(&partial_path);
+                        {
+                            let mut models = self.available_models.lock().unwrap();
+                            if let Some(model) = models.get_mut(model_id) {
+                                model.is_downloading = false;
+                            }
+                        }
+                        {
+                            let mut flags = self.cancel_flags.lock().unwrap();
+                            flags.remove(model_id);
+                        }
+                        return Err(e);
                     }
                 }
 
@@ -1419,6 +1541,77 @@ mod openai_compatible_tests {
         fs::remove_file(dir.join("config.json")).unwrap();
         assert!(sync_openai_compatible(&mut models, root.path()));
         assert!(!models.contains_key(OPENAI_COMPATIBLE_DIR));
+    }
+
+    /// Every model the app offers downloads files it checks by SHA-256,
+    /// from URLs that cannot change under it (a release asset or a pinned
+    /// Hugging Face revision).
+    #[test]
+    fn built_in_models_download_checksummed_pinned_files() {
+        let models = by_id(builtin_models());
+        assert!(models.contains_key("kokoro"));
+        let canora = models.get(CANORA_ID).expect("Canora Portuguese is offered");
+        assert_eq!(canora.engine_type, EngineType::Kokoro);
+        assert_eq!(canora.supported_languages, vec!["pt".to_string()]);
+        assert!(!canora.is_recommended);
+        let mut files: Vec<&str> = canora
+            .components
+            .iter()
+            .map(|c| c.filename.as_str())
+            .collect();
+        files.sort_unstable();
+        assert_eq!(
+            files,
+            vec![
+                "config.json",
+                "model.onnx",
+                "pf_beatriz.voice",
+                "pm_rafael.voice",
+                "voices-v1.0.bin"
+            ]
+        );
+        for model in models.values() {
+            for c in &model.components {
+                let sha = c
+                    .sha256
+                    .as_deref()
+                    .unwrap_or_else(|| panic!("{} has no SHA-256", c.filename));
+                assert!(
+                    sha.len() == 64 && sha.chars().all(|ch| ch.is_ascii_hexdigit()),
+                    "{sha}"
+                );
+                assert!(c.url.starts_with("https://"), "{}", c.url);
+                if c.url.contains("huggingface.co") {
+                    let rev = c
+                        .url
+                        .split("/resolve/")
+                        .nth(1)
+                        .unwrap()
+                        .split('/')
+                        .next()
+                        .unwrap();
+                    assert!(
+                        rev.len() == 40 && rev.chars().all(|ch| ch.is_ascii_hexdigit()),
+                        "{}",
+                        c.url
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_download_is_checked_against_its_sha256() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("f.partial");
+        std::fs::write(&file, b"hello").unwrap();
+        let hello = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
+        assert!(verify_sha256(&file, hello).is_ok());
+        assert!(verify_sha256(&file, &hello.to_uppercase()).is_ok());
+        let err = verify_sha256(&file, &"0".repeat(64))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("SHA-256"), "{err}");
     }
 
     fn local(id: &str, downloaded: bool, recommended: bool) -> ModelInfo {

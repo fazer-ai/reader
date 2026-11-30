@@ -69,6 +69,45 @@ function spawn(cmd: string[], cwd?: string) {
   );
 }
 
+/** Whether `artifact` is a macOS bundle or carries one. */
+export function isMacArtifact(artifact: string): boolean {
+  return /\.(app|dmg|app\.tar\.gz)\/?$/.test(artifact);
+}
+
+/** The .app in an unpacked macOS artifact: `dir` itself, or a .app directly
+ *  in it (the root of a .dmg or of the updater archive). */
+export function findApp(dir: string): string | null {
+  if (dir.replace(/\/+$/, "").endsWith(".app")) return dir;
+  const apps = readdirSync(dir).filter(
+    (entry) =>
+      entry.endsWith(".app") && lstatSync(join(dir, entry)).isDirectory(),
+  );
+  return apps.length === 1 ? join(dir, apps[0]) : null;
+}
+
+export type CodesignRunner = (cmd: string[]) => {
+  exitCode: number;
+  stderr: string;
+};
+
+const runCodesign: CodesignRunner = (cmd) => {
+  const result = Bun.spawnSync(cmd, { stderr: "pipe", stdout: "pipe" });
+  return { exitCode: result.exitCode ?? 1, stderr: result.stderr.toString() };
+};
+
+/** The .app's signature is valid and seals the whole bundle, nested code
+ *  included. */
+export function checkMacSignature(
+  app: string,
+  run: CodesignRunner = runCodesign,
+) {
+  const result = run(["codesign", "--verify", "--deep", "--strict", app]);
+  check(
+    result.exitCode === 0,
+    `${app} is not properly signed (codesign --verify --deep --strict): ${result.stderr.trim()}`,
+  );
+}
+
 /** The tar command that extracts `archive` into `out`. On Windows it is the
  *  system bsdtar: the GNU tar that Git Bash puts first on PATH reads a drive
  *  letter as a remote host in `-f D:\\...` and mangles `-C C:\\...` when a
@@ -348,6 +387,11 @@ if (import.meta.main) {
   for (const artifact of args.artifacts) {
     const { dir, cleanup } = unpack(artifact);
     try {
+      if (isMacArtifact(artifact)) {
+        const app = findApp(dir);
+        if (!app) throw new VerifyError(`no single .app found in ${artifact}`);
+        checkMacSignature(app);
+      }
       const resources = findResources(dir);
       if (!resources)
         throw new VerifyError(`no app resources found in ${artifact}`);
@@ -368,7 +412,7 @@ if (import.meta.main) {
       cleanup();
     }
     console.log(
-      `${artifact}: notices, provenance, sources and espeak-ng verified`,
+      `${artifact}: notices, provenance, sources and espeak-ng verified${isMacArtifact(artifact) ? ", signature sealed" : ""}`,
     );
   }
 }

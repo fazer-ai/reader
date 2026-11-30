@@ -242,33 +242,43 @@ mod tests {
         .is_err());
     }
 
-    // The packaged layout: Contents/MacOS/<exe> and
-    // Contents/Resources/resources/{espeak-ng/espeak-ng,espeak-ng-data}.
+    // The packaged layout on each system: the executable, and the resources
+    // folder holding espeak-ng/espeak-ng and espeak-ng-data.
     #[test]
     fn finds_the_espeak_ng_the_app_ships_next_to_its_executable() {
         let dir = std::env::temp_dir().join(format!("smoke-layout-{}", std::process::id()));
-        let app = dir.join("fazer.ai reader.app/Contents");
-        std::fs::create_dir_all(app.join("MacOS")).unwrap();
-        std::fs::create_dir_all(app.join("Resources/resources/espeak-ng")).unwrap();
-        std::fs::create_dir_all(app.join("Resources/resources/espeak-ng-data")).unwrap();
+        #[cfg(target_os = "macos")]
+        let (exe, res) = {
+            let app = dir.join("fazer.ai reader.app/Contents");
+            (
+                app.join("MacOS/fazer-ai-reader"),
+                app.join("Resources/resources"),
+            )
+        };
+        #[cfg(target_os = "linux")]
+        let (exe, res) = (
+            dir.join("usr/bin/fazer-ai-reader"),
+            dir.join("usr/lib/fazer.ai reader/resources"),
+        );
+        #[cfg(windows)]
+        let (exe, res) = (dir.join("fazer-ai-reader.exe"), dir.join("resources"));
+        std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(res.join("espeak-ng")).unwrap();
+        std::fs::create_dir_all(res.join("espeak-ng-data")).unwrap();
         let bin_name = if cfg!(windows) {
             "espeak-ng.exe"
         } else {
             "espeak-ng"
         };
-        let bin = app.join("Resources/resources/espeak-ng").join(bin_name);
+        let bin = res.join("espeak-ng").join(bin_name);
         std::fs::write(&bin, b"").unwrap();
-        let exe = app.join("MacOS/fazer-ai-reader");
         let found = bundled_espeak(&exe);
         // Without its data, the bundled eSpeak NG is not used.
-        std::fs::remove_dir_all(app.join("Resources/resources/espeak-ng-data")).unwrap();
+        std::fs::remove_dir_all(res.join("espeak-ng-data")).unwrap();
         let without_data = bundled_espeak(&exe);
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(found.0, Some(bin));
-        assert_eq!(
-            found.1,
-            Some(app.join("Resources/resources/espeak-ng-data"))
-        );
+        assert_eq!(found.1, Some(res.join("espeak-ng-data")));
         assert_eq!(without_data, (None, None));
     }
 

@@ -20,20 +20,146 @@ pub struct SmokeArgs {
     pub text: String,
 }
 
-pub fn requested(_args: &[String]) -> bool {
-    unimplemented!()
+pub fn requested(args: &[String]) -> bool {
+    args.get(1).map(String::as_str) == Some(FLAG)
 }
 
-pub fn parse(_args: &[String]) -> Result<SmokeArgs, String> {
-    unimplemented!()
+pub fn parse(args: &[String]) -> Result<SmokeArgs, String> {
+    let mut model = None;
+    let mut out = None;
+    let mut voice = DEFAULT_VOICE.to_string();
+    let mut text = DEFAULT_TEXT.to_string();
+    let mut rest = args.iter().skip(2);
+    while let Some(flag) = rest.next() {
+        let value = rest
+            .next()
+            .ok_or_else(|| format!("{flag} needs a value"))?
+            .clone();
+        match flag.as_str() {
+            "--model" => model = Some(PathBuf::from(value)),
+            "--out" => out = Some(PathBuf::from(value)),
+            "--voice" => voice = value,
+            "--text" => text = value,
+            other => return Err(format!("unknown option {other}")),
+        }
+    }
+    Ok(SmokeArgs {
+        model: model.ok_or("--model is required")?,
+        out: out.ok_or("--out is required")?,
+        voice,
+        text,
+    })
 }
 
-pub fn bundled_espeak(_exe: &Path) -> (Option<PathBuf>, Option<PathBuf>) {
-    unimplemented!()
+/// The eSpeak NG binary and data the app ships, found from its executable:
+/// Contents/MacOS/<exe> next to Contents/Resources/resources on macOS, or
+/// resources/ next to the executable elsewhere.
+pub fn bundled_espeak(exe: &Path) -> (Option<PathBuf>, Option<PathBuf>) {
+    let dir = exe.parent().unwrap_or(Path::new("."));
+    let roots = [
+        dir.join("../Resources/resources"),
+        dir.join("resources"),
+        dir.join("../lib/fazer-ai-reader/resources"),
+    ];
+    let bin_name = if cfg!(windows) {
+        "espeak-ng/espeak-ng.exe"
+    } else {
+        "espeak-ng/espeak-ng"
+    };
+    for root in roots {
+        let root = normalize(&root);
+        let bin = root.join(bin_name);
+        if bin.is_file() {
+            let data = root.join("espeak-ng-data");
+            return (Some(bin), data.is_dir().then_some(data));
+        }
+    }
+    (None, None)
 }
 
-pub fn check_audio(_samples: &[f32], _rate: u32) -> Result<(), String> {
-    unimplemented!()
+/// `a/b/../c` as `a/c`, without touching the file system.
+fn normalize(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for part in path.components() {
+        match part {
+            std::path::Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+/// Audio a person would hear: samples, a sample rate, and not silence.
+pub fn check_audio(samples: &[f32], rate: u32) -> Result<(), String> {
+    if rate == 0 {
+        return Err("no sample rate".into());
+    }
+    if samples.is_empty() {
+        return Err("no audio".into());
+    }
+    let peak = samples.iter().fold(0.0_f32, |m, s| m.max(s.abs()));
+    if peak < 0.01 {
+        return Err(format!("{} samples of silence (peak {peak})", samples.len()));
+    }
+    Ok(())
+}
+
+/// Reads `args.text` with Kokoro and writes a 16-bit WAV.
+pub fn run(args: &SmokeArgs) -> Result<(usize, u32), String> {
+    use crate::model_families::{kokoro::Kokoro, LoadContext, ModelFamily};
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let (espeak_bin, espeak_data) = bundled_espeak(&exe);
+    if espeak_bin.is_none() {
+        return Err(format!("no bundled espeak-ng next to {}", exe.display()));
+    }
+    let ctx = LoadContext {
+        model_dir: &args.model,
+        cache_dir: None,
+        espeak_bin,
+        espeak_data,
+        num_threads: 2,
+    };
+    let mut engine = Kokoro.load(&ctx)?;
+    let result = engine.synthesize(&args.text, &args.voice, 0, 1.0)?;
+    check_audio(&result.samples, result.sample_rate)?;
+    let spec = hound::WavSpec {
+        channels: 1,
+        sample_rate: result.sample_rate,
+        bits_per_sample: 16,
+        sample_format: hound::SampleFormat::Int,
+    };
+    let mut writer = hound::WavWriter::create(&args.out, spec).map_err(|e| e.to_string())?;
+    for s in &result.samples {
+        let v = (s.clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
+        writer.write_sample(v).map_err(|e| e.to_string())?;
+    }
+    writer.finalize().map_err(|e| e.to_string())?;
+    Ok((result.samples.len(), result.sample_rate))
+}
+
+/// Runs the smoke synthesis when the first argument asks for it, and gives
+/// the process exit code. `None` means a normal start.
+pub fn from_env() -> Option<i32> {
+    let args: Vec<String> = std::env::args().collect();
+    if !requested(&args) {
+        return None;
+    }
+    let outcome = parse(&args).and_then(|parsed| run(&parsed).map(|r| (parsed, r)));
+    Some(match outcome {
+        Ok((parsed, (samples, rate))) => {
+            println!(
+                "smoke: {samples} samples at {rate} Hz in {}",
+                parsed.out.display()
+            );
+            0
+        }
+        Err(e) => {
+            eprintln!("smoke: {e}");
+            1
+        }
+    })
 }
 
 #[cfg(test)]

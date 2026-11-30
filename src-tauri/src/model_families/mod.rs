@@ -6,7 +6,7 @@
 //! history and the Models UI work unchanged.
 
 pub mod fazer_hosted;
-mod kokoro;
+pub(crate) mod kokoro;
 pub mod openai_compatible;
 pub mod remote_config;
 pub mod retired_models;

@@ -1,7 +1,8 @@
 name: "Mac reading smoke test"
 
 # Reads a sentence aloud with the app's own binaries, on the oldest macOS the
-# app supports and on an Intel Mac, from a published release or from the
+# macOS GitHub still offers (15, older than the build runners) and on an
+# Intel Mac, from a published release or from the
 # artifacts of a Build Test run. Mounts the DMG, runs the packaged eSpeak NG,
 # then has the packaged executable synthesize with Kokoro headlessly
 # (--smoke-synthesize, src-tauri/src/smoke.rs) and checks the WAV. No window
@@ -33,7 +34,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - runner: "macos-14" # Apple Silicon on macOS 14, older than the build runners
+          # GitHub retired macos-14 in October 2026: macos-15 is the oldest
+          # Apple Silicon image left, and still older than the build's macOS 26.
+          - runner: "macos-15"
             target: "aarch64-apple-darwin"
             dmg-arch: "aarch64"
           - runner: "macos-15-intel" # Intel

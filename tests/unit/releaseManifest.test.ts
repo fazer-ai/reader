@@ -68,6 +68,10 @@ const BUILDS: Record<string, string[]> = {
     "fazer.ai reader_1.0.0_aarch64.dmg",
     "fazer.ai reader_aarch64.app.tar.gz",
   ],
+  "x86_64-apple-darwin": [
+    "fazer.ai reader_1.0.0_x64.dmg",
+    "fazer.ai reader_x86_64.app.tar.gz",
+  ],
   "x86_64-unknown-linux-gnu": [
     "fazer.ai reader_1.0.0_amd64.deb",
     "fazer.ai reader-1.0.0-1.x86_64.rpm",
@@ -122,6 +126,24 @@ describe("release manifest", () => {
       [b.appimage]: sha(`${b.appimage} bytes`),
     });
     expect(isManifest("fazer-ai-reader_1.0.0_x_sources.json")).toBe(true);
+  });
+
+  // The download page links the Intel installer by this name.
+  test("the Intel Mac installers keep the names the site links", () => {
+    const intel = EXPECTED_FORMATS["x86_64-apple-darwin"];
+    expect(intel).toBeDefined();
+    const matches = (name: string) =>
+      intel.filter((rule) => rule.pattern.test(name)).map((r) => r.label);
+    expect(matches("fazer.ai.reader_0.1.4_x64.dmg")).toEqual(["DMG"]);
+    expect(matches("fazer.ai.reader_x86_64.app.tar.gz")).toEqual([
+      "macOS app archive",
+    ]);
+    // Neither Mac target takes the other's installers.
+    expect(matches("fazer.ai.reader_0.1.4_aarch64.dmg")).toEqual([]);
+    const arm = EXPECTED_FORMATS["aarch64-apple-darwin"];
+    expect(
+      arm.some((r) => r.pattern.test("fazer.ai.reader_0.1.4_x64.dmg")),
+    ).toBe(false);
   });
 
   test("the expected targets are the release matrix", () => {
@@ -319,9 +341,11 @@ describe("release manifest", () => {
     expect(
       checkRelease(d.assets, [
         ...d.manifests,
-        { target: "x86_64-apple-darwin", sources: {}, installers: {} },
+        { target: "riscv64gc-unknown-linux-gnu", sources: {}, installers: {} },
       ]),
-    ).toEqual(["x86_64-apple-darwin is not a target of the release matrix"]);
+    ).toEqual([
+      "riscv64gc-unknown-linux-gnu is not a target of the release matrix",
+    ]);
   });
 
   test("installers with empty source lists, and no source assets, fail", () => {

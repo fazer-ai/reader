@@ -65,6 +65,7 @@ describe("release feed", () => {
   // all carry the fixture bytes, so every signature is valid on its own.
   const assetFor: Record<string, string> = {
     "darwin-aarch64": "fazer.ai.reader_aarch64.app.tar.gz",
+    "darwin-x86_64": "fazer.ai.reader_x86_64.app.tar.gz",
     "linux-x86_64": "fazer.ai.reader_1.2.3_amd64.AppImage",
     "linux-aarch64": "fazer.ai.reader_1.2.3_aarch64.AppImage",
     "windows-x86_64": "fazer.ai.reader_1.2.3_x64-setup.exe",
@@ -72,6 +73,7 @@ describe("release feed", () => {
   };
   const otherAssets = [
     "fazer.ai.reader_1.2.3_aarch64.dmg",
+    "fazer.ai.reader_1.2.3_x64.dmg",
     "fazer.ai.reader_1.2.3_amd64.deb",
     "fazer.ai.reader_1.2.3_amd64.deb.sig",
     "fazer.ai.reader-1.2.3-1.x86_64.rpm",
@@ -169,11 +171,11 @@ describe("release feed", () => {
     const { "darwin-aarch64": mac, ...rest } = feed.platforms;
     const problems = check({
       ...feed,
-      platforms: { ...rest, "darwin-x86_64": mac },
+      platforms: { ...rest, "linux-riscv64": mac },
     });
     expect(problems).toContain("latest.json has no darwin-aarch64");
     expect(problems).toContain(
-      "darwin-x86_64: not a platform this release builds",
+      "linux-riscv64: not a platform this release builds",
     );
   });
 

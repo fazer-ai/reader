@@ -15,6 +15,7 @@ import {
   checkMacSignature,
   findApp,
   findResources,
+  checkUpdaterMembers,
   isMacArtifact,
   macApp,
   parseArgs,
@@ -399,16 +400,52 @@ describe("macOS signature", () => {
   test("the updater archive holds the .app and nothing else", () => {
     const dir = mkdtempSync(join(tmpdir(), "verify-app-"));
     dirs.push(dir);
-    mkdirSync(join(dir, "fazer.ai reader.app", "Contents"), {
+    const staging = join(dir, "staging");
+    mkdirSync(join(staging, "fazer.ai reader.app", "Contents"), {
       recursive: true,
     });
-    const archive = "fazer.ai reader.app.tar.gz";
-    expect(macApp(archive, dir)).toBe(join(dir, "fazer.ai reader.app"));
-    mkdirSync(join(dir, "extra", "Contents", "Resources"), { recursive: true });
-    expect(() => macApp(archive, dir)).toThrow(/must hold only the .app/);
+    const archive = join(dir, "fazer.ai reader.app.tar.gz");
+    const pack = (...members: string[]) =>
+      expect(
+        Bun.spawnSync(["tar", "-czf", archive, "-C", staging, ...members])
+          .exitCode,
+      ).toBe(0);
+    pack("fazer.ai reader.app");
+    const one = unpack(archive);
+    dirs.push(one.dir);
+    expect(macApp(archive, one.dir)).toBe(join(one.dir, "fazer.ai reader.app"));
+    mkdirSync(join(staging, "extra", "Contents", "Resources"), {
+      recursive: true,
+    });
+    pack("fazer.ai reader.app", "extra");
+    const two = unpack(archive);
+    dirs.push(two.dir);
+    expect(() => macApp(archive, two.dir)).toThrow(/must hold only the .app/);
     // A .dmg links /Applications next to the app.
-    expect(macApp("fazer.ai reader.dmg", dir)).toBe(
-      join(dir, "fazer.ai reader.app"),
+    symlinkSync("/Applications", join(staging, "Applications"));
+    expect(macApp("fazer.ai reader.dmg", staging)).toBe(
+      join(staging, "fazer.ai reader.app"),
+    );
+  });
+
+  test("updater archive members are named the way the updater reads them", () => {
+    const dir = mkdtempSync(join(tmpdir(), "verify-tar-"));
+    dirs.push(dir);
+    const staging = join(dir, "staging");
+    mkdirSync(join(staging, "Reader.app", "Contents"), { recursive: true });
+    writeFileSync(join(staging, "Reader.app", "Contents", "Info.plist"), "x");
+    const good = join(dir, "good.app.tar.gz");
+    const dotted = join(dir, "dotted.app.tar.gz");
+    for (const [out, member] of [
+      [good, "Reader.app"],
+      [dotted, "./Reader.app"],
+    ]) {
+      const r = Bun.spawnSync(["tar", "-czf", out, "-C", staging, member]);
+      expect(r.exitCode).toBe(0);
+    }
+    expect(() => checkUpdaterMembers(good, "Reader.app")).not.toThrow();
+    expect(() => checkUpdaterMembers(dotted, "Reader.app")).toThrow(
+      /members outside Reader.app/,
     );
   });
 

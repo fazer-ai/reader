@@ -97,8 +97,31 @@ export function macApp(artifact: string, dir: string): string {
       roots.length === 1,
       `${artifact} holds ${roots.join(", ")}: the updater archive must hold only the .app`,
     );
+    checkUpdaterMembers(artifact, basename(app));
   }
   return app;
+}
+
+/** Every member of the updater archive is the .app or under it, named as
+ *  the updater reads it: it drops the first path component, so a member
+ *  named `./x.app/Contents` would install `x.app/Contents` inside the app. */
+export function checkUpdaterMembers(archive: string, appName: string) {
+  const listed = Bun.spawnSync(["tar", "-tzf", resolve(archive)], {
+    stderr: "pipe",
+    stdout: "pipe",
+  });
+  check(
+    listed.exitCode === 0,
+    `tar -tzf ${archive} failed: ${listed.stderr.toString()}`,
+  );
+  const members = listed.stdout.toString().split("\n").filter(Boolean);
+  const stray = members.filter(
+    (m) => m !== appName && m !== `${appName}/` && !m.startsWith(`${appName}/`),
+  );
+  check(
+    members.length > 0 && stray.length === 0,
+    `${archive} has members outside ${appName}/: ${stray.slice(0, 3).join(", ")}`,
+  );
 }
 
 export type CodesignRunner = (cmd: string[]) => {

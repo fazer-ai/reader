@@ -349,6 +349,12 @@
         "group": "ブラジルポルトガル語の読み上げ",
         "title": "読み方に書き換える",
         "description": "ブラジルポルトガル語の音声で読む前に、金額、数字、日付、時刻、単位、略語、アドレスを話し言葉の形に書き換えます。LLM のキーは不要です。"
+      },
+      "foreignText": {
+        "title": "English passages",
+        "description": "When a Brazilian Portuguese voice finds a sentence or passage in English, it reads it with English pronunciation. Choose who reads it.",
+        "englishVoice": "English voice",
+        "sameVoice": "Same voice"
       }
     },
     "preprocess": {

@@ -349,6 +349,12 @@
         "group": "Čtení v brazilské portugalštině",
         "title": "Rozepsat pro čtení",
         "description": "Než hlas v brazilské portugalštině začne číst, rozepíše částky, čísla, data, časy, jednotky, zkratky a adresy tak, jak se vyslovují. Funguje bez klíče LLM."
+      },
+      "foreignText": {
+        "title": "English passages",
+        "description": "When a Brazilian Portuguese voice finds a sentence or passage in English, it reads it with English pronunciation. Choose who reads it.",
+        "englishVoice": "English voice",
+        "sameVoice": "Same voice"
       }
     },
     "preprocess": {

@@ -349,6 +349,12 @@
         "group": "Lecture en portugais du Brésil",
         "title": "Écrire en toutes lettres",
         "description": "Avant qu'une voix en portugais du Brésil ne lise, écrit les montants, nombres, dates, heures, unités, sigles et adresses comme on les prononce. Fonctionne sans clé de LLM."
+      },
+      "foreignText": {
+        "title": "English passages",
+        "description": "When a Brazilian Portuguese voice finds a sentence or passage in English, it reads it with English pronunciation. Choose who reads it.",
+        "englishVoice": "English voice",
+        "sameVoice": "Same voice"
       }
     },
     "preprocess": {

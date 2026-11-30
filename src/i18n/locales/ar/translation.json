@@ -349,6 +349,12 @@
         "group": "القراءة بالبرتغالية البرازيلية",
         "title": "الكتابة بصيغة النطق",
         "description": "قبل أن يقرأ صوت بالبرتغالية البرازيلية، يكتب المبالغ والأرقام والتواريخ والأوقات والوحدات والاختصارات والعناوين كما تُنطق. يعمل دون مفتاح LLM."
+      },
+      "foreignText": {
+        "title": "English passages",
+        "description": "When a Brazilian Portuguese voice finds a sentence or passage in English, it reads it with English pronunciation. Choose who reads it.",
+        "englishVoice": "English voice",
+        "sameVoice": "Same voice"
       }
     },
     "preprocess": {

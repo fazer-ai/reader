@@ -349,6 +349,12 @@
         "group": "Lesen auf brasilianischem Portugiesisch",
         "title": "Zum Vorlesen ausschreiben",
         "description": "Bevor eine brasilianisch-portugiesische Stimme liest, werden Beträge, Zahlen, Daten, Uhrzeiten, Einheiten, Abkürzungen und Adressen so ausgeschrieben, wie man sie spricht. Funktioniert ohne LLM-Schlüssel."
+      },
+      "foreignText": {
+        "title": "English passages",
+        "description": "When a Brazilian Portuguese voice finds a sentence or passage in English, it reads it with English pronunciation. Choose who reads it.",
+        "englishVoice": "English voice",
+        "sameVoice": "Same voice"
       }
     },
     "preprocess": {

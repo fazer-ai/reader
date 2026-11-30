@@ -349,6 +349,12 @@
         "group": "Lettura in portoghese brasiliano",
         "title": "Scrivere per esteso",
         "description": "Prima che una voce in portoghese brasiliano legga, scrive importi, numeri, date, orari, unità, sigle e indirizzi come si pronunciano. Funziona senza chiave LLM."
+      },
+      "foreignText": {
+        "title": "English passages",
+        "description": "When a Brazilian Portuguese voice finds a sentence or passage in English, it reads it with English pronunciation. Choose who reads it.",
+        "englishVoice": "English voice",
+        "sameVoice": "Same voice"
       }
     },
     "preprocess": {

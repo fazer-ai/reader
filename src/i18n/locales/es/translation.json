@@ -349,6 +349,12 @@
         "group": "Lectura en portugués de Brasil",
         "title": "Escribir para la lectura",
         "description": "Antes de que una voz en portugués de Brasil lea, escribe cantidades, números, fechas, horas, unidades, siglas y direcciones como se dicen. Funciona sin clave de LLM."
+      },
+      "foreignText": {
+        "title": "English passages",
+        "description": "When a Brazilian Portuguese voice finds a sentence or passage in English, it reads it with English pronunciation. Choose who reads it.",
+        "englishVoice": "English voice",
+        "sameVoice": "Same voice"
       }
     },
     "preprocess": {

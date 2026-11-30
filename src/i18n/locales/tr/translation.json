@@ -349,6 +349,12 @@
         "group": "Brezilya Portekizcesi okuma",
         "title": "Okuma için yazıya dök",
         "description": "Brezilya Portekizcesi bir ses okumadan önce tutarları, sayıları, tarihleri, saatleri, birimleri, kısaltmaları ve adresleri söylendiği gibi yazar. LLM anahtarı olmadan çalışır."
+      },
+      "foreignText": {
+        "title": "English passages",
+        "description": "When a Brazilian Portuguese voice finds a sentence or passage in English, it reads it with English pronunciation. Choose who reads it.",
+        "englishVoice": "English voice",
+        "sameVoice": "Same voice"
       }
     },
     "preprocess": {

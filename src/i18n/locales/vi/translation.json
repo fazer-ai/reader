@@ -349,6 +349,12 @@
         "group": "Đọc tiếng Bồ Đào Nha (Brazil)",
         "title": "Viết ra để đọc",
         "description": "Trước khi giọng tiếng Bồ Đào Nha Brazil đọc, viết ra số tiền, số, ngày, giờ, đơn vị, từ viết tắt và địa chỉ theo cách nói. Hoạt động mà không cần khóa LLM."
+      },
+      "foreignText": {
+        "title": "English passages",
+        "description": "When a Brazilian Portuguese voice finds a sentence or passage in English, it reads it with English pronunciation. Choose who reads it.",
+        "englishVoice": "English voice",
+        "sameVoice": "Same voice"
       }
     },
     "preprocess": {

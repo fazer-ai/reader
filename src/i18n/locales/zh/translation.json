@@ -349,6 +349,12 @@
         "group": "巴西葡萄牙语朗读",
         "title": "写成读法",
         "description": "在巴西葡萄牙语语音朗读前，把金额、数字、日期、时间、单位、缩写和地址写成口语读法。无需 LLM 密钥。"
+      },
+      "foreignText": {
+        "title": "English passages",
+        "description": "When a Brazilian Portuguese voice finds a sentence or passage in English, it reads it with English pronunciation. Choose who reads it.",
+        "englishVoice": "English voice",
+        "sameVoice": "Same voice"
       }
     },
     "preprocess": {

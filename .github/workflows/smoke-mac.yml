@@ -11,7 +11,7 @@ on:
   # TEMPORARY, removed before merge: a new workflow cannot be dispatched
   # until it is on the default branch.
   push:
-    branches: [ci/mac-smoke-paused]
+    branches: [ci/mac-smoke]
   workflow_dispatch:
     inputs:
       version:
@@ -44,8 +44,8 @@ jobs:
             dmg-arch: "x64"
     runs-on: ${{ matrix.runner }}
     env:
-      VERSION: ${{ inputs.version || (github.event_name == 'push' && '0.1.3') || '' }}
-      RUN_ID: ${{ inputs.run-id }}
+      VERSION: ${{ inputs.version }}
+      RUN_ID: ${{ inputs.run-id || (github.event_name == 'push' && '46493225579') || '' }}
       # The Kokoro model the smoke test reads with, pinned by SHA-256.
       KOKORO_ONNX_SHA256: 6e742170d309016e5891a994e1ce1559c702a2ccd0075e67ef7157974f6406cb
       KOKORO_VOICES_SHA256: bca610b8308e8d99f32e6fe4197e7ec01679264efed0cac9140fe9c29f1fbf7d

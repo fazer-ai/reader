@@ -8,10 +8,6 @@ name: "Mac reading smoke test"
 # (--smoke-synthesize, src-tauri/src/smoke.rs) and checks the WAV. No window
 # opens.
 on:
-  # TEMPORARY, removed before merge: a new workflow cannot be dispatched
-  # until it is on the default branch.
-  push:
-    branches: [ci/mac-smoke]
   workflow_dispatch:
     inputs:
       version:
@@ -44,7 +40,7 @@ jobs:
             dmg-arch: "x64"
     runs-on: ${{ matrix.runner }}
     env:
-      VERSION: ${{ inputs.version || (github.event_name == 'push' && '0.1.4') || '' }}
+      VERSION: ${{ inputs.version }}
       RUN_ID: ${{ inputs.run-id }}
       # The Kokoro model the smoke test reads with, pinned by SHA-256.
       KOKORO_ONNX_SHA256: 6e742170d309016e5891a994e1ce1559c702a2ccd0075e67ef7157974f6406cb

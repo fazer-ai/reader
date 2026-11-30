@@ -4156,6 +4156,117 @@ fn split_breaks_numeric_connector(text: &str, idx: usize) -> bool {
             .unwrap_or(false)
 }
 
+/// Measurements with the real Kokoro model, run by hand (`--ignored`). Both
+/// read the model from `LATENCY_MODEL_DIR`, the voice from `LATENCY_VOICE`,
+/// the text from `LATENCY_TEXT`, the thread count from `LATENCY_THREADS` and
+/// espeak-ng from `ESPEAK_NG_BIN` / `ESPEAK_NG_DATA`.
+#[cfg(test)]
+mod measurements {
+    use super::{
+        estimate_kokoro_style_index, split_text_with_limits, ChunkJoiner, BUFFERED_CHUNK_LIMITS,
+    };
+    use crate::managers::model::EngineType;
+    use crate::model_families::{family_for, LoadContext};
+    use crate::text_rules::{apply_text_rules, TextRules};
+    use std::time::Instant;
+
+    fn env(key: &str) -> String {
+        std::env::var(key).unwrap_or_else(|_| panic!("{key} not set"))
+    }
+
+    /// The chunks a read of `LATENCY_TEXT` plays, as the read prepares
+    /// them: split with the first chunk shortened, then the pt-BR rules.
+    fn read_chunks() -> Vec<String> {
+        let text = crate::text_normalization::normalize_text_for_tts(&env("LATENCY_TEXT"));
+        let rules = TextRules::none().normalizing_pt_br(true);
+        split_text_with_limits(&text, true, BUFFERED_CHUNK_LIMITS, &[], true)
+            .iter()
+            .map(|chunk| apply_text_rules(chunk, &rules))
+            .collect()
+    }
+
+    fn load(cache: &std::path::Path) -> Box<dyn crate::model_families::SpeechEngine> {
+        let dir = std::path::PathBuf::from(env("LATENCY_MODEL_DIR"));
+        let ctx = LoadContext {
+            model_dir: &dir,
+            cache_dir: Some(cache.to_path_buf()),
+            espeak_bin: Some(env("ESPEAK_NG_BIN").into()),
+            espeak_data: Some(env("ESPEAK_NG_DATA").into()),
+            num_threads: env("LATENCY_THREADS").parse().unwrap(),
+        };
+        family_for(&EngineType::Kokoro).load(&ctx).unwrap()
+    }
+
+    /// Time from the click to the first sound: loading the model (or not)
+    /// and synthesizing the first chunk, which plays only once it is whole.
+    #[test]
+    #[ignore]
+    fn first_sound_latency() {
+        let voice = env("LATENCY_VOICE");
+        let chunks = read_chunks();
+        let style = estimate_kokoro_style_index(&chunks);
+        let first = &chunks[0];
+        let cache = tempfile::tempdir().unwrap();
+        for (label, warm) in [
+            ("cold, optimizing the graph", false),
+            ("launch with graph cache", false),
+            ("model already loaded", true),
+        ] {
+            let started = Instant::now();
+            let mut engine = load(cache.path());
+            let load_secs = started.elapsed().as_secs_f32();
+            if warm {
+                engine.warmup();
+            }
+            let t = Instant::now();
+            let audio = engine.synthesize(first, &voice, style, 1.0).unwrap();
+            let synth = t.elapsed().as_secs_f32();
+            let total = if warm { synth } else { load_secs + synth };
+            println!(
+                "LATENCY {label}: load {load_secs:.2}s, first chunk ({} chars, {:.1}s of audio) {synth:.2}s, to first sound {total:.2}s",
+                first.chars().count(),
+                audio.samples.len() as f32 / audio.sample_rate as f32
+            );
+        }
+        println!("FIRST CHUNK: {first}");
+    }
+
+    /// Writes the whole read of `LATENCY_TEXT` to `SAMPLE_OUT` (a WAV
+    /// file), chunk by chunk and joined as the player joins them.
+    #[test]
+    #[ignore]
+    fn render_read_sample() {
+        let voice = env("LATENCY_VOICE");
+        let chunks = read_chunks();
+        let style = estimate_kokoro_style_index(&chunks);
+        let cache = tempfile::tempdir().unwrap();
+        let mut engine = load(cache.path());
+        let mut joiner = ChunkJoiner::default();
+        let mut samples = Vec::new();
+        let mut rate = 0;
+        for chunk in &chunks {
+            println!("CHUNK: {chunk}");
+            let audio = engine.synthesize(chunk, &voice, style, 1.0).unwrap();
+            rate = audio.sample_rate;
+            joiner.begin_chunk();
+            samples.extend(joiner.push(&audio.samples));
+            samples.extend(joiner.finish_chunk());
+        }
+        samples.extend(joiner.flush());
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate: rate,
+            bits_per_sample: 32,
+            sample_format: hound::SampleFormat::Float,
+        };
+        let mut wav = hound::WavWriter::create(env("SAMPLE_OUT"), spec).unwrap();
+        for s in samples {
+            wav.write_sample(s).unwrap();
+        }
+        wav.finalize().unwrap();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::TtsLifecycleState;

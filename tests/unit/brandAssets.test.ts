@@ -86,13 +86,15 @@ describe("brand assets", () => {
   ]);
 
   test("no tracked image is one of Parrot's, whatever its name", () => {
-    const images = execFileSync("git", ["ls-files"], {
+    // Every tracked file, whatever its extension, NUL-separated so git does
+    // not quote names with accents or spaces.
+    const images = execFileSync("git", ["ls-files", "-z"], {
       cwd: root,
       encoding: "utf8",
+      maxBuffer: 64 * 1024 * 1024,
     })
-      .split("\n")
-      .filter((f) => /\.(png|webp|svg|ico|icns|jpe?g|gif)$/i.test(f))
-      .filter((f) => existsSync(join(root, f)));
+      .split("\0")
+      .filter((f) => f && existsSync(join(root, f)));
     expect(images.length).toBeGreaterThan(0);
     const hits = images.flatMap((f) => {
       const sha = createHash("sha256")
@@ -108,7 +110,13 @@ describe("brand assets", () => {
   test("no UI string says Parrot outside the About credits", () => {
     const offenders: string[] = [];
     const walk = (node: unknown, path: string, file: string) => {
-      if (path.startsWith("settings.about.acknowledgments.")) return;
+      // Only the attribution fields AboutSettings.tsx shows for the fork.
+      if (
+        /^settings\.about\.acknowledgments\.(parrot|handy)\.(title|description|details)$/.test(
+          path,
+        )
+      )
+        return;
       if (typeof node === "string") {
         if (/parrot/i.test(node)) offenders.push(`${file}: ${path}`);
       } else if (node && typeof node === "object") {
@@ -130,5 +138,26 @@ describe("brand assets", () => {
     expect(JSON.parse(read("src-tauri/tauri.conf.json")).productName).toBe(
       "fazer.ai reader",
     );
+  });
+
+  test("no window title, hardcoded label or clipboard probe says Parrot", () => {
+    const conf = JSON.parse(read("src-tauri/tauri.conf.json"));
+    for (const w of conf.app.windows as { title?: string }[]) {
+      expect(w.title ?? "").not.toMatch(/parrot/i);
+    }
+    // React and TypeScript outside the locales: a literal "Parrot" would reach
+    // the screen untranslated. Translation keys are lowercase and allowed.
+    const sources = execFileSync("git", ["ls-files", "-z", "src"], {
+      cwd: root,
+      encoding: "utf8",
+    })
+      .split("\0")
+      .filter((f) => /\.(tsx?|html)$/.test(f) && !f.startsWith("src/i18n/"));
+    const literal = sources.filter((f) => /Parrot|PARROT/.test(read(f)));
+    expect(literal).toEqual([]);
+    // Both copy paths in actions.rs build the probe with selection_probe.
+    const actions = read("src-tauri/src/actions.rs");
+    expect(actions).not.toContain("PARROT_SELECTION_PROBE");
+    expect(actions.match(/= selection_probe\(/g)?.length).toBe(2);
   });
 });

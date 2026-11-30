@@ -549,6 +549,9 @@ pub struct AppSettings {
     /// voice reads them (see `pt_br_normalizer`).
     #[serde(default = "default_pt_br_normalizer_enabled")]
     pub pt_br_normalizer_enabled: bool,
+    /// How a pt-BR voice reads an English passage (see `foreign_text`).
+    #[serde(default)]
+    pub foreign_text_mode: crate::foreign_text::ForeignTextMode,
     #[serde(default)]
     pub llm_preprocess: LlmPreprocessSettings,
     /// Keep LLM preprocessing results on disk, so reading the same text
@@ -706,6 +709,7 @@ pub fn get_default_settings() -> AppSettings {
         tts_shorten_first_chunk: default_tts_shorten_first_chunk(),
         tts_continue_with_selection: default_tts_continue_with_selection(),
         pt_br_normalizer_enabled: default_pt_br_normalizer_enabled(),
+        foreign_text_mode: crate::foreign_text::ForeignTextMode::default(),
         llm_preprocess: LlmPreprocessSettings::default(),
         preprocess_cache_enabled: default_preprocess_cache_enabled(),
         show_close_button: default_show_close_button(),
@@ -1011,7 +1015,22 @@ mod tests {
         );
         assert!(parsed.tts_continue_with_selection);
         assert!(parsed.pt_br_normalizer_enabled);
+        assert_eq!(
+            parsed.foreign_text_mode,
+            crate::foreign_text::ForeignTextMode::EnglishVoice
+        );
         assert_eq!(parsed.history_limit, defaults.history_limit);
+    }
+
+    #[test]
+    fn foreign_text_mode_is_stored_in_snake_case() {
+        use crate::foreign_text::ForeignTextMode;
+        let mut settings = get_default_settings();
+        settings.foreign_text_mode = ForeignTextMode::SameVoice;
+        let json = serde_json::to_value(&settings).unwrap();
+        assert_eq!(json["foreign_text_mode"], "same_voice");
+        let back: AppSettings = serde_json::from_value(json).unwrap();
+        assert_eq!(back.foreign_text_mode, ForeignTextMode::SameVoice);
     }
 
     #[test]

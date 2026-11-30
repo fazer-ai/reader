@@ -349,6 +349,12 @@
         "group": "Leitura em português",
         "title": "Escrever por extenso",
         "description": "Antes de uma voz em português do Brasil ler, troca valores, números, datas, horas, unidades, siglas e endereços pelo jeito que se fala. Funciona sem chave de LLM."
+      },
+      "foreignText": {
+        "title": "Trechos em inglês",
+        "description": "Quando uma voz em português do Brasil encontra uma frase ou um trecho em inglês, lê com a pronúncia do inglês. Escolha quem lê.",
+        "englishVoice": "Voz em inglês",
+        "sameVoice": "Mesma voz"
       }
     },
     "preprocess": {

@@ -217,3 +217,31 @@ test.describe("Pronunciation dictionary", () => {
     await expect(page.getByRole("button", { name: "Add" })).toBeDisabled();
   });
 });
+
+test.describe("English passages", () => {
+  test("the setting shows its default and saves the chosen mode", async ({
+    page,
+  }) => {
+    await mockPronunciation(page);
+    await openPronunciation(page);
+    const setting = page.getByTestId("foreign-text-mode");
+    await expect(setting).toContainText("English passages");
+    await expect(setting.getByRole("button").first()).toHaveText(
+      "English voice",
+    );
+    await setting.getByRole("button").first().click();
+    await setting.getByRole("button", { name: "Same voice" }).click();
+    await expect
+      .poll(async () =>
+        (await invokeCalls(page)).filter(
+          (c) => c.cmd === "change_foreign_text_mode_setting",
+        ),
+      )
+      .toEqual([
+        {
+          cmd: "change_foreign_text_mode_setting",
+          args: { mode: "same_voice" },
+        },
+      ]);
+  });
+});

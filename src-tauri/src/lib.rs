@@ -4,6 +4,7 @@ mod audio_feedback;
 pub mod audio_toolkit;
 mod cli;
 mod commands;
+mod foreign_text;
 mod helpers;
 mod hosted;
 mod input;
@@ -277,6 +278,7 @@ fn initialize_core_logic(
 
     // Apply show_tray_icon setting
     let settings = settings::get_settings(app_handle);
+    foreign_text::set_mode(settings.foreign_text_mode);
     if !settings.show_tray_icon {
         tray::set_tray_visibility(app_handle, false);
     }
@@ -336,6 +338,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
         shortcut::change_tts_shorten_first_chunk_setting,
         shortcut::change_tts_continue_with_selection_setting,
         shortcut::change_pt_br_normalizer_setting,
+        shortcut::change_foreign_text_mode_setting,
         shortcut::handy_keys::start_handy_keys_recording,
         shortcut::handy_keys::stop_handy_keys_recording,
         trigger_update_check,

@@ -1,0 +1,295 @@
+The meeting starts at half past two, so please don't be late.
+Please make sure you save your work before closing the window.
+I think we should ship this feature next week.
+She said the results were better than expected.
+Thank you for your patience while we fix the issue.
+The quick brown fox jumps over the lazy dog.
+Machine learning models need a lot of data to train.
+We'll call you back as soon as possible.
+Do you have any questions about the contract?
+This function returns the number of items in the list.
+"" cannot be set here. The allowed options are listed below the field.
+A key is saved for .
+A more natural voice, read on fazer.ai's servers with your account's minutes. The selected text only leaves your computer while this voice is in use.
+Accessibility Permissions Required
+Address up to /v1, for example http://127.0.0.1:8765/v1
+Adjust the volume of audio feedback sounds
+Advanced. Optional JSON object with sampling options for a specific model, for example {"reasoning_effort": "none"}. Allowed: .
+After 5 seconds (Debug)
+An API key can only go over plain http to this computer. Use https for a remote server.
+An OpenAI-compatible endpoint. /chat/completions is added to it.
+An earlier save is still waiting for the system keychain, so nothing was changed. Try again.
+An old key is still in the system credential store. fazer.ai reader tries to delete it again every time this screen opens.
+App Data Directory
+Are you sure you want to delete ? You will need to download it again to use it.
+Auto (By Language)
+Auto-Delete History
+Automatically check for new versions of fazer.ai reader
+Automatically delete old history entries to save space
+Automatically free GPU/CPU memory when the model hasn't been used for the specified time
+Automatically start fazer.ai reader when you log in to your computer.
+Available to Download
+Before a Brazilian Portuguese voice reads, writes out amounts, numbers, dates, times, units, acronyms and addresses the way they are spoken. Works without an LLM key.
+Before reading a passage aloud, fazer.ai reader can ask a language model to rewrite it the way it should be spoken: numbers, currency, dates, acronyms, links and markdown become plain words. If the model is slow or fails, the passage is read as it is.
+Brazilian Portuguese reading
+Can't reach fazer.ai. Check your internet connection and try again.
+Change the language of the fazer.ai reader interface
+Change the model to one you downloaded in .
+Check for Updates
+Check for Updates...
+Check for updates
+Checking for updates...
+Choose a sound theme for speech start and stop feedback
+Choose from the list
+Choose the keyboard shortcut backend.
+Configure keyboard shortcuts for text-to-speech
+Connected to your fazer.ai account
+Continue in your browser. This screen updates by itself when you are done.
+Continue with a new selection
+Copy Last Text
+Copy text to clipboard
+Could not connect
+Could not finish:
+Could not load available voices.
+Could not load the dictionary.
+Could not load the saved settings:
+Could not reach fazer.ai. Try again.
+Could not read the cache:
+Could not read the example.
+Could not read the key from the system keychain. Detail:
+Could not remove the key from the system keychain. Detail:
+Could not remove the rule.
+Could not save the rule.
+Could not save:
+Couldn't reach the server ().
+Couldn't read the saved settings:
+Couldn't select the model. Try again.
+Current version of fazer.ai reader
+Display the fazer.ai reader icon in the system tray.
+Display visual feedback overlay during speech playback. On Linux 'None' is recommended.
+Download failed. Please try again.
+Enter a valid base URL before the API key. The key is tied to that server.
+Enter a valid http or https URL.
+Enter the base URL.
+Enter the model name.
+Error loading directory:
+Extra fields (JSON)
+Extra fields are not valid JSON ().
+Extra fields must be a JSON object.
+Extra fields must be a valid JSON object.
+Extra request fields (JSON)
+Extra request fields must be a valid JSON object.
+Failed to check model status
+Failed to check permissions. Please try again.
+Failed to delete entry. Please try again.
+Failed to download model:
+Failed to load app directory
+Failed to load available models
+Failed to load log directory
+Failed to load model
+Failed to request permission. Please try again.
+Failed to reset shortcut to original value
+Failed to restore original shortcut
+Failed to set shortcut:
+Failed to switch model
+Fast First Response
+Fill in the base URL, model and voice.
+Fill in the base URL.
+Fill in the model.
+Fill in the voice.
+From to . Past this, the passage is read as it is.
+Go without a key
+Hello! This is a test of the remote voice.
+Help us continue building fazer.ai reader
+Hosted voice of your fazer.ai account
+How to use
+Instructions the model follows to rewrite each passage.
+Invalid base URL ().
+It works: s of audio in s.
+Keep rewritten passages
+Keep saved key
+Keyboard shortcuts were incompatible and reset to defaults
+Launch on Startup
+Launch to system tray without opening the window.
+Leave empty if the server needs no key
+Loading your minutes...
+Location where fazer.ai reader stores its data
+Location where log files are stored
+Maximum number of history entries to keep
+Minutes this month
+Must match the server. OpenAI and most servers use 24000.
+New API key
+No Model - Download Required
+No languages found
+No models available
+No models match this filter.
+No options found
+No rules yet.
+No shortcuts configured
+No spoken text yet. Use the shortcut to start speaking!
+No voices available right now.
+No voices found
+Not available on Windows yet: the app cannot read the selection there without the clipboard.
+Not officially supported
+Open Audio Folder
+Open System Settings
+OpenAI shut down on , so this server no longer reads aloud. Pick another service or model.
+OpenAI shut down on . Pick another service or model.
+OpenAI shuts down on . After that, this server stops reading aloud. Pick another service or model before then.
+OpenAI-compatible server
+Opens your browser to sign in. No password is typed here.
+Optional. Accent, tone or style, for models that accept instructions.
+Optional. JSON object added to every request, for options specific to the server.
+Optional. Kept in the system credential store and never shown again.
+Optional. Kept in the system keychain and never shown again.
+Over http, the key can only go to this computer. Use https.
+PCM sample rate (Hz)
+Parrot is a fork of Handy by CJ Pais. Thanks for building the foundation that made Parrot possible.
+Passages the model already rewrote are kept on this computer. When you read the same text again, fazer.ai reader uses them instead of calling the model.
+Paste the key
+Paste the new key
+Paste the new key or cancel the change.
+Pause or resume speech playback.
+Play sound when speech starts and stops
+Play/Pause Shortcut
+Playback speed for text-to-speech output.
+Preprocess with an LLM
+Press to read aloud
+Preview sound theme (plays start then stop)
+Read Aloud Shortcut
+Read the selected text aloud. Press again to stop.
+Ready to Use
+Ready to use
+Remote server removed.
+Remove from saved
+Remove remote server
+Remove the remote server settings, including the saved key?
+Required to read the selected text in your applications.
+Reuses rewrites from earlier reads. Entries older than 30 days are deleted, and the cache stays under 50 MB.
+Rewrite each passage with the configured model before it is read aloud.
+Runs on your computer. Keep open to use it.
+Saved. The server is now in your models.
+Select a text-to-speech model or download additional models.
+Select an option...
+Select any text
+Select other text while reading. When the last part starts, the app checks the selection and reads the new text next.
+Select output device...
+Select retention period...
+Select text first, then press the shortcut.
+Select the language for text-to-speech synthesis.
+Select which Kokoro voice to use. Auto follows the language setting.
+Select your preferred audio output device for feedback sounds
+Set the verbosity of logging
+Settings saved, but they could not be read back:
+Shortcut not found
+Show Close Button
+Show Tray Icon
+Shows a red close button on the processing and playing screens
+Sign in again
+Sign in to your fazer.ai account to use this voice.
+Sign in with your fazer.ai account
+Sign out of your fazer.ai account on this computer? The local voice will be used again.
+Sign-in cancelled.
+Sign-in took too long. Try again.
+Some saved passages could not be deleted ( left). Try again.
+Something went wrong ().
+Spell out for reading
+Start from a service
+Subscribing and managing open in your browser.
+Subscriptions are not available right now. Try again later.
+Supports multiple languages
+Supports this language only
+Synthesize a shorter first chunk for faster time-to-speech, then use longer chunks.
+Text-to-speech failed.
+The base URL must not contain a user name or password. Put the key in the API key field.
+The base URL must start with http:// or https://.
+The base URL must use http or https, not .
+The connection was declined in the browser.
+The default prompt could not be loaded. Leave this empty to keep using it.
+The fazer.ai voice is unavailable right now. Use the local voice for now.
+The key was typed before a valid address. Type it again after filling in the address.
+The key will be removed when you save.
+The key you typed was for . Type it again to use it with this server.
+The key you typed was meant for . Type it again or confirm it for the current server before saving.
+The model name as the server knows it, for example qwen3:4b.
+The original project that Parrot was forked from
+The payment service did not answer. Try again in a moment.
+The project fazer.ai reader was forked from
+The sample rate must be a whole number from to .
+The sample rate must be from to Hz.
+The saved key belongs to and will be discarded when you save another server. Type a new key or choose to go without one.
+The saved key is no longer in the system credential store. Enter it again.
+The saved key is only sent to . Change or remove the key to use .
+The saved key is only sent to . Change or remove the key to use another server.
+The saved key only works with . Type a new key for this server or choose to go without one.
+The saved key will be removed when you save.
+The saved settings could not be read ().
+The server answered with status .
+The server did not finish within s.
+The server did not return valid WAV audio ().
+The server returned no audio.
+The server was removed, but a key could not be deleted from the system credential store (). Click Remove server to try again.
+The server was removed, but a key could not be deleted from the system credential store yet. Click Remove server to try again.
+The server's answer is too large.
+The settings could not be written ().
+The settings file could not be deleted ().
+The subscription payment did not go through. Update your card in Manage subscription.
+The system credential store did not accept the key, so nothing was saved ().
+The system keychain did not answer in time. If it answers later, the change is saved: open this screen again to check.
+The system keychain did not respond (). Unlock it and try again.
+The system keychain refused the key, so nothing was saved. Detail:
+The text you read aloud is sent to this server.
+The timeout must be a whole number from to ms.
+The value of "" is not valid.
+There is already a rule for this word.
+There is no subscription to manage yet.
+This key was typed for , but the base URL now points to another server.
+This model does not support language selection.
+This model works automatically with no configuration needed.
+This month's minutes are used up. Subscribe or switch to the local voice.
+This month's minutes are used up. They come back on .
+This period's minutes are used up.
+This service needs an API key. Paste yours in the field below.
+This voice no longer works: OpenAI shut down on . Pick another service in Models.
+Timeout must be a whole number from 1 to 600.
+Timeout must be from 1 to seconds.
+To get started, choose a TTS model
+Turn rule on or off
+Type the new key, or choose to keep the current one.
+Up next: selected text
+Up to date
+Update Checking Disabled
+Use System Language
+Use a speech server that implements /v1/audio/speech, on this computer or online.
+Use it with
+Use this voice
+View on GitHub
+View source code and contribute
+Voice from an OpenAI-compatible server
+WAV (whole file)
+While this is on, the text you select is sent to the server configured below. Use a local server if the text must not leave this computer.
+With PCM, playback starts while the audio is still arriving. If the server does not support it, fazer.ai reader switches to WAV on its own.
+Write how a word should sound. Rules apply to every voice.
+You already have a subscription. Use Manage subscription.
+You typed the key before entering a valid base URL. Confirm the key for the current server before saving.
+You typed the key before entering a valid base URL. Confirm the key for the current server.
+Your account has no minutes yet. Subscribe to use the fazer.ai voice.
+Your fazer.ai account is connected. You can go back to fazer.ai reader.
+Your fazer.ai account was not connected. Go back to fazer.ai reader to try again.
+Your minutes come from the community credit.
+Your minutes come from your account's plan.
+Your minutes come from your paid plan.
+Your session expired. Sign in again in Models, fazer.ai voice.
+Your session expired. Sign in again to keep using the fazer.ai voice.
+Your subscription ends at the end of the paid period.
+Your subscription ends on .
+fazer.ai answered with an error (). Try again.
+fazer.ai reader Shortcuts
+fazer.ai reader is MIT licensed. It bundles eSpeak NG and pcaudiolib (GPL-3.0-or-later) and downloads the Kokoro voice model (Apache-2.0).
+fazer.ai reader is a fork of Parrot by Rishi Khare, released under the MIT License. Thanks for the read-aloud app this one is built on.
+fazer.ai reader needs a couple of permissions to work properly.
+fazer.ai reader needs accessibility permissions to function properly.
+fazer.ai sent an unexpected answer. Try again.
+fazer.ai voice
+is your active model. Deleting it will stop speech until you select a new model. Are you sure?
+of minutes used

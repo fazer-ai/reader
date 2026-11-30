@@ -687,6 +687,17 @@ pub fn change_pt_br_normalizer_setting(app: AppHandle, enabled: bool) -> Result<
 
 #[tauri::command]
 #[specta::specta]
+pub fn change_foreign_text_mode_setting(
+    app: AppHandle,
+    mode: crate::foreign_text::ForeignTextMode,
+) -> Result<(), String> {
+    settings::update_settings(&app, |s| s.foreign_text_mode = mode);
+    crate::foreign_text::set_mode(mode);
+    Ok(())
+}
+
+#[tauri::command]
+#[specta::specta]
 pub fn change_tts_continue_with_selection_setting(
     app: AppHandle,
     enabled: bool,

@@ -1,6 +1,10 @@
 import { create } from "zustand";
 import { subscribeWithSelector } from "zustand/middleware";
-import type { AppSettings as Settings, AudioDevice } from "@/bindings";
+import type {
+  AppSettings as Settings,
+  AudioDevice,
+  ForeignTextMode,
+} from "@/bindings";
 import { commands } from "@/bindings";
 
 interface SettingsStore {
@@ -91,6 +95,8 @@ const settingUpdaters: {
     commands.changeTtsContinueWithSelectionSetting(value as boolean),
   pt_br_normalizer_enabled: (value) =>
     commands.changePtBrNormalizerSetting(value as boolean),
+  foreign_text_mode: (value) =>
+    commands.changeForeignTextModeSetting(value as ForeignTextMode),
   show_close_button: (value) =>
     commands.changeShowCloseButtonSetting(value as boolean),
 };

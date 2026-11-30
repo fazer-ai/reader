@@ -1,0 +1,369 @@
+O Bruno Henrique fez dois gols contra o Flamengo no Maracanã.
+A Petrobras anunciou lucro recorde no terceiro trimestre.
+O presidente do Banco Central, Gabriel Galípolo, falou sobre juros.
+A ANVISA aprovou a vacina da Pfizer para crianças.
+O João Pedro mora em Florianópolis com a Ana Beatriz.
+A Microsoft e a Google disputam o mercado de nuvem no Brasil.
+Ligue para o SAC da Vivo e peça o protocolo.
+O Itaú Unibanco e o Bradesco subiram na bolsa hoje.
+A reunião com o pessoal do Nubank foi remarcada para sexta.
+O Windows travou de novo depois da atualização.
+A Netflix lançou uma série nova com a Bruna Marquezine.
+O Elon Musk comprou mais uma empresa.
+Estou usando o Chrome no MacBook do trabalho.
+O time do Palmeiras treina na Academia de Futebol.
+A Taylor Swift fez três shows no Rio de Janeiro.
+O MEC divulgou as notas do ENEM nesta segunda.
+O STF julga hoje o recurso do INSS.
+A Embraer entregou dez jatos no trimestre.
+O Spotify aumentou o preço da assinatura familiar.
+O iPhone novo chega às lojas na próxima semana.
+O Steve Jobs fundou a Apple com o Steve Wozniak.
+A Amazon abriu um centro de distribuição em Cajamar.
+Baixei o WhatsApp Business para atender os clientes.
+O Lewis Hamilton venceu o Grande Prêmio de Interlagos.
+Mandei o PDF por e-mail para o RH.
+A Coca-Cola patrocina a Copa do Mundo.
+O Uber chegou em cinco minutos.
+Fiz o login no Instagram com a senha nova.
+A Shopee e o Mercado Livre brigam pelo frete grátis.
+O Neymar voltou ao Santos depois de anos na Europa.
+O deploy de sexta derrubou o servidor de staging.
+A live do Casimiro bateu recorde de audiência.
+O William Bonner apresentou o Jornal Nacional por muitos anos.
+Vou de Uber até o shopping Iguatemi.
+O Apple Watch mede a frequência cardíaca.
+A OpenAI lançou um modelo novo nesta semana.
+O Fernando Haddad apresentou o arcabouço fiscal.
+Meu notebook Dell não liga desde ontem.
+O Roberto Carlos fez show de fim de ano.
+A Natura comprou a Avon há alguns anos.
+O pull request foi aprovado depois do code review.
+O fazer.ai reader lê o texto selecionado em voz alta.
+A Ambev lançou uma cerveja sem álcool.
+O Felipe Massa correu pela Ferrari.
+O Supremo Tribunal Federal fica em Brasília.
+A Xuxa e a Angélica gravaram um programa juntas.
+Comprei um Kindle para ler no ônibus.
+A Tesla reduziu o preço do Model 3.
+O Gustavo Kuerten ganhou Roland Garros três vezes.
+Instalei o Linux Ubuntu no computador velho.
+O Snoop Dogg veio ao Brasil para o festival.
+A equipe de marketing usa o Canva e o Figma.
+O Sérgio Moro foi juiz da Lava Jato.
+Peça um Big Mac sem picles, por favor.
+O Lula viajou para Nova York para a assembleia da ONU.
+A Magazine Luiza abriu loja nova no centro.
+O Pelé é considerado o rei do futebol.
+O Zoom caiu bem na hora da apresentação.
+A Disney lançou o filme novo da Pixar.
+O Ronaldinho Gaúcho jogou no Barcelona.
+"" não pode ser definido aqui. As opções permitidas estão abaixo do campo.
+A OpenAI desliga o em . Depois disso, este servidor para de ler em voz alta. Escolha outro serviço ou modelo antes dessa data.
+A OpenAI desligou o em , e este servidor não lê mais em voz alta. Escolha outro serviço ou modelo.
+A OpenAI desligou o em . Escolha outro serviço ou modelo.
+A URL base não pode ter usuário nem senha. Coloque a chave no campo de chave de API.
+A URL base precisa começar com http:// ou https://.
+A URL base precisa usar http ou https, não .
+A assinatura não está disponível agora. Tente mais tarde.
+A chave digitada era para . Digite de novo ou confirme o uso com o servidor atual antes de salvar.
+A chave digitada era para . Digite de novo para usar neste servidor.
+A chave foi digitada antes de um endereço válido. Digite de novo depois de preencher o endereço.
+A chave salva não está mais no cofre de senhas do sistema. Digite a chave de novo.
+A chave salva pertence a e será descartada ao salvar outro servidor. Digite uma nova chave ou escolha ficar sem chave.
+A chave salva será removida quando você salvar.
+A chave salva só vale para . Digite uma nova chave para este servidor ou escolha ficar sem chave.
+A chave salva só é enviada para . Troque ou remova a chave para usar .
+A chave salva só é enviada para . Troque ou remova a chave para usar outro servidor.
+A chave será removida ao salvar.
+A conexão foi recusada no navegador.
+A conta da fazer.ai não foi conectada. Volte ao fazer.ai reader para tentar de novo.
+A entrada demorou demais. Tente de novo.
+A fazer.ai mandou uma resposta inesperada. Tente de novo.
+A fazer.ai respondeu com um erro (). Tente de novo.
+A leitura em voz alta falhou.
+A resposta do servidor é grande demais.
+A seguir: texto selecionado
+A taxa de amostragem precisa ficar entre e Hz.
+A taxa de amostragem precisa ser um número inteiro de a .
+A voz da fazer.ai está fora do ar agora. Use a voz local por enquanto.
+Abre o navegador para você entrar. Nenhuma senha é digitada aqui.
+Abrir configurações do sistema
+Abrir pasta de áudio
+Acesso de acessibilidade
+Ainda não disponível no Windows, porque lá o app não consegue ler a seleção sem usar a área de transferência.
+Ainda não há assinatura para gerenciar.
+Ajude-nos a continuar construindo o fazer.ai reader
+Ajuste o volume do feedback sonoro
+Algo deu errado ().
+Alterar o idioma da interface do fazer.ai reader
+Antes de ler um trecho em voz alta, o fazer.ai reader pode pedir a um modelo de linguagem que reescreva o texto do jeito que ele deve ser falado: números, valores em dinheiro, datas, siglas, links e markdown viram palavras. Se o modelo demorar ou falhar, o trecho é lido como está.
+Antes de uma voz em português do Brasil ler, troca valores, números, datas, horas, unidades, siglas e endereços pelo jeito que se fala. Funciona sem chave de LLM.
+Apaga registros antigos do histórico para economizar espaço
+Apagar histórico automaticamente
+Apoie o desenvolvimento
+Após 5 segundos (depuração)
+As configurações foram salvas, mas não foi possível lê-las de volta:
+Assinar e gerenciar abrem no navegador.
+Atalho de leitura em voz alta
+Atalho de reproduzir/pausar
+Atalho não encontrado
+Atalhos do fazer.ai reader
+Automático (pelo idioma)
+Avançado. Objeto JSON opcional com opções de amostragem para um modelo específico, por exemplo {"reasoning_effort": "none"}. Permitidos: .
+Cache do pré-processamento
+Campos extras (JSON)
+Campos extras da requisição (JSON)
+Carregando seus minutos...
+Chave de API
+Cole a chave
+Cole a nova chave
+Cole a nova chave ou cancele a troca.
+Com PCM, a reprodução começa enquanto o áudio ainda está chegando. Se o servidor não aceitar, o fazer.ai reader passa para WAV sozinho.
+Com o recurso ligado, o texto que você seleciona é enviado ao servidor configurado abaixo. Use um servidor local se o texto não puder sair deste computador.
+Começar por um serviço
+Conectado à sua conta da fazer.ai
+Configure os atalhos de teclado da leitura em voz alta
+Continuar com a nova seleção
+Continue no navegador. Esta tela se atualiza sozinha quando você terminar.
+Copiar texto para a área de transferência
+Copiar último texto
+Dados do app:
+De a . Passado esse tempo, o trecho é lido como está.
+Define o nível de detalhe dos logs
+Deixe vazio se o servidor não pede chave
+Dicionário de pronúncia
+Diferenciar maiúsculas de minúsculas
+Digite a nova chave ou escolha manter a atual.
+Disponíveis para download
+Dispositivo de saída
+Endereço até o /v1, por exemplo http://127.0.0.1:8765/v1
+Entrar com a conta da fazer.ai
+Entrar de novo
+Entre na conta da fazer.ai para usar esta voz.
+Erro ao carregar diretório:
+Erro no modelo
+Escolha a voz do Kokoro. Automático segue o idioma configurado.
+Escolha o backend dos atalhos de teclado.
+Escolha o tema de som do início e do fim da fala
+Escolher da lista
+Escreva como a palavra deve soar. As regras valem para todas as vozes.
+Escrever por extenso
+Esta chave foi digitada para , mas a URL base agora aponta para outro servidor.
+Esta voz não funciona mais: a OpenAI desligou o em . Escolha outro serviço em Modelos.
+Este modelo funciona automaticamente sem necessidade de configuração.
+Este modelo não permite escolher o idioma.
+Este serviço pede uma chave de API. Cole a sua no campo abaixo.
+Exibir o ícone do fazer.ai reader na bandeja do sistema.
+Ficar sem chave
+Formato do áudio
+Funcionou: s de áudio em s.
+Gateway de desenvolvimento:
+Guardar trechos reescritos
+Há uma chave salva para .
+Idioma do app
+Implementação do teclado
+Informe a URL base.
+Informe o nome do modelo.
+Informe uma URL base válida antes da chave de API. A chave fica vinculada a esse servidor.
+Informe uma URL http ou https válida.
+Iniciar automaticamente o fazer.ai reader quando você fizer login no seu computador.
+Iniciar com o sistema
+Iniciar na bandeja do sistema sem abrir a janela.
+Instruções que o modelo segue para reescrever cada trecho.
+Já existe uma regra para essa palavra.
+Leitura em português
+Ler o texto selecionado em voz alta. Pressione novamente para parar.
+Libera a memória de GPU/CPU quando o modelo fica sem uso pelo tempo definido
+Ligar ou desligar a regra
+Limite do histórico
+Local onde o fazer.ai reader armazena seus dados
+Manter a atual
+Manter a chave salva
+Manter as últimas
+Minutos deste mês
+Modelos de voz
+Modelos disponíveis para uso
+Mostra um botão vermelho de fechar nas telas de processamento e de leitura
+Mostra uma sobreposição visual durante a leitura. No Linux, o recomendado é 'Nenhuma'.
+Mostrar botão de fechar
+Mostrar ícone na bandeja
+Necessário para ler o texto selecionado nos seus aplicativos.
+Nenhum atalho configurado
+Nenhum idioma encontrado
+Nenhum modelo corresponde a este filtro.
+Nenhum modelo disponível
+Nenhum modelo: baixe um para usar
+Nenhum texto lido ainda. Use o atalho para começar!
+Nenhuma opção encontrada
+Nenhuma regra ainda.
+Nenhuma voz disponível agora.
+Nenhuma voz encontrada
+Nova chave de API
+Não foi possível apagar o arquivo de configurações ().
+Não foi possível apagar todos os trechos guardados (restaram ). Tente de novo.
+Não foi possível baixar o modelo:
+Não foi possível carregar a pasta de logs
+Não foi possível carregar a pasta do app
+Não foi possível carregar as configurações salvas:
+Não foi possível carregar as vozes disponíveis.
+Não foi possível carregar o dicionário.
+Não foi possível carregar o modelo
+Não foi possível carregar o prompt padrão. Deixe o campo vazio para continuar usando o padrão.
+Não foi possível carregar os modelos disponíveis
+Não foi possível concluir:
+Não foi possível conectar
+Não foi possível definir o atalho:
+Não foi possível excluir o registro. Tente novamente.
+Não foi possível falar com a fazer.ai. Tente de novo.
+Não foi possível falar com o servidor ().
+Não foi possível gravar as configurações ().
+Não foi possível ler a chave do chaveiro do sistema. Detalhe:
+Não foi possível ler as configurações salvas ().
+Não foi possível ler as configurações salvas:
+Não foi possível ler o cache:
+Não foi possível ler o exemplo.
+Não foi possível remover a chave do chaveiro do sistema. Detalhe:
+Não foi possível remover a regra.
+Não foi possível remover:
+Não foi possível restaurar o atalho original
+Não foi possível salvar a regra.
+Não foi possível salvar:
+Não foi possível selecionar o modelo. Tente novamente.
+Não foi possível solicitar a permissão. Tente novamente.
+Não foi possível trocar de modelo
+Não foi possível verificar as permissões. Tente novamente.
+Não foi possível verificar o estado do modelo
+Não foi possível voltar o atalho ao valor original
+Não suportado oficialmente
+Nível de log
+Número máximo de registros no histórico
+O Parrot é um fork do Handy, de CJ Pais. Obrigado por construir a base que tornou o Parrot possível.
+O chaveiro do sistema não respondeu a tempo. Se ele responder depois, a mudança é salva: abra esta tela de novo para conferir.
+O chaveiro do sistema recusou a chave, então nada foi salvo. Detalhe:
+O cofre de senhas do sistema não aceitou a chave, então nada foi salvo ().
+O cofre de senhas do sistema não respondeu (). Desbloqueie e tente de novo.
+O download falhou. Tente novamente.
+O fazer.ai reader precisa de algumas permissões para funcionar corretamente.
+O fazer.ai reader precisa de permissões de acessibilidade para funcionar corretamente.
+O fazer.ai reader é distribuído sob a licença MIT. Ele inclui o eSpeak NG e o pcaudiolib (GPL-3.0-or-later) e baixa o modelo de voz Kokoro (Apache-2.0).
+O fazer.ai reader é um fork do Parrot, de Rishi Khare, distribuído sob a licença MIT. Obrigado pelo app de leitura em voz alta sobre o qual este foi construído.
+O nome do modelo como o servidor o conhece, por exemplo qwen3:4b.
+O pagamento da assinatura não foi aprovado. Atualize o cartão em Gerenciar assinatura.
+O projeto do qual o fazer.ai reader derivou
+O projeto original do qual o Parrot derivou
+O servidor foi removido, mas uma chave ainda não pôde ser apagada do cofre de senhas do sistema. Clique em Remover servidor para tentar de novo.
+O servidor foi removido, mas uma chave não pôde ser apagada do cofre de senhas do sistema (). Clique em Remover servidor para tentar de novo.
+O servidor não devolveu um áudio WAV válido ().
+O servidor não devolveu áudio.
+O servidor não terminou em s.
+O servidor respondeu com o status .
+O serviço de pagamento não respondeu. Tente de novo em instantes.
+O tempo limite deve ser um número inteiro de a ms.
+O tempo limite precisa ficar entre 1 e segundos.
+O tempo limite precisa ser um número inteiro de 1 a 600.
+O teste falhou:
+O texto lido em voz alta é enviado para este servidor.
+O valor de "" não é válido.
+Olá! Este é um teste da voz remota.
+Onde ficam os arquivos de log
+Opcional. Fica guardada no chaveiro do sistema e não é mostrada de novo.
+Opcional. Fica guardada no cofre de senhas do sistema e não é exibida de novo.
+Opcional. Objeto JSON adicionado a cada requisição, para opções específicas do servidor.
+Opcional. Sotaque, tom ou estilo, para modelos que aceitam instrução.
+Os atalhos de teclado eram incompatíveis e voltaram ao padrão
+Os campos extras não são um JSON válido ().
+Os campos extras precisam ser um objeto JSON válido.
+Os campos extras precisam ser um objeto JSON.
+Os minutos deste mês acabaram. Assine um plano ou troque para a voz local.
+Os minutos deste mês acabaram. Eles voltam em .
+Os minutos deste período acabaram.
+Os trechos que o modelo já reescreveu ficam guardados neste computador. Quando você lê o mesmo texto de novo, o fazer.ai reader usa o que está guardado e não chama o modelo outra vez.
+Ouvir o tema de som (toca o início e depois o fim)
+Para começar, escolha um modelo de voz
+Pasta de dados do app
+Pasta de logs
+Pausar ou retomar a reprodução de voz.
+Permissões de acessibilidade necessárias
+Por http, a chave só pode ir para este computador. Use https.
+Posição da sobreposição
+Precisa ser a mesma do servidor. A OpenAI e a maioria dos servidores usam 24000.
+Preencha a URL base, o modelo e a voz.
+Preencha a URL base.
+Preencha a voz.
+Preencha o modelo.
+Pressione as teclas...
+Pressione para ler em voz alta
+Prompt de sistema
+Prontos para usar
+Pré-processamento com LLM
+Pré-processar com LLM
+Reaproveita as reescritas de leituras anteriores. O que tem mais de 30 dias é apagado, e o cache não passa de 50 MB.
+Reescreve cada trecho com o modelo configurado antes da leitura.
+Remover as configurações do servidor remoto, incluindo a chave salva?
+Remover dos salvos
+Remover servidor remoto
+Resposta inicial rápida
+Roda no seu computador. Deixe o aberto para usar.
+Sair da conta
+Sair da conta da fazer.ai neste computador? A voz local volta a ser usada.
+Salvo. O servidor já aparece nos seus modelos.
+Selecionar dispositivo de saída...
+Selecionar período de retenção...
+Selecione o dispositivo de saída de áudio do feedback sonoro
+Selecione o idioma da síntese de voz.
+Selecione outro texto durante a leitura. Ao começar o último trecho, o app verifica a seleção e lê o novo texto em seguida.
+Selecione qualquer texto
+Selecione um modelo de voz ou baixe outros modelos.
+Selecione um texto e depois pressione o atalho.
+Selecione uma opção...
+Sem conexão com a fazer.ai. Confira a internet e tente de novo.
+Servidor compatível com a OpenAI
+Servidor remoto removido.
+Seus minutos vêm do crédito da comunidade.
+Seus minutos vêm do plano da sua conta.
+Seus minutos vêm do plano pago.
+Sintetiza um primeiro trecho mais curto para a fala começar antes, depois usa trechos maiores.
+Sua assinatura termina em .
+Sua assinatura termina no fim do período pago.
+Sua conta ainda não tem minutos. Assine para usar a voz da fazer.ai.
+Sua conta da fazer.ai está conectada. Pode voltar ao fazer.ai reader.
+Sua sessão expirou. Entre de novo em Modelos, Voz da fazer.ai.
+Sua sessão expirou. Entre de novo para continuar usando a voz da fazer.ai.
+Suporta apenas este idioma
+Suporta vários idiomas
+Taxa de amostragem do PCM (Hz)
+Tem certeza de que deseja excluir ? Você precisará baixá-lo novamente para usá-lo.
+Tema de som
+Tempo limite (ms)
+Tempo limite (segundos)
+Tentar de novo
+Tocar um som quando a fala começar e terminar
+Todos os idiomas
+Troque o modelo por um que você baixou no .
+URL base inválida ().
+Um endpoint compatível com a API da OpenAI. O caminho /chat/completions é acrescentado a ele.
+Um salvamento anterior ainda espera o chaveiro do sistema, então nada mudou. Tente de novo.
+Uma chave antiga ainda está no cofre de senhas do sistema. O fazer.ai reader tenta apagá-la de novo sempre que esta tela abre.
+Uma chave de API só pode ir por http sem criptografia para este computador. Use https para um servidor remoto.
+Uma voz mais natural, lida nos servidores da fazer.ai com os minutos da sua conta. O texto selecionado só sai do computador enquanto esta voz estiver em uso.
+Usar esta voz
+Usar o idioma do sistema
+Use um servidor de voz que implementa /v1/audio/speech, neste computador ou na internet.
+Veja o código-fonte e contribua
+Velocidade da fala
+Velocidade de reprodução da voz sintetizada.
+Ver no GitHub
+Verificar automaticamente novas versões do fazer.ai reader
+Verificação de atualizações desativada
+Versão atual do fazer.ai reader
+Você digitou a chave antes de informar uma URL base válida. Confirme o uso da chave com o servidor atual antes de salvar.
+Você digitou a chave antes de informar uma URL base válida. Confirme o uso da chave com o servidor atual.
+Você já tem uma assinatura. Use Gerenciar assinatura.
+Voz da fazer.ai
+Voz de um servidor compatível com a OpenAI
+Voz hospedada da sua conta da fazer.ai
+WAV (arquivo inteiro)
+de minutos usados
+fazer ponto ai
+é o seu modelo ativo. Ao excluí-lo, a leitura para até você selecionar outro modelo. Tem certeza?

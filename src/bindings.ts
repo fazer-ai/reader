@@ -208,6 +208,14 @@ async changePtBrNormalizerSetting(enabled: boolean) : Promise<Result<null, strin
     else return { status: "error", error: e  as any };
 }
 },
+async changeForeignTextModeSetting(mode: ForeignTextMode) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("change_foreign_text_mode_setting", { mode }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 /**
  * Start key recording mode
  */
@@ -879,7 +887,11 @@ tts_continue_with_selection?: boolean;
  * Spell out money, numbers, dates, ids and acronyms before a pt-BR
  * voice reads them (see `pt_br_normalizer`).
  */
-pt_br_normalizer_enabled?: boolean; llm_preprocess?: LlmPreprocessSettings; 
+pt_br_normalizer_enabled?: boolean; 
+/**
+ * How a pt-BR voice reads an English passage (see `foreign_text`).
+ */
+foreign_text_mode?: ForeignTextMode; llm_preprocess?: LlmPreprocessSettings; 
 /**
  * Keep LLM preprocessing results on disk, so reading the same text
  * again does not call the LLM (see `preprocess::cache`).
@@ -917,6 +929,18 @@ export type EngineType = "Kokoro" | "Piper" | "OpenAiCompatible" |
  * The fazer.ai hosted voice, through the signed-in account.
  */
 "FazerAiHosted"
+/**
+ * How a pt-BR voice reads an English passage.
+ */
+export type ForeignTextMode = 
+/**
+ * An English voice of the same gender reads it.
+ */
+"english_voice" | 
+/**
+ * The chosen voice reads it with English pronunciation (and its accent).
+ */
+"same_voice"
 export type HistoryEntry = { id: number; file_name: string; timestamp: number; saved: boolean; title: string; transcription_text: string }
 export type HistoryRetentionPeriod = "never" | "preserve_limit" | "days_3" | "weeks_2" | "months_3"
 /**
@@ -975,7 +999,11 @@ filename: string;
 /**
  * Approximate file size in MB (used for progress display).
  */
-size_mb: number }
+size_mb: number; 
+/**
+ * Lowercase hex SHA-256 the downloaded file must have, when known.
+ */
+sha256?: string | null }
 export type ModelInfo = { id: string; name: string; description: string; filename: string; url: string | null; size_mb: number; is_downloaded: boolean; is_downloading: boolean; partial_size: number; is_directory: boolean; engine_type: EngineType; accuracy_score: number; speed_score: number; is_recommended: boolean; supported_languages: string[]; is_custom: boolean; 
 /**
  * For models that consist of multiple individual files rather than a single

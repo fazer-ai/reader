@@ -12,6 +12,7 @@ import { Input } from "../../ui/Input";
 import { SettingsGroup } from "../../ui/SettingsGroup";
 import { trimTerm } from "@/lib/utils/pronunciationTerms";
 import { PtBrNormalizer } from "../PtBrNormalizer";
+import { ForeignTextMode } from "../ForeignTextMode";
 
 interface Draft {
   term: string;
@@ -255,6 +256,7 @@ export const PronunciationSettings: React.FC = () => {
     <div className="max-w-3xl w-full mx-auto space-y-6">
       <SettingsGroup title={t("settings.pronunciation.ptBr.group")}>
         <PtBrNormalizer descriptionMode="inline" grouped={true} />
+        <ForeignTextMode descriptionMode="inline" grouped={true} />
       </SettingsGroup>
 
       <SettingsGroup

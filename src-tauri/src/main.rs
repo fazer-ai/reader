@@ -9,5 +9,11 @@ fn main() {
         std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
     }
 
+    // Release smoke test: read one sentence headlessly and exit
+    // (src-tauri/src/smoke.rs).
+    if let Some(code) = parrot_app_lib::smoke::from_env() {
+        std::process::exit(code);
+    }
+
     parrot_app_lib::run()
 }

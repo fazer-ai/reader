@@ -16,6 +16,7 @@ import {
   findApp,
   findResources,
   isMacArtifact,
+  macApp,
   parseArgs,
   parseSums,
   tarExtract,
@@ -391,6 +392,24 @@ describe("macOS signature", () => {
     expect(findApp(app)).toBe(app);
     mkdirSync(join(dir, "other.app"));
     expect(findApp(dir)).toBeNull();
+  });
+
+  // The updater strips the first path component of every member, so a
+  // second root would land inside the installed app, outside its seal.
+  test("the updater archive holds the .app and nothing else", () => {
+    const dir = mkdtempSync(join(tmpdir(), "verify-app-"));
+    dirs.push(dir);
+    mkdirSync(join(dir, "fazer.ai reader.app", "Contents"), {
+      recursive: true,
+    });
+    const archive = "fazer.ai reader.app.tar.gz";
+    expect(macApp(archive, dir)).toBe(join(dir, "fazer.ai reader.app"));
+    mkdirSync(join(dir, "extra", "Contents", "Resources"), { recursive: true });
+    expect(() => macApp(archive, dir)).toThrow(/must hold only the .app/);
+    // A .dmg links /Applications next to the app.
+    expect(macApp("fazer.ai reader.dmg", dir)).toBe(
+      join(dir, "fazer.ai reader.app"),
+    );
   });
 
   // codesign's answer for the 0.1.2 bundle: only the linker's signature on

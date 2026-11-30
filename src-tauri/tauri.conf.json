@@ -53,7 +53,7 @@
       "signingIdentity": "-",
       "files": {},
       "hardenedRuntime": true,
-      "minimumSystemVersion": "10.13",
+      "minimumSystemVersion": "13.0",
       "entitlements": "Entitlements.plist"
     },
     "linux": {

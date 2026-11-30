@@ -1,0 +1,8 @@
+{
+  "version": "1.23.2",
+  "url": "https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/1.23.2/microsoft.ml.onnxruntime.1.23.2.nupkg",
+  "sha256": "25fe172f7fcdf34f2b5b02c8b997f6b88abc282956849d4af4335af23d0c4e4a",
+  "member": "runtimes/osx-x64/native/libonnxruntime.dylib",
+  "installName": "@rpath/libonnxruntime.1.23.2.dylib",
+  "minimumMacos": "13.4"
+}

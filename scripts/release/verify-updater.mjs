@@ -46,6 +46,10 @@ export const PLATFORM_ASSETS = {
     pattern: /_aarch64\.app\.tar\.gz$/,
     installer: "macOS app archive",
   },
+  "darwin-x86_64": {
+    pattern: /_x86_64\.app\.tar\.gz$/,
+    installer: "macOS app archive",
+  },
   "linux-x86_64": { pattern: /_amd64\.AppImage$/, installer: "AppImage" },
   "linux-aarch64": { pattern: /_aarch64\.AppImage$/, installer: "AppImage" },
   "windows-x86_64": { pattern: /_x64-setup\.exe$/, installer: "NSIS setup" },

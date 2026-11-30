@@ -5,6 +5,7 @@ import { dirname, join, relative, resolve } from "node:path";
 import {
   generate,
   isMpl,
+  onnxRuntimeFor,
   onnxRuntimeVersion,
   shippedCrates,
   type CratePackage,
@@ -13,6 +14,7 @@ import {
 const root = resolve(import.meta.dir, "../..");
 const RELEASE_TARGETS = [
   "aarch64-apple-darwin",
+  "x86_64-apple-darwin",
   "x86_64-unknown-linux-gnu",
   "aarch64-unknown-linux-gnu",
   "x86_64-pc-windows-msvc",
@@ -85,6 +87,23 @@ describe("third-party notices", () => {
     expect(onnxRuntimeVersion(table, "riscv64gc-unknown-linux-gnu")).toBeNull();
   });
 
+  // ort-sys has no prebuilt ONNX Runtime for Intel Macs: that build links
+  // Microsoft's own library, pinned in scripts/ci/onnxruntime-macos-x64.json.
+  test("the Intel Mac build names the ONNX Runtime it links dynamically", () => {
+    const table =
+      "none\taarch64-apple-darwin\thttps://cdn/ms@1.23.2/a.tar.lzma2\tef";
+    expect(onnxRuntimeFor(table, "aarch64-apple-darwin")).toEqual({
+      version: "1.23.2",
+      linking: "static",
+    });
+    expect(onnxRuntimeFor(table, "x86_64-apple-darwin")).toEqual({
+      version: "1.23.2",
+      linking: "dynamic",
+      package: "Microsoft.ML.OnnxRuntime 1.23.2 from NuGet",
+    });
+    expect(onnxRuntimeFor(table, "riscv64gc-unknown-linux-gnu")).toBeNull();
+  });
+
   test("an MPL-only crate is listed, a dual-licensed one is not", () => {
     expect(isMpl("MPL-2.0")).toBe(true);
     expect(isMpl("MIT OR Apache-2.0 OR MPL-2.0")).toBe(false);
@@ -100,7 +119,11 @@ describe("third-party notices", () => {
         expect(text).toContain(`Generated for ${target}`);
         // The app's own MIT notice (Parrot and Handy), in full.
         expect(text).toContain(readFileSync(join(root, "LICENSE"), "utf8"));
-        expect(text).toMatch(/ONNX Runtime 1\.\d+\.\d+ \(statically linked/);
+        expect(text).toMatch(
+          target === "x86_64-apple-darwin"
+            ? /ONNX Runtime 1\.23\.2 \(dynamically linked, Microsoft\.ML\.OnnxRuntime 1\.23\.2 from NuGet/
+            : /ONNX Runtime 1\.\d+\.\d+ \(statically linked/,
+        );
         expect(text).toContain("Copyright (c) Microsoft Corporation");
         expect(text).toContain("THIRD PARTY SOFTWARE NOTICES AND INFORMATION");
         expect(text).toMatch(

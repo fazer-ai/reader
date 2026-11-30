@@ -37,3 +37,6 @@ blob-report/
 
 .direnv
 .envrc
+
+# ONNX Runtime for the Intel Mac build (scripts/ci/onnxruntime-macos-x64.ts)
+/src-tauri/onnxruntime/

@@ -109,6 +109,37 @@ export function onnxRuntimeVersion(
   return null;
 }
 
+export type OnnxRuntimeLink =
+  | { version: string; linking: "static" }
+  | { version: string; linking: "dynamic"; package: string };
+
+/** Targets ort-sys has no prebuilt ONNX Runtime for, whose build links
+ *  Microsoft's library from a pinned package instead. */
+const DYNAMIC_ONNX_RUNTIME: Record<string, string> = {
+  "x86_64-apple-darwin": "../ci/onnxruntime-macos-x64.json",
+};
+
+/** The ONNX Runtime the app links for `target`: the prebuilt one ort-sys
+ *  links statically, or the pinned library a target without one ships. */
+export function onnxRuntimeFor(
+  distTable: string,
+  target: string,
+): OnnxRuntimeLink | null {
+  const pinFile = DYNAMIC_ONNX_RUNTIME[target];
+  if (pinFile) {
+    const pin = JSON.parse(
+      readFileSync(join(import.meta.dir, pinFile), "utf8"),
+    ) as { version: string };
+    return {
+      version: pin.version,
+      linking: "dynamic",
+      package: `Microsoft.ML.OnnxRuntime ${pin.version} from NuGet`,
+    };
+  }
+  const version = onnxRuntimeVersion(distTable, target);
+  return version ? { version, linking: "static" } : null;
+}
+
 export function isMpl(license: string | null): boolean {
   return !!license && /MPL-2\.0/.test(license) && !/\bOR\b/.test(license);
 }
@@ -224,11 +255,13 @@ export function generate(target: string): string {
   let onnx = "";
   if (ortSys) {
     const dist = join(dirname(ortSys.manifest_path), "build/download/dist.txt");
-    const version = existsSync(dist)
-      ? onnxRuntimeVersion(readFileSync(dist, "utf8"), target)
-      : null;
-    if (!version)
+    const linked = onnxRuntimeFor(
+      existsSync(dist) ? readFileSync(dist, "utf8") : "",
+      target,
+    );
+    if (!linked)
       throw new Error(`ort-sys links no prebuilt ONNX Runtime for ${target}`);
+    const version = linked.version;
     const dir = join(root, "licenses/onnxruntime", version);
     if (!existsSync(join(dir, "LICENSE"))) {
       throw new Error(
@@ -237,7 +270,9 @@ export function generate(target: string): string {
     }
     onnx =
       section(
-        `ONNX Runtime ${version} (statically linked through ort-sys ${ortSys.version})`,
+        linked.linking === "static"
+          ? `ONNX Runtime ${version} (statically linked through ort-sys ${ortSys.version})`
+          : `ONNX Runtime ${version} (dynamically linked, ${linked.package}, in Contents/Frameworks)`,
       ) +
       readFileSync(join(dir, "SOURCE.txt"), "utf8") +
       "\n" +

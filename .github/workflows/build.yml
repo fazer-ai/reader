@@ -403,9 +403,9 @@ jobs:
         run: |
           set -euo pipefail
           # Bottles for the oldest macOS the app supports (Ventura, 13), not
-          # the runner's own: on macos-latest those are built for macOS 26
-          # and do not load on anything older (verify-bundle checks it). The
-          # brew on the runner no longer pours Ventura bottles, so they are
+          # the runner's own: on macos-latest those are built for macOS 26,
+          # newer than the minimum the app declares (verify-bundle checks it).
+          # The brew on the runner no longer pours Ventura bottles, so they are
           # fetched straight from the formula's bottle table, checked against
           # its SHA-256 and unpacked into a Cellar of their own.
           case "$(uname -m)" in

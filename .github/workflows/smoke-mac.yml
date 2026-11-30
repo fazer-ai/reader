@@ -1,9 +1,9 @@
 name: "Mac reading smoke test"
 
-# Reads a sentence aloud with the app's own binaries, on the oldest macOS the
-# macOS GitHub still offers (15, older than the build runners) and on an
-# Intel Mac, from a published release or from the
-# artifacts of a Build Test run. Mounts the DMG, runs the packaged eSpeak NG,
+# Reads a sentence aloud with the app's own binaries, on the oldest Apple
+# Silicon macOS GitHub still offers (15, older than the build runners) and on
+# an Intel Mac, from a published release or from the artifacts of a Build
+# Test run. Mounts the DMG, runs the packaged eSpeak NG,
 # then has the packaged executable synthesize with Kokoro headlessly
 # (--smoke-synthesize, src-tauri/src/smoke.rs) and checks the WAV. No window
 # opens.
@@ -11,7 +11,7 @@ on:
   # TEMPORARY, removed before merge: a new workflow cannot be dispatched
   # until it is on the default branch.
   push:
-    branches: [ci/mac-smoke]
+    branches: [ci/mac-smoke-paused]
   workflow_dispatch:
     inputs:
       version:
@@ -116,7 +116,10 @@ jobs:
           set -euo pipefail
           EXE="$(find "$APP/Contents/MacOS" -type f -perm +111 | head -1)"
           OUT="$RUNNER_TEMP/smoke.wav"
-          "$EXE" --smoke-synthesize --model "$RUNNER_TEMP/kokoro" --out "$OUT"
+          # A build without the headless mode would open its window and never
+          # return: give up after two minutes.
+          perl -e 'alarm shift; exec @ARGV' 120 \
+            "$EXE" --smoke-synthesize --model "$RUNNER_TEMP/kokoro" --out "$OUT"
           test -s "$OUT"
           afinfo "$OUT"
 

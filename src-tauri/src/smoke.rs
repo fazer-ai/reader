@@ -101,7 +101,10 @@ pub fn check_audio(samples: &[f32], rate: u32) -> Result<(), String> {
     }
     let peak = samples.iter().fold(0.0_f32, |m, s| m.max(s.abs()));
     if peak < 0.01 {
-        return Err(format!("{} samples of silence (peak {peak})", samples.len()));
+        return Err(format!(
+            "{} samples of silence (peak {peak})",
+            samples.len()
+        ));
     }
     Ok(())
 }
@@ -173,7 +176,9 @@ mod tests {
 
     #[test]
     fn only_the_smoke_flag_starts_a_headless_synthesis() {
-        assert!(requested(&args(&["app", FLAG, "--model", "m", "--out", "o.wav"])));
+        assert!(requested(&args(&[
+            "app", FLAG, "--model", "m", "--out", "o.wav"
+        ])));
         assert!(!requested(&args(&["app"])));
         assert!(!requested(&args(&["app", "--start-hidden"])));
         // Only as the first argument, so a launcher's flags never trigger it.
@@ -183,7 +188,15 @@ mod tests {
     #[test]
     fn reads_the_model_the_output_and_optional_voice_and_text() {
         let parsed = parse(&args(&[
-            "app", FLAG, "--model", "/m", "--out", "/o.wav", "--voice", "pm_alex", "--text",
+            "app",
+            FLAG,
+            "--model",
+            "/m",
+            "--out",
+            "/o.wav",
+            "--voice",
+            "pm_alex",
+            "--text",
             "Olá, mundo.",
         ]))
         .unwrap();
@@ -197,7 +210,10 @@ mod tests {
         assert!(parse(&args(&["app", FLAG, "--out", "/o.wav"])).is_err());
         assert!(parse(&args(&["app", FLAG, "--model", "/m"])).is_err());
         assert!(parse(&args(&["app", FLAG, "--model"])).is_err());
-        assert!(parse(&args(&["app", FLAG, "--model", "/m", "--out", "/o", "--bogus", "x"])).is_err());
+        assert!(parse(&args(&[
+            "app", FLAG, "--model", "/m", "--out", "/o", "--bogus", "x"
+        ]))
+        .is_err());
     }
 
     // The packaged layout: Contents/MacOS/<exe> and
@@ -214,8 +230,14 @@ mod tests {
         let (bin, data) = bundled_espeak(&exe);
         let found = (bin.clone(), data.clone());
         std::fs::remove_dir_all(&dir).unwrap();
-        assert_eq!(found.0, Some(app.join("Resources/resources/espeak-ng/espeak-ng")));
-        assert_eq!(found.1, Some(app.join("Resources/resources/espeak-ng-data")));
+        assert_eq!(
+            found.0,
+            Some(app.join("Resources/resources/espeak-ng/espeak-ng"))
+        );
+        assert_eq!(
+            found.1,
+            Some(app.join("Resources/resources/espeak-ng-data"))
+        );
     }
 
     #[test]

@@ -77,7 +77,7 @@ The tar is packed reproducibly (`scripts/ci/pack-sources.ts`) before any notice 
 
 ## Minimum macOS
 
-The app supports macOS 13 (Ventura) on Apple Silicon and 13.4 on Intel. eSpeak NG and pcaudiolib come from Homebrew's Ventura bottles (`arm64_ventura`, `ventura`), not from the runner's own: on `macos-latest` those are built for macOS 26 and do not load on anything older, which is what 0.1.0 to 0.1.3 shipped. `verify-bundle.ts` refuses a .app with any binary whose minimum macOS (LC_BUILD_VERSION) is newer than its `LSMinimumSystemVersion`.
+The app supports macOS 13 (Ventura) on Apple Silicon and 13.4 on Intel. eSpeak NG and pcaudiolib come from Homebrew's Ventura bottles (`arm64_ventura`, `ventura`), not from the runner's own: on `macos-latest` those are built for macOS 26, so the app would declare a minimum its own binaries do not promise (0.1.0 to 0.1.3 shipped them; their eSpeak NG still ran on macOS 15 in the smoke test, since dyld does not refuse a newer `minos` by itself, only a missing symbol). `verify-bundle.ts` refuses a .app with any binary whose minimum macOS (LC_BUILD_VERSION) is newer than its `LSMinimumSystemVersion`.
 
 ## Intel Macs
 

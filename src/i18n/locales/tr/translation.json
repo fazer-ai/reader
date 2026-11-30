@@ -341,7 +341,9 @@
       "normalizer": {
         "group": "Sayılar ve tarihler",
         "title": "Okuma için yazıyla yaz",
-        "description": "Okumadan önce tutarları, sayıları, tarihleri, saatleri, birimleri, kısaltmaları ve adresleri söylendiği gibi yazar ({{languages}} bölümlerinde). LLM anahtarı olmadan çalışır."
+        "description": "Okumadan önce tutarları, sayıları, tarihleri, saatleri, birimleri, kısaltmaları ve adresleri söylendiği gibi yazar (desteklenen dillerde). LLM anahtarı olmadan çalışır.",
+        "supported": "Desteklenen diller: {{languages}}.",
+        "supportedLabel": "Desteklenen diller"
       }
     },
     "preprocess": {

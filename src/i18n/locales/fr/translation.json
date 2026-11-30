@@ -341,7 +341,9 @@
       "normalizer": {
         "group": "Nombres et dates",
         "title": "Écrire en toutes lettres pour la lecture",
-        "description": "Avant la lecture, écrit les montants, nombres, dates, heures, unités, sigles et adresses comme on les prononce, dans les passages en {{languages}}. Fonctionne sans clé de LLM."
+        "description": "Avant la lecture, écrit les montants, nombres, dates, heures, unités, sigles et adresses comme on les prononce, dans les langues prises en charge. Fonctionne sans clé de LLM.",
+        "supported": "Langues prises en charge : {{languages}}.",
+        "supportedLabel": "Langues prises en charge"
       }
     },
     "preprocess": {

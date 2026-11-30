@@ -341,7 +341,9 @@
       "normalizer": {
         "group": "Liczby i daty",
         "title": "Zapisuj słownie do czytania",
-        "description": "Przed czytaniem zapisuje kwoty, liczby, daty, godziny, jednostki, skróty i adresy tak, jak się je wymawia, we fragmentach w językach: {{languages}}. Działa bez klucza LLM."
+        "description": "Przed czytaniem zapisuje kwoty, liczby, daty, godziny, jednostki, skróty i adresy tak, jak się je wymawia, w obsługiwanych językach. Działa bez klucza LLM.",
+        "supported": "Obsługiwane języki: {{languages}}.",
+        "supportedLabel": "Obsługiwane języki"
       }
     },
     "preprocess": {

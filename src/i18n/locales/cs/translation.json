@@ -341,7 +341,9 @@
       "normalizer": {
         "group": "Čísla a data",
         "title": "Vypsat slovy pro čtení",
-        "description": "Před čtením vypíše částky, čísla, data, časy, jednotky, zkratky a adresy tak, jak se vyslovují, v pasážích v jazycích: {{languages}}. Funguje bez klíče LLM."
+        "description": "Před čtením vypíše částky, čísla, data, časy, jednotky, zkratky a adresy tak, jak se vyslovují, v podporovaných jazycích. Funguje bez klíče LLM.",
+        "supported": "Podporované jazyky: {{languages}}.",
+        "supportedLabel": "Podporované jazyky"
       }
     },
     "preprocess": {

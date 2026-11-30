@@ -341,7 +341,9 @@
       "normalizer": {
         "group": "数字と日付",
         "title": "読み上げ用に書き換える",
-        "description": "読み上げの前に、金額、数字、日付、時刻、単位、略語、住所を話すとおりの形に書き換えます（{{languages}}の部分）。LLMのキーは不要です。"
+        "description": "読み上げの前に、金額、数字、日付、時刻、単位、略語、住所を話すとおりの形に書き換えます（対応言語のみ）。LLMのキーは不要です。",
+        "supported": "対応言語：{{languages}}。",
+        "supportedLabel": "対応言語"
       }
     },
     "preprocess": {

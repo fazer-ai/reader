@@ -341,7 +341,9 @@
       "normalizer": {
         "group": "数字和日期",
         "title": "朗读前写成文字",
-        "description": "朗读前，把金额、数字、日期、时间、单位、缩写和地址写成说出来的样子（{{languages}}的段落）。无需 LLM 密钥。"
+        "description": "朗读前，把金额、数字、日期、时间、单位、缩写和地址写成说出来的样子（仅限支持的语言）。无需 LLM 密钥。",
+        "supported": "支持的语言：{{languages}}。",
+        "supportedLabel": "支持的语言"
       }
     },
     "preprocess": {

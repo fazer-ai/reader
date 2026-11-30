@@ -341,7 +341,9 @@
       "normalizer": {
         "group": "Zahlen und Daten",
         "title": "Für das Vorlesen ausschreiben",
-        "description": "Schreibt vor dem Vorlesen Beträge, Zahlen, Daten, Uhrzeiten, Einheiten, Abkürzungen und Adressen so aus, wie man sie spricht, in Abschnitten auf {{languages}}. Funktioniert ohne LLM-Schlüssel."
+        "description": "Schreibt vor dem Vorlesen Beträge, Zahlen, Daten, Uhrzeiten, Einheiten, Abkürzungen und Adressen so aus, wie man sie spricht, in den unterstützten Sprachen. Funktioniert ohne LLM-Schlüssel.",
+        "supported": "Unterstützte Sprachen: {{languages}}.",
+        "supportedLabel": "Unterstützte Sprachen"
       }
     },
     "preprocess": {

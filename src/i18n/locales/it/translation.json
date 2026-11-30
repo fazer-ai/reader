@@ -341,7 +341,9 @@
       "normalizer": {
         "group": "Numeri e date",
         "title": "Scrivere in lettere per la lettura",
-        "description": "Prima della lettura, scrive importi, numeri, date, orari, unità, sigle e indirizzi come si pronunciano, nei passaggi in {{languages}}. Funziona senza chiave LLM."
+        "description": "Prima della lettura, scrive importi, numeri, date, orari, unità, sigle e indirizzi come si pronunciano, nelle lingue supportate. Funziona senza chiave LLM.",
+        "supported": "Lingue supportate: {{languages}}.",
+        "supportedLabel": "Lingue supportate"
       }
     },
     "preprocess": {

@@ -341,7 +341,9 @@
       "normalizer": {
         "group": "Số và ngày",
         "title": "Viết thành chữ để đọc",
-        "description": "Trước khi đọc, viết số tiền, số, ngày, giờ, đơn vị, từ viết tắt và địa chỉ theo cách nói, trong các đoạn bằng {{languages}}. Hoạt động không cần khóa LLM."
+        "description": "Trước khi đọc, viết số tiền, số, ngày, giờ, đơn vị, từ viết tắt và địa chỉ theo cách nói, trong các ngôn ngữ được hỗ trợ. Hoạt động không cần khóa LLM.",
+        "supported": "Ngôn ngữ được hỗ trợ: {{languages}}.",
+        "supportedLabel": "Ngôn ngữ được hỗ trợ"
       }
     },
     "preprocess": {

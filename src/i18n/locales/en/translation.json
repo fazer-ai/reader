@@ -341,7 +341,9 @@
       "normalizer": {
         "group": "Numbers and dates",
         "title": "Spell out for reading",
-        "description": "Before reading, writes out amounts, numbers, dates, times, units, acronyms and addresses the way they are spoken, in passages in {{languages}}. Works without an LLM key."
+        "description": "Before reading, writes out amounts, numbers, dates, times, units, acronyms and addresses the way they are spoken, in the supported languages. Works without an LLM key.",
+        "supported": "Supported languages: {{languages}}.",
+        "supportedLabel": "Supported languages"
       }
     },
     "preprocess": {

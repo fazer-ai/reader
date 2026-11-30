@@ -341,7 +341,9 @@
       "normalizer": {
         "group": "Números y fechas",
         "title": "Escribir con letras para la lectura",
-        "description": "Antes de leer, escribe importes, números, fechas, horas, unidades, siglas y direcciones tal como se dicen, en los fragmentos en {{languages}}. Funciona sin clave de LLM."
+        "description": "Antes de leer, escribe importes, números, fechas, horas, unidades, siglas y direcciones tal como se dicen, en los idiomas compatibles. Funciona sin clave de LLM.",
+        "supported": "Idiomas compatibles: {{languages}}.",
+        "supportedLabel": "Idiomas compatibles"
       }
     },
     "preprocess": {

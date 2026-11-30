@@ -9,6 +9,8 @@ interface ToggleSwitchProps {
   label: string;
   description: string;
   descriptionMode?: "inline" | "tooltip";
+  info?: string;
+  infoLabel?: string;
   grouped?: boolean;
   tooltipPosition?: "top" | "bottom";
 }
@@ -21,6 +23,8 @@ export const ToggleSwitch: React.FC<ToggleSwitchProps> = ({
   label,
   description,
   descriptionMode = "tooltip",
+  info,
+  infoLabel,
   grouped = false,
   tooltipPosition = "top",
 }) => {
@@ -33,6 +37,8 @@ export const ToggleSwitch: React.FC<ToggleSwitchProps> = ({
       title={label}
       description={description}
       descriptionMode={descriptionMode}
+      info={info}
+      infoLabel={infoLabel}
       grouped={grouped}
       disabled={disabled}
       tooltipPosition={tooltipPosition}

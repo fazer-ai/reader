@@ -341,7 +341,9 @@
       "normalizer": {
         "group": "Números e datas",
         "title": "Escrever por extenso para a leitura",
-        "description": "Antes da leitura, escreve valores, números, datas, horas, unidades, siglas e endereços do jeito que são falados, nos trechos em {{languages}}. Funciona sem chave de LLM."
+        "description": "Antes da leitura, escreve valores, números, datas, horas, unidades, siglas e endereços do jeito que são falados, nos idiomas com suporte. Funciona sem chave de LLM.",
+        "supported": "Idiomas com suporte: {{languages}}.",
+        "supportedLabel": "Idiomas com suporte"
       }
     },
     "preprocess": {

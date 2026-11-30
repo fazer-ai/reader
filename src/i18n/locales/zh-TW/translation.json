@@ -341,7 +341,9 @@
       "normalizer": {
         "group": "數字和日期",
         "title": "朗讀前寫成文字",
-        "description": "朗讀前，把金額、數字、日期、時間、單位、縮寫和地址寫成說出來的樣子（{{languages}}的段落）。不需要 LLM 金鑰。"
+        "description": "朗讀前，把金額、數字、日期、時間、單位、縮寫和地址寫成說出來的樣子（僅限支援的語言）。不需要 LLM 金鑰。",
+        "supported": "支援的語言：{{languages}}。",
+        "supportedLabel": "支援的語言"
       }
     },
     "preprocess": {

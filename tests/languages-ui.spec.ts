@@ -155,9 +155,18 @@ test.describe("Reading languages", () => {
     await expect(
       page.getByRole("heading", { name: /numbers and dates/i }),
     ).toBeVisible();
+    // The description names no language: the supported ones sit behind
+    // the info icon, so a new normalizer changes no sentence.
     await expect(
-      page.getByText(/in passages in Brazilian Portuguese/).first(),
+      page.getByText(/in the supported languages/).first(),
     ).toBeVisible();
-    await expect(page.getByText(/Brazilian Portuguese reading/)).toHaveCount(0);
+    await expect(page.getByText(/Brazilian Portuguese/)).toHaveCount(0);
+    await page
+      .getByRole("button", { name: "Supported languages" })
+      .first()
+      .hover();
+    await expect(
+      page.getByText("Supported languages: Brazilian Portuguese."),
+    ).toBeVisible();
   });
 });

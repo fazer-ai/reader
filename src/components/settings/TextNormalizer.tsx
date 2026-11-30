@@ -12,7 +12,9 @@ interface TextNormalizerProps {
 
 /**
  * Spell out money, numbers, dates and acronyms, passage by passage, in the
- * languages the app has a normalizer for.
+ * languages the app has a normalizer for. The description names none of
+ * them: the list sits behind the info icon, so a new normalizer changes no
+ * translated sentence.
  */
 export const TextNormalizer: React.FC<TextNormalizerProps> = React.memo(
   ({ descriptionMode = "inline", grouped = false }) => {
@@ -38,9 +40,15 @@ export const TextNormalizer: React.FC<TextNormalizerProps> = React.memo(
         onChange={(value) => updateSetting("text_normalizer_enabled", value)}
         isUpdating={isUpdating("text_normalizer_enabled")}
         label={t("settings.pronunciation.normalizer.title")}
-        description={t("settings.pronunciation.normalizer.description", {
-          languages: names,
-        })}
+        description={t("settings.pronunciation.normalizer.description")}
+        info={
+          names
+            ? t("settings.pronunciation.normalizer.supported", {
+                languages: names,
+              })
+            : undefined
+        }
+        infoLabel={t("settings.pronunciation.normalizer.supportedLabel")}
         descriptionMode={descriptionMode}
         grouped={grouped}
       />

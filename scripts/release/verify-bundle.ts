@@ -69,6 +69,84 @@ function spawn(cmd: string[], cwd?: string) {
   );
 }
 
+/** Whether `artifact` is a macOS bundle or carries one. */
+export function isMacArtifact(artifact: string): boolean {
+  return /\.(app|dmg|app\.tar\.gz)\/?$/.test(artifact);
+}
+
+/** The .app in an unpacked macOS artifact: `dir` itself, or a .app directly
+ *  in it (the root of a .dmg or of the updater archive). */
+export function findApp(dir: string): string | null {
+  if (dir.replace(/\/+$/, "").endsWith(".app")) return dir;
+  const apps = readdirSync(dir).filter(
+    (entry) =>
+      entry.endsWith(".app") && lstatSync(join(dir, entry)).isDirectory(),
+  );
+  return apps.length === 1 ? join(dir, apps[0]) : null;
+}
+
+/** The .app in an unpacked macOS artifact. The updater installs every
+ *  member of its archive under the app (it strips the first path
+ *  component), so that archive must hold the .app and nothing else. */
+export function macApp(artifact: string, dir: string): string {
+  const app = findApp(dir);
+  if (!app) throw new VerifyError(`no single .app found in ${artifact}`);
+  if (artifact.endsWith(".app.tar.gz")) {
+    const roots = readdirSync(dir);
+    check(
+      roots.length === 1,
+      `${artifact} holds ${roots.join(", ")}: the updater archive must hold only the .app`,
+    );
+    checkUpdaterMembers(artifact, basename(app));
+  }
+  return app;
+}
+
+/** Every member of the updater archive is the .app or under it, named as
+ *  the updater reads it: it drops the first path component, so a member
+ *  named `./x.app/Contents` would install `x.app/Contents` inside the app. */
+export function checkUpdaterMembers(archive: string, appName: string) {
+  const listed = Bun.spawnSync(["tar", "-tzf", resolve(archive)], {
+    stderr: "pipe",
+    stdout: "pipe",
+  });
+  check(
+    listed.exitCode === 0,
+    `tar -tzf ${archive} failed: ${listed.stderr.toString()}`,
+  );
+  const members = listed.stdout.toString().split("\n").filter(Boolean);
+  const stray = members.filter(
+    (m) => m !== appName && m !== `${appName}/` && !m.startsWith(`${appName}/`),
+  );
+  check(
+    members.length > 0 && stray.length === 0,
+    `${archive} has members outside ${appName}/: ${stray.slice(0, 3).join(", ")}`,
+  );
+}
+
+export type CodesignRunner = (cmd: string[]) => {
+  exitCode: number;
+  stderr: string;
+};
+
+const runCodesign: CodesignRunner = (cmd) => {
+  const result = Bun.spawnSync(cmd, { stderr: "pipe", stdout: "pipe" });
+  return { exitCode: result.exitCode ?? 1, stderr: result.stderr.toString() };
+};
+
+/** The .app's signature is valid and seals the whole bundle, nested code
+ *  included. */
+export function checkMacSignature(
+  app: string,
+  run: CodesignRunner = runCodesign,
+) {
+  const result = run(["codesign", "--verify", "--deep", "--strict", app]);
+  check(
+    result.exitCode === 0,
+    `${app} is not properly signed (codesign --verify --deep --strict): ${result.stderr.trim()}`,
+  );
+}
+
 /** The tar command that extracts `archive` into `out`. On Windows it is the
  *  system bsdtar: the GNU tar that Git Bash puts first on PATH reads a drive
  *  letter as a remote host in `-f D:\\...` and mangles `-C C:\\...` when a
@@ -347,8 +425,17 @@ if (import.meta.main) {
   const offline = process.env.VERIFY_BUNDLE_OFFLINE === "1";
   for (const artifact of args.artifacts) {
     const { dir, cleanup } = unpack(artifact);
+    let failed = false;
     try {
-      const resources = findResources(dir);
+      // On macOS, the signature is checked on the .app the person gets, and
+      // the resources are read from that same .app.
+      let root = dir;
+      if (isMacArtifact(artifact)) {
+        const app = macApp(artifact, dir);
+        checkMacSignature(app);
+        root = app;
+      }
+      const resources = findResources(root);
       if (!resources)
         throw new VerifyError(`no app resources found in ${artifact}`);
       await verifyResources(resources, {
@@ -364,11 +451,20 @@ if (import.meta.main) {
           appimageSources!.asset,
         );
       }
+    } catch (error) {
+      failed = true;
+      throw error;
     } finally {
-      cleanup();
+      // A failed detach must not hide why the artifact was refused.
+      try {
+        cleanup();
+      } catch (error) {
+        if (!failed) throw error;
+        console.error(`cleanup of ${artifact} failed: ${error}`);
+      }
     }
     console.log(
-      `${artifact}: notices, provenance, sources and espeak-ng verified`,
+      `${artifact}: notices, provenance, sources and espeak-ng verified${isMacArtifact(artifact) ? ", signature sealed" : ""}`,
     );
   }
 }

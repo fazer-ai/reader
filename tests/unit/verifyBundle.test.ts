@@ -12,7 +12,12 @@ import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
+  checkMacSignature,
+  findApp,
   findResources,
+  checkUpdaterMembers,
+  isMacArtifact,
+  macApp,
   parseArgs,
   parseSums,
   tarExtract,
@@ -361,5 +366,111 @@ describe("tarExtract", () => {
       "-C",
       "/tmp/out",
     ]);
+  });
+});
+
+describe("macOS signature", () => {
+  test("the .app, the .dmg and the updater archive are checked", () => {
+    expect(isMacArtifact("bundle/macos/fazer.ai reader.app")).toBe(true);
+    expect(isMacArtifact("bundle/macos/fazer.ai reader.app/")).toBe(true);
+    expect(isMacArtifact("bundle/dmg/fazer.ai reader_0.1.3_aarch64.dmg")).toBe(
+      true,
+    );
+    expect(isMacArtifact("bundle/macos/fazer.ai reader.app.tar.gz")).toBe(true);
+    expect(isMacArtifact("fazer.ai.reader_0.1.3_amd64.AppImage")).toBe(false);
+    expect(isMacArtifact("fazer.ai.reader_0.1.3_x64-setup.exe")).toBe(false);
+  });
+
+  test("finds the one .app at the root of a .dmg or an archive", () => {
+    const dir = mkdtempSync(join(tmpdir(), "verify-app-"));
+    dirs.push(dir);
+    mkdirSync(join(dir, "fazer.ai reader.app", "Contents"), {
+      recursive: true,
+    });
+    symlinkSync("/Applications", join(dir, "Applications"));
+    expect(findApp(dir)).toBe(join(dir, "fazer.ai reader.app"));
+    const app = join(dir, "fazer.ai reader.app");
+    expect(findApp(app)).toBe(app);
+    mkdirSync(join(dir, "other.app"));
+    expect(findApp(dir)).toBeNull();
+  });
+
+  // The updater strips the first path component of every member, so a
+  // second root would land inside the installed app, outside its seal.
+  test("the updater archive holds the .app and nothing else", () => {
+    const dir = mkdtempSync(join(tmpdir(), "verify-app-"));
+    dirs.push(dir);
+    const staging = join(dir, "staging");
+    mkdirSync(join(staging, "fazer.ai reader.app", "Contents"), {
+      recursive: true,
+    });
+    const archive = join(dir, "fazer.ai reader.app.tar.gz");
+    const pack = (...members: string[]) =>
+      expect(
+        Bun.spawnSync(["tar", "-czf", archive, "-C", staging, ...members])
+          .exitCode,
+      ).toBe(0);
+    pack("fazer.ai reader.app");
+    const one = unpack(archive);
+    dirs.push(one.dir);
+    expect(macApp(archive, one.dir)).toBe(join(one.dir, "fazer.ai reader.app"));
+    mkdirSync(join(staging, "extra", "Contents", "Resources"), {
+      recursive: true,
+    });
+    pack("fazer.ai reader.app", "extra");
+    const two = unpack(archive);
+    dirs.push(two.dir);
+    expect(() => macApp(archive, two.dir)).toThrow(/must hold only the .app/);
+    // A .dmg links /Applications next to the app.
+    symlinkSync("/Applications", join(staging, "Applications"));
+    expect(macApp("fazer.ai reader.dmg", staging)).toBe(
+      join(staging, "fazer.ai reader.app"),
+    );
+  });
+
+  test("updater archive members are named the way the updater reads them", () => {
+    const dir = mkdtempSync(join(tmpdir(), "verify-tar-"));
+    dirs.push(dir);
+    const staging = join(dir, "staging");
+    mkdirSync(join(staging, "Reader.app", "Contents"), { recursive: true });
+    writeFileSync(join(staging, "Reader.app", "Contents", "Info.plist"), "x");
+    const good = join(dir, "good.app.tar.gz");
+    const dotted = join(dir, "dotted.app.tar.gz");
+    for (const [out, member] of [
+      [good, "Reader.app"],
+      [dotted, "./Reader.app"],
+    ]) {
+      const r = Bun.spawnSync(["tar", "-czf", out, "-C", staging, member]);
+      expect(r.exitCode).toBe(0);
+    }
+    expect(() => checkUpdaterMembers(good, "Reader.app")).not.toThrow();
+    expect(() => checkUpdaterMembers(dotted, "Reader.app")).toThrow(
+      /members outside Reader.app/,
+    );
+  });
+
+  // codesign's answer for the 0.1.2 bundle: only the linker's signature on
+  // the executable, nothing sealing the bundle.
+  test("a bundle the signature does not seal is refused", () => {
+    const calls: string[][] = [];
+    expect(() =>
+      checkMacSignature("x/fazer.ai reader.app", (cmd) => {
+        calls.push(cmd);
+        return {
+          exitCode: 1,
+          stderr:
+            "x/fazer.ai reader.app: code has no resources but signature indicates they must be present\n",
+        };
+      }),
+    ).toThrow(/code has no resources but signature indicates/);
+    expect(calls).toEqual([
+      ["codesign", "--verify", "--deep", "--strict", "x/fazer.ai reader.app"],
+    ]);
+    expect(() =>
+      checkMacSignature("x/fazer.ai reader.app", () => ({
+        exitCode: 0,
+        stderr: "",
+      })),
+    ).not.toThrow();
   });
 });

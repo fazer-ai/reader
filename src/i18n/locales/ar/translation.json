@@ -35,6 +35,12 @@
       "fazer-ai-voice": {
         "name": "fazer.ai voice",
         "description": "Hosted voice of your fazer.ai account"
+      },
+      "kokoro": {
+        "description": "سريع، مع أصوات بـ 9 لغات"
+      },
+      "canora-portuguese": {
+        "description": "البرتغالية البرازيلية، صوتان"
       }
     },
     "errors": {
@@ -96,19 +102,6 @@
     "howToUseTitle": "كيفية الاستخدام",
     "howToUseStep1": "حدد أي نص",
     "howToUseStep2": "اضغط <shortcut /> للقراءة بصوت عالٍ",
-    "modelSettings": {
-      "title": "إعدادات النموذج",
-      "noSettingsNeeded": "لا توجد إعدادات مطلوبة لهذا النموذج",
-      "kokoroVoice": {
-        "title": "Voice",
-        "description": "Select which Kokoro voice to use. Auto follows the language setting.",
-        "auto": "Auto (By Language)",
-        "searchPlaceholder": "Search voices...",
-        "loading": "Loading voices...",
-        "noResults": "No voices found",
-        "loadError": "Could not load available voices."
-      }
-    },
     "general": {
       "title": "عام",
       "shortcut": {
@@ -345,10 +338,10 @@
       "saveError": "Could not save the rule.",
       "removeError": "Could not remove the rule.",
       "listenError": "Could not read the example.",
-      "ptBr": {
-        "group": "القراءة بالبرتغالية البرازيلية",
-        "title": "الكتابة بصيغة النطق",
-        "description": "قبل أن يقرأ صوت بالبرتغالية البرازيلية، يكتب المبالغ والأرقام والتواريخ والأوقات والوحدات والاختصارات والعناوين كما تُنطق. يعمل دون مفتاح LLM."
+      "normalizer": {
+        "group": "الأرقام والتواريخ",
+        "title": "الكتابة بالحروف للقراءة",
+        "description": "قبل القراءة، يكتب المبالغ والأرقام والتواريخ والأوقات والوحدات والاختصارات والعناوين كما تُنطق، في المقاطع المكتوبة بـ {{languages}}. يعمل دون مفتاح LLM."
       }
     },
     "preprocess": {
@@ -601,6 +594,28 @@
       "localModel": "Change the model to one you downloaded in {{name}}.",
       "voiceOther": "Other voice…",
       "voiceList": "Choose from the list"
+    },
+    "languages": {
+      "title": "لغات القراءة",
+      "description": "يحدد التطبيق، مقطعًا بمقطع، أي اللغتين كُتب بها النص، ويقرأ كل مقطع بصوت تلك اللغة ونطقها.",
+      "primary": {
+        "title": "اللغة الرئيسية",
+        "description": "اللغة التي تقرأ بها أكثر. تُقرأ بها المقاطع القصيرة أو غير الواضحة."
+      },
+      "secondary": {
+        "title": "اللغة الثانية",
+        "description": "تُقرأ المقاطع بهذه اللغة بصوتها ونطقها.",
+        "none": "لا شيء"
+      },
+      "voice": {
+        "title": "صوت لـ {{language}}",
+        "description": "الصوت الذي يقرأ هذه اللغة.",
+        "auto": "تلقائي",
+        "female": "أنثى",
+        "male": "ذكر"
+      },
+      "noVoice": "لا يحتوي {{model}} على صوت لـ {{language}}. يقرأ تلك المقاطع صوت آخر من النموذج بنطق {{language}}.",
+      "serverVoice": "صوت الخادم يقرأ اللغتين. تحدد اللغة طريقة كتابة الأرقام والتواريخ بالحروف."
     }
   },
   "footer": {

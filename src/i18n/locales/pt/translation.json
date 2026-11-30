@@ -35,6 +35,12 @@
       "fazer-ai-voice": {
         "name": "Voz da fazer.ai",
         "description": "Voz hospedada da sua conta da fazer.ai"
+      },
+      "kokoro": {
+        "description": "Rápido, com vozes em 9 idiomas"
+      },
+      "canora-portuguese": {
+        "description": "Português do Brasil, duas vozes"
       }
     },
     "errors": {
@@ -96,19 +102,6 @@
     "howToUseTitle": "Como usar",
     "howToUseStep1": "Selecione qualquer texto",
     "howToUseStep2": "Pressione <shortcut /> para ler em voz alta",
-    "modelSettings": {
-      "title": "Configurações de {{model}}",
-      "noSettingsNeeded": "Este modelo funciona automaticamente sem necessidade de configuração.",
-      "kokoroVoice": {
-        "title": "Voz",
-        "description": "Escolha a voz do Kokoro. Automático segue o idioma configurado.",
-        "auto": "Automático (pelo idioma)",
-        "searchPlaceholder": "Buscar vozes...",
-        "loading": "Carregando vozes...",
-        "noResults": "Nenhuma voz encontrada",
-        "loadError": "Não foi possível carregar as vozes disponíveis."
-      }
-    },
     "general": {
       "title": "Geral",
       "shortcut": {
@@ -345,10 +338,10 @@
       "saveError": "Não foi possível salvar a regra.",
       "removeError": "Não foi possível remover a regra.",
       "listenError": "Não foi possível ler o exemplo.",
-      "ptBr": {
-        "group": "Leitura em português",
-        "title": "Escrever por extenso",
-        "description": "Antes de uma voz em português do Brasil ler, troca valores, números, datas, horas, unidades, siglas e endereços pelo jeito que se fala. Funciona sem chave de LLM."
+      "normalizer": {
+        "group": "Números e datas",
+        "title": "Escrever por extenso para a leitura",
+        "description": "Antes da leitura, escreve valores, números, datas, horas, unidades, siglas e endereços do jeito que são falados, nos trechos em {{languages}}. Funciona sem chave de LLM."
       }
     },
     "preprocess": {
@@ -601,6 +594,28 @@
       "localModel": "Troque o modelo por um que você baixou no {{name}}.",
       "voiceOther": "Outra voz…",
       "voiceList": "Escolher da lista"
+    },
+    "languages": {
+      "title": "Idiomas da leitura",
+      "description": "O app identifica, trecho a trecho, em qual dos dois idiomas o texto está e lê cada trecho com a voz e a pronúncia desse idioma.",
+      "primary": {
+        "title": "Idioma principal",
+        "description": "O idioma que você mais lê. Trechos curtos ou duvidosos são lidos nele."
+      },
+      "secondary": {
+        "title": "Segundo idioma",
+        "description": "Trechos neste idioma são lidos com a voz e a pronúncia dele.",
+        "none": "Nenhum"
+      },
+      "voice": {
+        "title": "Voz para {{language}}",
+        "description": "A voz que lê este idioma.",
+        "auto": "Automática",
+        "female": "feminina",
+        "male": "masculina"
+      },
+      "noVoice": "{{model}} não tem voz para {{language}}. Esses trechos são lidos por outra voz do modelo, com a pronúncia de {{language}}.",
+      "serverVoice": "A voz do servidor lê os dois idiomas. O idioma decide como números e datas são escritos por extenso."
     }
   },
   "footer": {

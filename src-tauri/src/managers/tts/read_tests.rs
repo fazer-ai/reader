@@ -373,7 +373,7 @@ impl ReadHost for FakeHost {
         shorten_first_chunk: bool,
         limits: ChunkLimits,
         cancel: &CancelToken,
-        pt_br: bool,
+        reading: &Reading,
     ) -> (Arc<Vec<String>>, ChunkSource) {
         let given = self
             .chunking
@@ -393,7 +393,7 @@ impl ReadHost for FakeHost {
             return (chunks, source);
         }
         segment_source(
-            TextRules::new(request_id, Vec::new()).normalizing_pt_br(pt_br),
+            TextRules::new(request_id, Vec::new()).reading(reading.languages, reading.normalize),
             normalized,
             shorten_first_chunk,
             limits,
@@ -570,7 +570,7 @@ impl Harness {
             true,
             STREAMING_CHUNK_LIMITS,
             &cancel,
-            false,
+            &remote_reading(),
         );
         let ctx = ReadContext {
             slot: Arc::clone(&self.slot),
@@ -588,10 +588,9 @@ impl Harness {
             streaming: true,
             limits: STREAMING_CHUNK_LIMITS,
             speed: 1.0,
-            voice: "alloy".into(),
             style_index: estimate_kokoro_style_index(&chunks),
             shorten_first_chunk: true,
-            pt_br: false,
+            reading: remote_reading(),
             is_preview: false,
             selection: self.selection.clone(),
             baseline: continuation::Baseline::known(String::new()),
@@ -648,13 +647,29 @@ impl Harness {
     }
 }
 
+/// A read by the remote test engine (voice "alloy"), in English only and
+/// without normalization.
+fn remote_reading() -> Reading {
+    let choice = crate::settings::LanguageChoice {
+        languages: crate::language::ReadLanguages::only(crate::language::Lang::EnUs),
+        primary_voice: None,
+        secondary_voice: None,
+    };
+    Reading::resolve(
+        &choice,
+        false,
+        Some(&EngineType::OpenAiCompatible),
+        &["alloy".to_string()],
+    )
+}
+
 fn normalized_chunks(text: &str) -> Vec<String> {
     split_text_with_limits(
         &normalize_text_for_tts(text),
         true,
         STREAMING_CHUNK_LIMITS,
         &[],
-        false,
+        &[],
     )
 }
 

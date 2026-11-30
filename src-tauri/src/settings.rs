@@ -1,3 +1,4 @@
+use crate::language::{Lang, ReadLanguages};
 use crate::pronunciation::PronunciationRule;
 use log::{debug, info, warn};
 use serde::de::{self, Visitor};
@@ -510,10 +511,28 @@ pub struct AppSettings {
     pub selected_model: String,
     #[serde(default)]
     pub selected_output_device: Option<String>,
-    #[serde(default = "default_selected_language")]
-    pub selected_language: String,
+    /// The voice of versions before reading by language. Only the
+    /// migration to [`AppSettings::primary_language`] reads it.
     #[serde(default)]
     pub selected_kokoro_voice: Option<String>,
+    /// The reading language of versions before reading by language ("auto"
+    /// or a tag). Only the migration reads it.
+    #[serde(default)]
+    pub selected_language: Option<String>,
+    /// The main language of a read. `None` until the first start of a
+    /// version with reading by language, which fills it (see
+    /// [`initial_languages`]).
+    #[serde(default)]
+    pub primary_language: Option<Lang>,
+    /// The Kokoro voice of the main language (`None`: the app picks one).
+    #[serde(default)]
+    pub primary_voice: Option<String>,
+    /// The second language, detected passage by passage (`None`: none).
+    #[serde(default)]
+    pub secondary_language: Option<Lang>,
+    /// The Kokoro voice of the second language (`None`: the app picks one).
+    #[serde(default)]
+    pub secondary_voice: Option<String>,
     #[serde(default = "default_show_close_button")]
     pub show_close_button: bool,
     #[serde(default = "default_overlay_position")]
@@ -545,10 +564,14 @@ pub struct AppSettings {
     /// meanwhile (read cleanly, never through the clipboard).
     #[serde(default = "default_tts_continue_with_selection")]
     pub tts_continue_with_selection: bool,
-    /// Spell out money, numbers, dates, ids and acronyms before a pt-BR
-    /// voice reads them (see `pt_br_normalizer`).
-    #[serde(default = "default_pt_br_normalizer_enabled")]
-    pub pt_br_normalizer_enabled: bool,
+    /// Spell out money, numbers, dates, ids and acronyms of each passage
+    /// with its language's normalizer, for the languages that have one
+    /// (see `normalizer`).
+    #[serde(
+        default = "default_text_normalizer_enabled",
+        alias = "pt_br_normalizer_enabled"
+    )]
+    pub text_normalizer_enabled: bool,
     #[serde(default)]
     pub llm_preprocess: LlmPreprocessSettings,
     /// Keep LLM preprocessing results on disk, so reading the same text
@@ -575,10 +598,6 @@ fn default_autostart_enabled() -> bool {
 
 fn default_update_checks_enabled() -> bool {
     true
-}
-
-fn default_selected_language() -> String {
-    "auto".to_string()
 }
 
 fn default_overlay_position() -> OverlayPosition {
@@ -634,8 +653,96 @@ fn default_tts_shorten_first_chunk() -> bool {
     true
 }
 
-fn default_pt_br_normalizer_enabled() -> bool {
+fn default_text_normalizer_enabled() -> bool {
     true
+}
+
+/// The languages of a read and the voice chosen for each.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LanguageChoice {
+    pub languages: ReadLanguages,
+    pub primary_voice: Option<String>,
+    pub secondary_voice: Option<String>,
+}
+
+/// The languages a first start of reading by language sets, from the voice
+/// chosen before (`voice`), the reading language chosen before (`language`,
+/// "auto" for none) and the system's language (`locale`):
+/// - a pt-BR voice reads pt-BR, with en-US second, read by the English
+///   voice of the same gender;
+/// - any other Kokoro voice reads its own language, with en-US second
+///   unless it is already English;
+/// - without a voice, the language chosen before or else the system's
+///   language (pt-BR when the app has no voice for it), with en-US second
+///   unless it is already English.
+pub fn initial_languages(
+    voice: Option<&str>,
+    language: Option<&str>,
+    locale: Option<&str>,
+) -> LanguageChoice {
+    let english_second = |primary: Lang, voice: Option<&str>| {
+        if matches!(primary, Lang::EnUs | Lang::EnGb) {
+            (None, None)
+        } else {
+            let english = match voice {
+                Some(v) if v.chars().nth(1) == Some('m') => "am_michael",
+                Some(_) => "af_heart",
+                None => return (Some(Lang::EnUs), None),
+            };
+            (Some(Lang::EnUs), Some(english.to_string()))
+        }
+    };
+    let voice = voice.map(str::trim).filter(|v| !v.is_empty());
+    if let Some((voice, lang)) = voice.and_then(|v| Lang::of_voice(v).map(|l| (v, l))) {
+        let (secondary, secondary_voice) = english_second(lang, Some(voice));
+        return LanguageChoice {
+            languages: ReadLanguages {
+                primary: lang,
+                secondary,
+            },
+            primary_voice: Some(voice.to_string()),
+            secondary_voice,
+        };
+    }
+    let chosen = language.filter(|l| *l != "auto").and_then(Lang::from_tag);
+    let primary = chosen
+        .or_else(|| locale.and_then(Lang::from_tag))
+        .unwrap_or(Lang::PtBr);
+    let (secondary, _) = english_second(primary, None);
+    LanguageChoice {
+        languages: ReadLanguages { primary, secondary },
+        primary_voice: None,
+        secondary_voice: None,
+    }
+}
+
+impl AppSettings {
+    /// The languages of a read, with their voices.
+    pub fn read_languages(&self) -> LanguageChoice {
+        match self.primary_language {
+            Some(primary) => LanguageChoice {
+                languages: ReadLanguages {
+                    primary,
+                    secondary: self.secondary_language.filter(|s| *s != primary),
+                },
+                primary_voice: self.primary_voice.clone(),
+                secondary_voice: self.secondary_voice.clone(),
+            },
+            None => initial_languages(
+                self.selected_kokoro_voice.as_deref(),
+                self.selected_language.as_deref(),
+                tauri_plugin_os::locale().as_deref(),
+            ),
+        }
+    }
+
+    /// Stores `choice` as the languages of a read.
+    pub fn set_languages(&mut self, choice: LanguageChoice) {
+        self.primary_language = Some(choice.languages.primary);
+        self.primary_voice = choice.primary_voice;
+        self.secondary_language = choice.languages.secondary;
+        self.secondary_voice = choice.secondary_voice;
+    }
 }
 
 fn default_tts_continue_with_selection() -> bool {
@@ -691,8 +798,12 @@ pub fn get_default_settings() -> AppSettings {
         update_checks_enabled: default_update_checks_enabled(),
         selected_model: "".to_string(),
         selected_output_device: None,
-        selected_language: "auto".to_string(),
         selected_kokoro_voice: None,
+        selected_language: None,
+        primary_language: None,
+        primary_voice: None,
+        secondary_language: None,
+        secondary_voice: None,
         overlay_position: default_overlay_position(),
         debug_mode: false,
         log_level: default_log_level(),
@@ -705,7 +816,7 @@ pub fn get_default_settings() -> AppSettings {
         tts_speed: default_tts_speed(),
         tts_shorten_first_chunk: default_tts_shorten_first_chunk(),
         tts_continue_with_selection: default_tts_continue_with_selection(),
-        pt_br_normalizer_enabled: default_pt_br_normalizer_enabled(),
+        text_normalizer_enabled: default_text_normalizer_enabled(),
         llm_preprocess: LlmPreprocessSettings::default(),
         preprocess_cache_enabled: default_preprocess_cache_enabled(),
         show_close_button: default_show_close_button(),
@@ -787,6 +898,17 @@ fn load_settings(app: &AppHandle) -> (AppSettings, bool) {
             binding.id = "speak".to_string();
             settings.bindings.insert("speak".to_string(), binding);
         }
+        dirty = true;
+    }
+
+    // Reading by language starts from the voice chosen before.
+    if settings.primary_language.is_none() {
+        let choice = initial_languages(
+            settings.selected_kokoro_voice.as_deref(),
+            settings.selected_language.as_deref(),
+            tauri_plugin_os::locale().as_deref(),
+        );
+        settings.set_languages(choice);
         dirty = true;
     }
 
@@ -1010,8 +1132,79 @@ mod tests {
             defaults.tts_shorten_first_chunk
         );
         assert!(parsed.tts_continue_with_selection);
-        assert!(parsed.pt_br_normalizer_enabled);
+        assert!(parsed.text_normalizer_enabled);
         assert_eq!(parsed.history_limit, defaults.history_limit);
+    }
+
+    /// The normalizer switch keeps its value under its new name.
+    #[test]
+    fn the_pt_br_normalizer_switch_becomes_the_text_normalizer_switch() {
+        let parsed: AppSettings = serde_json::from_value(serde_json::json!({
+            "bindings": {},
+            "audio_feedback": false,
+            "pt_br_normalizer_enabled": false,
+        }))
+        .unwrap();
+        assert!(!parsed.text_normalizer_enabled);
+    }
+
+    #[test]
+    fn the_first_start_takes_the_languages_from_the_voice_chosen_before() {
+        use crate::language::{Lang, ReadLanguages};
+        let choice = initial_languages(Some("pf_dora"), None, Some("en-US"));
+        assert_eq!(
+            choice.languages,
+            ReadLanguages::pair(Lang::PtBr, Lang::EnUs)
+        );
+        assert_eq!(choice.primary_voice.as_deref(), Some("pf_dora"));
+        assert_eq!(choice.secondary_voice.as_deref(), Some("af_heart"));
+        let choice = initial_languages(Some("pm_rafael"), None, None);
+        assert_eq!(choice.secondary_voice.as_deref(), Some("am_michael"));
+        let choice = initial_languages(Some("ff_siwis"), None, Some("pt-BR"));
+        assert_eq!(choice.languages, ReadLanguages::pair(Lang::Fr, Lang::EnUs));
+        let choice = initial_languages(Some("bm_george"), None, Some("pt-BR"));
+        assert_eq!(choice.languages, ReadLanguages::only(Lang::EnGb));
+        assert_eq!(choice.primary_voice.as_deref(), Some("bm_george"));
+        // No voice chosen: the system's language, pt-BR when the app has
+        // no voice for it.
+        let choice = initial_languages(None, None, Some("es_ES"));
+        assert_eq!(choice.languages, ReadLanguages::pair(Lang::Es, Lang::EnUs));
+        assert_eq!(choice.primary_voice, None);
+        let choice = initial_languages(None, None, Some("de-DE"));
+        assert_eq!(
+            choice.languages,
+            ReadLanguages::pair(Lang::PtBr, Lang::EnUs)
+        );
+        let choice = initial_languages(None, None, Some("en-US"));
+        assert_eq!(choice.languages, ReadLanguages::only(Lang::EnUs));
+        // The reading language chosen before wins over the system's.
+        let choice = initial_languages(None, Some("fr"), Some("en-US"));
+        assert_eq!(choice.languages, ReadLanguages::pair(Lang::Fr, Lang::EnUs));
+        let choice = initial_languages(None, Some("auto"), Some("es-ES"));
+        assert_eq!(choice.languages.primary, Lang::Es);
+        // Cantonese was read in Mandarin.
+        let choice = initial_languages(None, Some("yue"), Some("en-US"));
+        assert_eq!(choice.languages.primary, Lang::Zh);
+        // A voice the app cannot place counts as no voice.
+        let choice = initial_languages(Some("ryan"), None, Some("pt-BR"));
+        assert_eq!(
+            choice.languages,
+            ReadLanguages::pair(Lang::PtBr, Lang::EnUs)
+        );
+        assert_eq!(choice.primary_voice, None);
+    }
+
+    #[test]
+    fn languages_are_stored_as_tags() {
+        use crate::language::Lang;
+        let mut settings = get_default_settings();
+        settings.primary_language = Some(Lang::PtBr);
+        settings.secondary_language = Some(Lang::EnUs);
+        let json = serde_json::to_value(&settings).unwrap();
+        assert_eq!(json["primary_language"], "pt-BR");
+        assert_eq!(json["secondary_language"], "en-US");
+        let back: AppSettings = serde_json::from_value(json).unwrap();
+        assert_eq!(back.read_languages().languages.secondary, Some(Lang::EnUs));
     }
 
     #[test]

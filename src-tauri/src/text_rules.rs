@@ -7,15 +7,29 @@
 //! is pure: it runs on the preprocessing thread (or inline) for each chunk
 //! and must not block or fail.
 
+use std::sync::{Arc, Mutex};
+
+use crate::language::{self, Lang, ReadLanguages, Segment};
 use crate::pronunciation::{self, PronunciationRule};
 
 /// The rules of one read.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct TextRules {
     request_id: u64,
     dictionary: Vec<PronunciationRule>,
-    /// The read speaks pt-BR and the normalizer is on.
-    pt_br: bool,
+    /// The languages of the read: each passage is in one of them.
+    languages: ReadLanguages,
+    /// Spell out each passage with its language's normalizer.
+    normalize: bool,
+    /// The language of the last sentence of the chunk before: the chunks of
+    /// a read are prepared in order, and a short first sentence keeps it.
+    last_language: Arc<Mutex<Option<Lang>>>,
+}
+
+impl Default for TextRules {
+    fn default() -> Self {
+        Self::new(0, Vec::new())
+    }
 }
 
 impl TextRules {
@@ -23,21 +37,33 @@ impl TextRules {
         Self {
             request_id,
             dictionary,
-            pt_br: false,
+            languages: ReadLanguages::only(Lang::EnUs),
+            normalize: false,
+            last_language: Arc::new(Mutex::new(None)),
         }
     }
 
-    /// Spell out money, numbers, dates and the rest in pt-BR before the
-    /// dictionary (see [`crate::pt_br_normalizer`]).
-    pub fn normalizing_pt_br(mut self, pt_br: bool) -> Self {
-        self.pt_br = pt_br;
+    /// The languages of the read, and whether each passage is spelled out
+    /// by its language's normalizer (see [`crate::normalizer`]).
+    pub fn reading(mut self, languages: ReadLanguages, normalize: bool) -> Self {
+        self.languages = languages;
+        self.normalize = normalize;
         self
     }
 
-    /// Whether the read is normalized as pt-BR (the chunker then keeps what
-    /// the normalizer reads together whole).
-    pub fn pt_br(&self) -> bool {
-        self.pt_br
+    /// A read in pt-BR only, normalized or not.
+    #[cfg(test)]
+    pub fn normalizing_pt_br(self, normalize: bool) -> Self {
+        self.reading(ReadLanguages::only(Lang::PtBr), normalize)
+    }
+
+    /// The languages of the read whose passages are spelled out (the
+    /// chunker keeps what their normalizers read together whole).
+    pub fn normalized_languages(&self) -> Vec<Lang> {
+        if !self.normalize {
+            return Vec::new();
+        }
+        self.languages.all().collect()
     }
 
     /// The dictionary rules of the read (the chunker keeps their terms whole).
@@ -53,13 +79,49 @@ impl TextRules {
 }
 
 /// Returns the text the engine will speak for one chunk of the read.
+#[cfg(test)]
 pub fn apply_text_rules(text: &str, rules: &TextRules) -> String {
+    apply_text_rules_by_language(text, rules)
+        .into_iter()
+        .map(|s| s.text)
+        .collect()
+}
+
+/// The runs of one chunk, each in its language (see [`language::segments`]),
+/// with the text the engine will speak: spelled out by the run's language
+/// normalizer, then rewritten by the dictionary.
+pub fn apply_text_rules_by_language(text: &str, rules: &TextRules) -> Vec<Segment> {
+    let runs = {
+        let mut last = rules
+            .last_language
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let previous = last.unwrap_or(rules.languages.primary);
+        let (runs, after) = language::segments_after(text, &rules.languages, previous);
+        *last = Some(after);
+        runs
+    };
+    runs.into_iter()
+        .map(|segment| Segment {
+            text: apply_to_run(&segment.text, segment.lang, rules),
+            lang: segment.lang,
+        })
+        .collect()
+}
+
+fn apply_to_run(text: &str, lang: Lang, rules: &TextRules) -> String {
     let normalized;
-    let text = if rules.pt_br {
-        normalized = normalize_outside_dictionary(text, &rules.dictionary);
+    let normalizer = crate::normalizer::for_language(lang).filter(|_| rules.normalize);
+    let text = if let Some(normalizer) = normalizer {
+        // The dictionary's terms are shielded: they still count as the
+        // words around a match ("às 14h30" is a clock time), but reach the
+        // dictionary exactly as written.
+        let spans = pronunciation::match_spans(text, &rules.dictionary);
+        normalized = normalizer.normalize(text, &spans);
         if normalized != text {
             log::debug!(
-                "pt-BR normalizer rewrote {} chars into {} chars (read {})",
+                "{} normalizer rewrote {} chars into {} chars (read {})",
+                lang.tag(),
                 text.chars().count(),
                 normalized.chars().count(),
                 rules.request_id
@@ -82,14 +144,6 @@ pub fn apply_text_rules(text: &str, rules: &TextRules) -> String {
         );
     }
     output
-}
-
-/// The pt-BR normalizer on the whole chunk, with the dictionary's terms
-/// shielded: they still count as the words around a match ("às 14h30" is a
-/// clock time), but reach the dictionary exactly as written.
-fn normalize_outside_dictionary(text: &str, dictionary: &[PronunciationRule]) -> String {
-    let spans = pronunciation::match_spans(text, dictionary);
-    crate::pt_br_normalizer::normalize_shielded(text, &spans)
 }
 
 #[cfg(test)]
@@ -134,6 +188,43 @@ mod tests {
             apply_text_rules(text, &pt_br),
             "Custa mil duzentos e trinta e quatro reais e cinquenta e seis centavos \
              desde vinte e sete de novembro de dois mil e vinte e seis."
+        );
+    }
+
+    /// Each passage is spelled out by its own language's normalizer: the
+    /// English passage of a pt-BR read reaches the engine as written.
+    #[test]
+    fn each_passage_is_normalized_in_its_language() {
+        use crate::language::{Lang, ReadLanguages};
+        let pt_en = ReadLanguages::pair(Lang::PtBr, Lang::EnUs);
+        let rules = TextRules::none().reading(pt_en, true);
+        assert_eq!(
+            apply_text_rules(
+                "Custa R$ 10. Please check the API before you leave at 5.",
+                &rules
+            ),
+            "Custa dez reais. Please check the API before you leave at 5."
+        );
+        // A fresh read: the rules remember the language a read ended in.
+        let rules = TextRules::none().reading(pt_en, true);
+        let runs = super::apply_text_rules_by_language(
+            "Custa R$ 10. Please check the API before you leave at 5.",
+            &rules,
+        );
+        assert_eq!(
+            runs.iter().map(|r| r.lang).collect::<Vec<_>>(),
+            vec![Lang::PtBr, Lang::EnUs]
+        );
+        // An English main language with a Portuguese passage: the
+        // Portuguese is spelled out, the English is not.
+        let en_pt = ReadLanguages::pair(Lang::EnUs, Lang::PtBr);
+        let rules = TextRules::none().reading(en_pt, true);
+        assert_eq!(
+            apply_text_rules(
+                "The total is 10 dollars. A conta deu R$ 10 e foi paga ontem.",
+                &rules
+            ),
+            "The total is 10 dollars. A conta deu dez reais e foi paga ontem."
         );
     }
 

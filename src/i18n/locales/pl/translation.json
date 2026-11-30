@@ -35,6 +35,12 @@
       "fazer-ai-voice": {
         "name": "fazer.ai voice",
         "description": "Hosted voice of your fazer.ai account"
+      },
+      "kokoro": {
+        "description": "Szybki, z głosami w 9 językach"
+      },
+      "canora-portuguese": {
+        "description": "Portugalski brazylijski, dwa głosy"
       }
     },
     "errors": {
@@ -96,19 +102,6 @@
     "howToUseTitle": "Jak używać",
     "howToUseStep1": "Zaznacz dowolny tekst",
     "howToUseStep2": "Naciśnij <shortcut />, aby odczytać na głos",
-    "modelSettings": {
-      "title": "Ustawienia {{model}}",
-      "noSettingsNeeded": "Ten model działa automatycznie bez konieczności konfiguracji.",
-      "kokoroVoice": {
-        "title": "Voice",
-        "description": "Select which Kokoro voice to use. Auto follows the language setting.",
-        "auto": "Auto (By Language)",
-        "searchPlaceholder": "Search voices...",
-        "loading": "Loading voices...",
-        "noResults": "No voices found",
-        "loadError": "Could not load available voices."
-      }
-    },
     "general": {
       "title": "Ogólne",
       "shortcut": {
@@ -345,10 +338,10 @@
       "saveError": "Could not save the rule.",
       "removeError": "Could not remove the rule.",
       "listenError": "Could not read the example.",
-      "ptBr": {
-        "group": "Czytanie po portugalsku (Brazylia)",
-        "title": "Rozpisuj do czytania",
-        "description": "Zanim głos w brazylijskim portugalskim zacznie czytać, zapisuje kwoty, liczby, daty, godziny, jednostki, skróty i adresy tak, jak się je wymawia. Działa bez klucza LLM."
+      "normalizer": {
+        "group": "Liczby i daty",
+        "title": "Zapisuj słownie do czytania",
+        "description": "Przed czytaniem zapisuje kwoty, liczby, daty, godziny, jednostki, skróty i adresy tak, jak się je wymawia, we fragmentach w językach: {{languages}}. Działa bez klucza LLM."
       }
     },
     "preprocess": {
@@ -601,6 +594,28 @@
       "localModel": "Change the model to one you downloaded in {{name}}.",
       "voiceOther": "Other voice…",
       "voiceList": "Choose from the list"
+    },
+    "languages": {
+      "title": "Języki czytania",
+      "description": "Aplikacja rozpoznaje, fragment po fragmencie, w którym z dwóch języków jest tekst, i czyta każdy fragment głosem i z wymową tego języka.",
+      "primary": {
+        "title": "Język główny",
+        "description": "Język, w którym czytasz najczęściej. Krótkie lub niepewne fragmenty są czytane w nim."
+      },
+      "secondary": {
+        "title": "Drugi język",
+        "description": "Fragmenty w tym języku są czytane własnym głosem i z jego wymową.",
+        "none": "Brak"
+      },
+      "voice": {
+        "title": "Głos dla języka: {{language}}",
+        "description": "Głos, który czyta ten język.",
+        "auto": "Automatycznie",
+        "female": "żeński",
+        "male": "męski"
+      },
+      "noVoice": "{{model}} nie ma głosu dla języka {{language}}. Te fragmenty czyta inny głos modelu, z wymową języka {{language}}.",
+      "serverVoice": "Głos serwera czyta oba języki. Język decyduje, jak liczby i daty są zapisywane słownie."
     }
   },
   "footer": {

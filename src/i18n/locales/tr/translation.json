@@ -35,6 +35,12 @@
       "fazer-ai-voice": {
         "name": "fazer.ai voice",
         "description": "Hosted voice of your fazer.ai account"
+      },
+      "kokoro": {
+        "description": "Hızlı, 9 dilde seslerle"
+      },
+      "canora-portuguese": {
+        "description": "Brezilya Portekizcesi, iki ses"
       }
     },
     "errors": {
@@ -96,19 +102,6 @@
     "howToUseTitle": "Nasıl kullanılır",
     "howToUseStep1": "Herhangi bir metni seçin",
     "howToUseStep2": "Sesli okumak için <shortcut /> tuşuna basın",
-    "modelSettings": {
-      "title": "{{model}} Ayarları",
-      "noSettingsNeeded": "Bu model yapılandırma gerektirmeden otomatik olarak çalışır.",
-      "kokoroVoice": {
-        "title": "Voice",
-        "description": "Select which Kokoro voice to use. Auto follows the language setting.",
-        "auto": "Auto (By Language)",
-        "searchPlaceholder": "Search voices...",
-        "loading": "Loading voices...",
-        "noResults": "No voices found",
-        "loadError": "Could not load available voices."
-      }
-    },
     "general": {
       "title": "Genel",
       "shortcut": {
@@ -345,10 +338,10 @@
       "saveError": "Could not save the rule.",
       "removeError": "Could not remove the rule.",
       "listenError": "Could not read the example.",
-      "ptBr": {
-        "group": "Brezilya Portekizcesi okuma",
-        "title": "Okuma için yazıya dök",
-        "description": "Brezilya Portekizcesi bir ses okumadan önce tutarları, sayıları, tarihleri, saatleri, birimleri, kısaltmaları ve adresleri söylendiği gibi yazar. LLM anahtarı olmadan çalışır."
+      "normalizer": {
+        "group": "Sayılar ve tarihler",
+        "title": "Okuma için yazıyla yaz",
+        "description": "Okumadan önce tutarları, sayıları, tarihleri, saatleri, birimleri, kısaltmaları ve adresleri söylendiği gibi yazar ({{languages}} bölümlerinde). LLM anahtarı olmadan çalışır."
       }
     },
     "preprocess": {
@@ -601,6 +594,28 @@
       "localModel": "Change the model to one you downloaded in {{name}}.",
       "voiceOther": "Other voice…",
       "voiceList": "Choose from the list"
+    },
+    "languages": {
+      "title": "Okuma dilleri",
+      "description": "Uygulama, metnin her bölümünün iki dilden hangisinde olduğunu anlar ve her bölümü o dilin sesi ve telaffuzuyla okur.",
+      "primary": {
+        "title": "Ana dil",
+        "description": "En çok okuduğunuz dil. Kısa ya da belirsiz bölümler bu dilde okunur."
+      },
+      "secondary": {
+        "title": "İkinci dil",
+        "description": "Bu dildeki bölümler kendi sesi ve telaffuzuyla okunur.",
+        "none": "Yok"
+      },
+      "voice": {
+        "title": "{{language}} için ses",
+        "description": "Bu dili okuyan ses.",
+        "auto": "Otomatik",
+        "female": "kadın",
+        "male": "erkek"
+      },
+      "noVoice": "{{model}} modelinde {{language}} için ses yok. Bu bölümleri modelin başka bir sesi {{language}} telaffuzuyla okur.",
+      "serverVoice": "Sunucunun sesi iki dili de okur. Sayıların ve tarihlerin nasıl yazıya döküleceğini dil belirler."
     }
   },
   "footer": {

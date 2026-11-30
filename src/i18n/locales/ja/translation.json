@@ -35,6 +35,12 @@
       "fazer-ai-voice": {
         "name": "fazer.ai voice",
         "description": "Hosted voice of your fazer.ai account"
+      },
+      "kokoro": {
+        "description": "高速、9言語の音声"
+      },
+      "canora-portuguese": {
+        "description": "ブラジルポルトガル語、2つの音声"
       }
     },
     "errors": {
@@ -96,19 +102,6 @@
     "howToUseTitle": "使い方",
     "howToUseStep1": "テキストを選択",
     "howToUseStep2": "<shortcut /> を押して読み上げ",
-    "modelSettings": {
-      "title": "{{model}} 設定",
-      "noSettingsNeeded": "このモデルは設定不要で自動的に動作します。",
-      "kokoroVoice": {
-        "title": "Voice",
-        "description": "Select which Kokoro voice to use. Auto follows the language setting.",
-        "auto": "Auto (By Language)",
-        "searchPlaceholder": "Search voices...",
-        "loading": "Loading voices...",
-        "noResults": "No voices found",
-        "loadError": "Could not load available voices."
-      }
-    },
     "general": {
       "title": "一般",
       "shortcut": {
@@ -345,10 +338,10 @@
       "saveError": "Could not save the rule.",
       "removeError": "Could not remove the rule.",
       "listenError": "Could not read the example.",
-      "ptBr": {
-        "group": "ブラジルポルトガル語の読み上げ",
-        "title": "読み方に書き換える",
-        "description": "ブラジルポルトガル語の音声で読む前に、金額、数字、日付、時刻、単位、略語、アドレスを話し言葉の形に書き換えます。LLM のキーは不要です。"
+      "normalizer": {
+        "group": "数字と日付",
+        "title": "読み上げ用に書き換える",
+        "description": "読み上げの前に、金額、数字、日付、時刻、単位、略語、住所を話すとおりの形に書き換えます（{{languages}}の部分）。LLMのキーは不要です。"
       }
     },
     "preprocess": {
@@ -601,6 +594,28 @@
       "localModel": "Change the model to one you downloaded in {{name}}.",
       "voiceOther": "Other voice…",
       "voiceList": "Choose from the list"
+    },
+    "languages": {
+      "title": "読み上げの言語",
+      "description": "アプリは文章を区切りごとに2つの言語のどちらかを判定し、それぞれをその言語の音声と発音で読み上げます。",
+      "primary": {
+        "title": "メインの言語",
+        "description": "いちばんよく読む言語です。短い部分や判定が難しい部分はこの言語で読みます。"
+      },
+      "secondary": {
+        "title": "2つ目の言語",
+        "description": "この言語の部分は、その言語の音声と発音で読みます。",
+        "none": "なし"
+      },
+      "voice": {
+        "title": "{{language}}の音声",
+        "description": "この言語を読む音声です。",
+        "auto": "自動",
+        "female": "女性",
+        "male": "男性"
+      },
+      "noVoice": "{{model}}には{{language}}の音声がありません。その部分はモデルの別の音声が{{language}}の発音で読みます。",
+      "serverVoice": "サーバーの音声が両方の言語を読みます。数字や日付の読み方は言語によって決まります。"
     }
   },
   "footer": {

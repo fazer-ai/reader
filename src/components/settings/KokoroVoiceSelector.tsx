@@ -78,6 +78,9 @@ const VOICE_META: Record<
   pf_dora: { name: "Dora", lang: "Portuguese", gender: "Female" },
   pm_alex: { name: "Alex", lang: "Portuguese", gender: "Male" },
   pm_santa: { name: "Santa", lang: "Portuguese", gender: "Male" },
+  // Canora Portuguese
+  pf_beatriz: { name: "Beatriz", lang: "Portuguese", gender: "Female" },
+  pm_rafael: { name: "Rafael", lang: "Portuguese", gender: "Male" },
 };
 
 function getVoiceLabel(voiceId: string): string {

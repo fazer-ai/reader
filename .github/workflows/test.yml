@@ -10,7 +10,7 @@ jobs:
       - name: Install system dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev libasound2-dev libssl-dev libgtk-layer-shell-dev
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev libasound2-dev libssl-dev libgtk-layer-shell-dev espeak-ng
 
       - uses: swatinem/rust-cache@v2
         with:
@@ -19,6 +19,12 @@ jobs:
       - name: Run Rust tests
         working-directory: src-tauri
         run: cargo test
+
+      # The vendored engine crate: phoneme pipelines and voices, with
+      # espeak-ng from the system for the tests that run it.
+      - name: Run tts-rs tests
+        working-directory: src-tauri
+        run: cargo test -p tts-rs --features kokoro
 
   unit-tests:
     runs-on: ubuntu-latest

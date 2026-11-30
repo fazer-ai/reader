@@ -8,6 +8,11 @@ edition = "2021"
 license = "MIT"
 default-run = "parrot"
 
+# tts-rs is vendored here; a workspace member so CI runs its tests against
+# this lockfile (`cargo test -p tts-rs --features kokoro`).
+[workspace]
+members = ["crates/tts-rs"]
+
 [profile.dev]
 incremental = true # Compile your binary in smaller steps.
 

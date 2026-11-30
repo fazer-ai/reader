@@ -133,6 +133,13 @@ describe("third-party notices", () => {
         expect(text).toContain("GNU GENERAL PUBLIC LICENSE");
         expect(text).toMatch(/npm packages bundled into the interface \(\d+\)/);
         expect(text).toMatch(/\nreact \d+\.\d+\.\d+ {2}MIT\n/);
+        // Canora Portuguese: its G2P rules are ported into tts-rs and its
+        // weights are downloaded, both under Apache-2.0 with this NOTICE.
+        expect(text).toContain("Canora Portuguese (Apache-2.0)");
+        expect(text).toContain("Modifications by EmpirioLabs.ai LLC.");
+        expect(text).toContain(
+          "TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION",
+        );
       }
     },
     120_000,

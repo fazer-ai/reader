@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use crate::{SynthesisEngine, SynthesisResult};
 
 use super::model::{KokoroError, KokoroModel, SAMPLE_RATE};
-use super::phonemizer::EspeakConfig;
+use super::phonemizer::{EspeakConfig, PhonemeStyle};
 
 /// Parameters for configuring Kokoro model loading.
 #[derive(Debug, Clone, Default)]
@@ -20,6 +20,10 @@ pub struct KokoroModelParams {
     /// Always write to a writable location (e.g. app data dir); bundled resource
     /// directories may be read-only.
     pub optimized_model_cache_path: Option<PathBuf>,
+    /// How espeak-ng's IPA becomes the model's phonemes: plain for
+    /// Kokoro-82M as the app always ran it, tied for models trained on
+    /// Kokoro's own pipeline (misaki), such as Canora Portuguese.
+    pub phoneme_style: PhonemeStyle,
 }
 
 /// Parameters for configuring a Kokoro synthesis request.
@@ -31,6 +35,8 @@ pub struct KokoroInferenceParams {
     pub speed: f32,
     /// Override the style vector index. `None` = auto (uses phoneme token count).
     pub style_index: Option<usize>,
+    /// espeak-ng language to phonemize in. `None` = the voice's language.
+    pub lang: Option<String>,
 }
 
 impl Default for KokoroInferenceParams {
@@ -39,6 +45,7 @@ impl Default for KokoroInferenceParams {
             voice: "af_heart".to_string(),
             speed: 1.0,
             style_index: None,
+            lang: None,
         }
     }
 }
@@ -111,6 +118,12 @@ impl KokoroEngine {
         }
     }
 
+    /// Whether the loaded model has a style named `voice`, including styles
+    /// it only borrows (not listed).
+    pub fn has_voice(&self, voice: &str) -> bool {
+        self.model.as_ref().is_some_and(|m| m.has_voice(voice))
+    }
+
     /// List all available voice names (requires model to be loaded).
     pub fn list_voices(&self) -> Vec<&str> {
         self.model
@@ -139,6 +152,7 @@ impl SynthesisEngine for KokoroEngine {
             model_path,
             params.num_threads,
             params.optimized_model_cache_path.as_deref(),
+            params.phoneme_style,
         )?;
         self.model = Some(model);
         self.model_path = Some(model_path.to_path_buf());
@@ -157,9 +171,26 @@ impl SynthesisEngine for KokoroEngine {
     ) -> Result<SynthesisResult, Box<dyn std::error::Error>> {
         let model = self.model.as_mut().ok_or(KokoroError::ModelNotLoaded)?;
 
-        let p = params.unwrap_or_default();
-        let samples =
-            model.synthesize_text(text, &p.voice, p.speed, p.style_index, &self.espeak)?;
+        // Without params: af_heart where the model lists it, else its first
+        // listed voice (a model with its own voices only borrows af_heart).
+        let p = params.unwrap_or_else(|| {
+            let mut p = KokoroInferenceParams::default();
+            let listed = model.list_voices();
+            if !listed.contains(&p.voice.as_str()) {
+                if let Some(first) = listed.first() {
+                    p.voice = first.to_string();
+                }
+            }
+            p
+        });
+        let samples = model.synthesize_text(
+            text,
+            &p.voice,
+            p.speed,
+            p.style_index,
+            &self.espeak,
+            p.lang.as_deref(),
+        )?;
 
         Ok(SynthesisResult {
             samples,

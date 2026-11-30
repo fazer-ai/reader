@@ -1,5 +1,9 @@
+use std::path::Path;
+
 use tts_rs::{
-    engines::kokoro::{KokoroEngine, KokoroInferenceParams, KokoroModelParams},
+    engines::kokoro::{
+        voices, KokoroEngine, KokoroInferenceParams, KokoroModelParams, PhonemeStyle,
+    },
     SynthesisEngine, SynthesisResult,
 };
 
@@ -9,6 +13,32 @@ use crate::managers::model::{
 };
 
 pub struct Kokoro;
+
+/// A model with its own raw voices (`*.voice`, such as Canora Portuguese)
+/// was trained on Kokoro-82M's own phoneme pipeline; the Kokoro archive
+/// alone is run as the app always ran it.
+fn phoneme_style_for(dir: &Path) -> PhonemeStyle {
+    let has_raw_voices = std::fs::read_dir(dir).is_ok_and(|entries| {
+        entries
+            .flatten()
+            .any(|e| e.path().extension().and_then(|x| x.to_str()) == Some(voices::RAW_VOICE_EXT))
+    });
+    if has_raw_voices {
+        PhonemeStyle::Tied
+    } else {
+        PhonemeStyle::Plain
+    }
+}
+
+/// The voice for warmup and for a configured voice the model lacks:
+/// af_heart where listed, else the first listed voice.
+pub(crate) fn default_voice_among(listed: &[String]) -> String {
+    if listed.is_empty() || listed.iter().any(|v| v == "af_heart") {
+        "af_heart".to_string()
+    } else {
+        listed[0].clone()
+    }
+}
 
 impl ModelFamily for Kokoro {
     fn engine_type(&self) -> EngineType {
@@ -57,6 +87,7 @@ impl ModelFamily for Kokoro {
                         .cache_dir
                         .as_ref()
                         .map(|dir| dir.join("kokoro-optimized.onnx")),
+                    phoneme_style: phoneme_style_for(ctx.model_dir),
                 },
             )
             .map_err(|e| e.to_string())?;
@@ -73,7 +104,7 @@ impl SpeechEngine for KokoroEngine {
     }
 
     fn default_voice(&self) -> String {
-        "af_heart".to_string()
+        default_voice_among(&SpeechEngine::list_voices(self))
     }
 
     fn synthesize(
@@ -90,8 +121,26 @@ impl SpeechEngine for KokoroEngine {
                 voice: voice.to_string(),
                 style_index: Some(style_index),
                 speed,
+                lang: None,
             }),
         )
         .map_err(|e| e.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// Warmup and a missing configured voice use af_heart where the model
+    /// lists it, else its first voice (Canora lists only its own).
+    #[test]
+    fn the_default_voice_is_one_the_model_lists() {
+        use super::default_voice_among;
+        let kokoro: Vec<String> = ["af_alloy", "af_heart", "pf_dora"]
+            .map(String::from)
+            .to_vec();
+        assert_eq!(default_voice_among(&kokoro), "af_heart");
+        let canora: Vec<String> = ["pf_beatriz", "pm_rafael"].map(String::from).to_vec();
+        assert_eq!(default_voice_among(&canora), "pf_beatriz");
+        assert_eq!(default_voice_among(&[]), "af_heart");
     }
 }

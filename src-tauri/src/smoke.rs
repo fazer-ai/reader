@@ -56,12 +56,13 @@ pub fn parse(args: &[String]) -> Result<SmokeArgs, String> {
 /// resources/ next to the executable elsewhere.
 pub fn bundled_espeak(exe: &Path) -> (Option<PathBuf>, Option<PathBuf>) {
     let dir = exe.parent().unwrap_or(Path::new("."));
-    let roots = [
-        dir.join("../Resources/resources"),
-        dir.join("resources"),
-        // deb, rpm and AppImage: /usr/lib/<productName>/resources
-        dir.join("../lib/fazer.ai reader/resources"),
-    ];
+    // Where Tauri puts resources on each system (tauri-utils resource_dir).
+    #[cfg(target_os = "macos")]
+    let roots = [dir.join("../Resources/resources")];
+    #[cfg(target_os = "linux")]
+    let roots = [dir.join("../lib/fazer.ai reader/resources")];
+    #[cfg(windows)]
+    let roots = [dir.join("resources")];
     let bin_name = if cfg!(windows) {
         "espeak-ng/espeak-ng.exe"
     } else {
@@ -95,8 +96,8 @@ fn normalize(path: &Path) -> PathBuf {
 /// Shortest audio a spoken sentence can be.
 pub const MIN_SECONDS: f32 = 0.5;
 
-/// Audio a person would hear: finite samples, at least half a second, with
-/// sustained energy (not silence, not a click).
+/// Audio a person would hear: finite samples, at least half a second, and
+/// sound through a good part of it (not silence, a click or a constant).
 pub fn check_audio(samples: &[f32], rate: u32) -> Result<(), String> {
     if rate == 0 {
         return Err("no sample rate".into());
@@ -110,10 +111,22 @@ pub fn check_audio(samples: &[f32], rate: u32) -> Result<(), String> {
             "{seconds:.2} s of audio, expected at least {MIN_SECONDS} s"
         ));
     }
-    let rms = (samples.iter().map(|s| s * s).sum::<f32>() / samples.len() as f32).sqrt();
-    if rms < 0.005 {
+    // 50 ms windows, each without its own DC offset: speech moves the
+    // signal in many of them.
+    let window = (rate as usize / 20).max(1);
+    let windows: Vec<&[f32]> = samples.chunks(window).collect();
+    let voiced = windows
+        .iter()
+        .filter(|w| {
+            let mean = w.iter().sum::<f32>() / w.len() as f32;
+            let rms = (w.iter().map(|s| (s - mean).powi(2)).sum::<f32>() / w.len() as f32).sqrt();
+            rms > 0.01
+        })
+        .count();
+    if voiced * 5 < windows.len() {
         return Err(format!(
-            "{seconds:.2} s with no sustained sound (RMS {rms})"
+            "{seconds:.2} s with sound in only {voiced} of {} windows",
+            windows.len()
         ));
     }
     Ok(())
@@ -135,6 +148,9 @@ pub fn run(args: &SmokeArgs) -> Result<(usize, u32), String> {
         num_threads: 2,
     };
     let mut engine = Kokoro.load(&ctx)?;
+    if !engine.list_voices().iter().any(|v| v == &args.voice) {
+        return Err(format!("no voice {} in the model", args.voice));
+    }
     let result = engine.synthesize(&args.text, &args.voice, 0, 1.0)?;
     check_audio(&result.samples, result.sample_rate)?;
     let spec = hound::WavSpec {
@@ -273,5 +289,10 @@ mod tests {
         let mut broken = tone.clone();
         broken[10] = f32::INFINITY;
         assert!(check_audio(&broken, 24_000).is_err());
+        // One full-scale sample, or a constant offset.
+        let mut spike = vec![0.0; 24_000];
+        spike[0] = 1.0;
+        assert!(check_audio(&spike, 24_000).is_err());
+        assert!(check_audio(&[0.3; 24_000], 24_000).is_err());
     }
 }

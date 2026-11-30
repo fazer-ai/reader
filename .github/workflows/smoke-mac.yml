@@ -100,7 +100,7 @@ jobs:
         run: |
           set -euo pipefail
           RES="$APP/Contents/Resources/resources"
-          out="$("$RES/espeak-ng/espeak-ng" --path="$RES" -q -x -v pt-br "teste de leitura")"
+          out="$(perl -e 'alarm shift; exec @ARGV' 60 "$RES/espeak-ng/espeak-ng" --path="$RES" -q -x -v pt-br "teste de leitura")"
           echo "$out"
           test -n "$out"
 
@@ -143,10 +143,16 @@ jobs:
             exit 1
           fi
           OUT="$RUNNER_TEMP/smoke.wav"
+          # Only the two checked files, nothing else the model directory
+          # may have picked up.
+          MODEL="$RUNNER_TEMP/kokoro-checked"
+          rm -rf "$MODEL"
+          mkdir -p "$MODEL"
+          cp "$RUNNER_TEMP/kokoro/kokoro-quant-convinteger.onnx" "$RUNNER_TEMP/kokoro/voices-v1.0.bin" "$MODEL/"
           # A build without the headless mode would open its window and never
           # return: give up after two minutes.
           perl -e 'alarm shift; exec @ARGV' 120 \
-            "$EXE" --smoke-synthesize --model "$RUNNER_TEMP/kokoro" --out "$OUT"
+            "$EXE" --smoke-synthesize --model "$MODEL" --out "$OUT"
           test -s "$OUT"
           afinfo "$OUT"
 

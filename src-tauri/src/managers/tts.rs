@@ -4158,6 +4158,62 @@ fn split_breaks_numeric_connector(text: &str, idx: usize) -> bool {
 
 #[cfg(test)]
 mod tests {
+    /// Latency from the shortcut to the first sound with a local model:
+    /// the first chunk as a read cuts it (shortened, pt-BR rules applied)
+    /// and its synthesis, with the model cold (graph optimization), loaded
+    /// from the optimized-graph cache (a later launch) and already loaded.
+    /// `LATENCY_MODEL_DIR`, `LATENCY_TEXT`, `LATENCY_VOICE`,
+    /// `LATENCY_THREADS`, `ESPEAK_NG_BIN`, `ESPEAK_NG_DATA`.
+    #[test]
+    #[ignore]
+    fn first_sound_latency() {
+        use crate::managers::model::EngineType;
+        use crate::model_families::{family_for, LoadContext};
+        use crate::text_rules::{apply_text_rules, TextRules};
+        use std::time::Instant;
+        let env = |k: &str| std::env::var(k).unwrap_or_else(|_| panic!("{k} not set"));
+        let dir = std::path::PathBuf::from(env("LATENCY_MODEL_DIR"));
+        let threads: usize = env("LATENCY_THREADS").parse().unwrap();
+        let voice = env("LATENCY_VOICE");
+        let text = crate::text_normalization::normalize_text_for_tts(&env("LATENCY_TEXT"));
+        let cache = tempfile::tempdir().unwrap();
+        let ctx = LoadContext {
+            model_dir: &dir,
+            cache_dir: Some(cache.path().to_path_buf()),
+            espeak_bin: Some(env("ESPEAK_NG_BIN").into()),
+            espeak_data: Some(env("ESPEAK_NG_DATA").into()),
+            num_threads: threads,
+        };
+        let first = split_text_with_limits(&text, true, BUFFERED_CHUNK_LIMITS, &[], true)
+            .into_iter()
+            .next()
+            .unwrap();
+        let first = apply_text_rules(&first, &TextRules::none().normalizing_pt_br(true));
+        let style = estimate_kokoro_style_index(std::slice::from_ref(&first));
+        for (label, warm) in [
+            ("cold, optimizing the graph", false),
+            ("launch with graph cache", false),
+            ("model already loaded", true),
+        ] {
+            let started = Instant::now();
+            let mut engine = family_for(&EngineType::Kokoro).load(&ctx).unwrap();
+            let load = started.elapsed().as_secs_f32();
+            if warm {
+                engine.warmup();
+            }
+            let t = Instant::now();
+            let audio = engine.synthesize(&first, &voice, style, 1.0).unwrap();
+            let synth = t.elapsed().as_secs_f32();
+            let total = if warm { synth } else { load + synth };
+            println!(
+                "LATENCY {label}: load {load:.2}s, first chunk ({} chars, {:.1}s of audio) {synth:.2}s, to first sound {total:.2}s",
+                first.chars().count(),
+                audio.samples.len() as f32 / audio.sample_rate as f32
+            );
+        }
+        println!("FIRST CHUNK: {first}");
+    }
+
     use super::TtsLifecycleState;
     use super::{
         apply_chunk_audio, player_starved, playing_entry, AudioPrep, ChunkAudio, OverlayEntry,

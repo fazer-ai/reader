@@ -162,7 +162,17 @@ fn clause_ranges(sentence: &str, offset: usize) -> Vec<(usize, usize)> {
     let mut ranges = Vec::new();
     let mut start = 0;
     for (i, c) in sentence.char_indices() {
-        if bounds_clause(c) {
+        // A separator inside a number ("10:30", "1,5") bounds nothing.
+        let in_number = matches!(c, ',' | ':')
+            && sentence[..i]
+                .chars()
+                .next_back()
+                .is_some_and(|p| p.is_ascii_digit())
+            && sentence[i + c.len_utf8()..]
+                .chars()
+                .next()
+                .is_some_and(|n| n.is_ascii_digit());
+        if bounds_clause(c) && !in_number {
             if start < i {
                 ranges.push((offset + start, offset + i));
             }
@@ -351,6 +361,20 @@ mod tests {
                 pt(") era “"),
                 en("keep it simple, stupid"),
                 pt("”, segundo a Ana."),
+            ]
+        );
+    }
+
+    /// A colon or comma between digits ("10:30", "1,5") is no clause bound.
+    #[test]
+    fn numbers_do_not_split_an_english_clause() {
+        let text = "Ela avisou: please be there at 10:30 sharp, ok?";
+        assert_eq!(
+            segments(text),
+            vec![
+                pt("Ela avisou: "),
+                en("please be there at 10:30 sharp"),
+                pt(", ok?"),
             ]
         );
     }

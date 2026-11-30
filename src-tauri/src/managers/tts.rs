@@ -3592,7 +3592,12 @@ fn chunk_target_chars(
     if !shorten_first_chunk {
         return limits.target;
     }
-    chars_already_chunked.clamp(FIRST_CHUNK_TARGET_CHARS, limits.target)
+    if chars_already_chunked == 0 {
+        return FIRST_CHUNK_TARGET_CHARS;
+    }
+    // After a first chunk shorter than the first target (cut at its first
+    // pause), the next one stays about as short, down to half the target.
+    chars_already_chunked.clamp(FIRST_CHUNK_TARGET_CHARS / 2, limits.target)
 }
 
 fn chunked_chars(chunks: &[String]) -> usize {
@@ -3654,22 +3659,140 @@ fn split_text_with_limits(
         Vec::new()
     };
     let Some((masked, spans)) = mask_protected_spans(&normalized, protected, extra) else {
-        return split_normalized(&normalized, shorten_first_chunk, limits, &Protected::NONE);
+        return split_with_short_start(&normalized, shorten_first_chunk, limits, &Protected::NONE);
     };
     let guard = Protected {
         text: &masked,
         spans: &spans,
     };
-    split_normalized(&masked, shorten_first_chunk, limits, &guard)
+    split_with_short_start(&masked, shorten_first_chunk, limits, &guard)
         .into_iter()
         .map(|chunk| unmask(&chunk))
         .collect()
 }
 
+/// [`split_normalized`], with the first chunk ending at the first pause
+/// after [`FIRST_PAUSE_MIN_WORDS`] when the first chunk is shortened.
+fn split_with_short_start(
+    text: &str,
+    shorten_first_chunk: bool,
+    limits: ChunkLimits,
+    protected: &Protected<'_>,
+) -> Vec<String> {
+    let cut = shorten_first_chunk
+        .then(|| first_pause_cut(text, limits.hard_limit))
+        .flatten();
+    let Some(cut) = cut else {
+        return split_normalized(text, shorten_first_chunk, limits, protected, Vec::new());
+    };
+    split_normalized(
+        text[cut..].trim_start(),
+        shorten_first_chunk,
+        limits,
+        protected,
+        vec![text[..cut].trim().to_string()],
+    )
+}
+
+/// The first chunk is synthesized whole before the first sound, so it ends
+/// at the first pause (a sentence or clause mark) once about this many
+/// words are behind it.
+const FIRST_PAUSE_MIN_WORDS: usize = 6;
+
+/// Past this many characters without such a pause, the first chunk falls
+/// back to the size target ([`FIRST_CHUNK_TARGET_CHARS`]).
+const FIRST_PAUSE_MAX_CHARS: usize = 120;
+
+/// Where the first chunk ends: just past the first pause with at least
+/// [`FIRST_PAUSE_MIN_WORDS`] words before it. Words are counted the way
+/// they are spoken, in half words: a word is two halves, and each digit
+/// adds one, since a number is read as several words in any language
+/// ("2026" is four or more). Japanese and Chinese have no spaces, so each
+/// of their characters is one half. `None` when there is no such pause in
+/// the first [`FIRST_PAUSE_MAX_CHARS`] characters (and `max_bytes`
+/// bytes), or nothing after it. A pause inside brackets does not count,
+/// and the closing bracket does. Closing quotes right after the pause stay
+/// with it.
+fn first_pause_cut(text: &str, max_bytes: usize) -> Option<usize> {
+    let mut halves = 0usize;
+    let mut in_word = false;
+    let mut depth = 0usize;
+    for (chars, (idx, ch)) in text.char_indices().enumerate() {
+        if chars >= FIRST_PAUSE_MAX_CHARS {
+            return None;
+        }
+        if ch.is_whitespace() {
+            in_word = false;
+            continue;
+        }
+        if is_spaceless_script(ch) {
+            halves += 1;
+            in_word = false;
+        } else if !in_word {
+            halves += 2;
+            in_word = true;
+        }
+        if ch.is_ascii_digit() {
+            halves += 1;
+        }
+        // No pause inside brackets: the closing one is the pause.
+        let closes = matches!(ch, ')' | ']' | '）') && depth > 0;
+        match ch {
+            '(' | '[' | '（' => depth += 1,
+            ')' | ']' | '）' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        if halves < FIRST_PAUSE_MIN_WORDS * 2 {
+            continue;
+        }
+        let pause = (closes && depth == 0)
+            || (depth == 0 && (is_sentence_boundary_char(ch) || is_clause_boundary_char(ch)));
+        let ch_len = ch.len_utf8();
+        if !pause || is_punctuation_between_ascii_digits(text, idx, ch_len) {
+            continue;
+        }
+        let end = past_closers(text, idx + ch_len);
+        let next = text[end..].chars().next();
+        let ends_here = ch_len > 1 || next.is_none_or(|c| c.is_whitespace());
+        if !ends_here {
+            continue;
+        }
+        if end > max_bytes {
+            return None;
+        }
+        return (!text[end..].trim().is_empty()).then_some(end);
+    }
+    None
+}
+
+/// `idx` moved past the closing quotes and brackets that start at it.
+fn past_closers(text: &str, idx: usize) -> usize {
+    let rest = &text[idx..];
+    let closers = rest
+        .char_indices()
+        .find(|(_, c)| !matches!(c, '"' | '\'' | '”' | '’' | '»' | '」' | '』' | '）' | '】'))
+        .map_or(rest.len(), |(i, _)| i);
+    idx + closers
+}
+
+/// Characters of scripts written without spaces between words: CJK
+/// ideographs, kana and the full-width marks.
+fn is_spaceless_script(ch: char) -> bool {
+    matches!(ch as u32,
+        0x3000..=0x30FF // CJK marks, hiragana, katakana
+        | 0x3400..=0x4DBF // CJK extension A
+        | 0x4E00..=0x9FFF // CJK ideographs
+        | 0xFF00..=0xFFEF // full-width forms
+    )
+}
+
 /// Stand-ins for the characters a splitter may cut at, from the Unicode
 /// private use area. Same order as [`MASK_TARGETS`].
 const MASK_BASE: u32 = 0xE000;
-const MASK_TARGETS: [char; 11] = ['.', ',', ';', ':', '!', '?', '…', ')', ']', ' ', '-'];
+const MASK_TARGETS: [char; 19] = [
+    '.', ',', ';', ':', '!', '?', '…', ')', ']', ' ', '-', '。', '！', '？', '、', '，', '；',
+    '：', '।',
+];
 
 /// `text` with the cut points inside protected spans replaced by stand-ins:
 /// the terms of the dictionary rules, the `extra` spans, and the inner dots of dotted tokens
@@ -3805,14 +3928,16 @@ fn unmask(text: &str) -> String {
     text.chars().map(unmask_char).collect()
 }
 
+/// Splits `normalized` into chunks, after the chunks already cut from the
+/// text before it (`chunks`), which the ramp counts as queued.
 fn split_normalized(
     normalized: &str,
     shorten_first_chunk: bool,
     limits: ChunkLimits,
     protected: &Protected<'_>,
+    mut chunks: Vec<String>,
 ) -> Vec<String> {
     let sentences = split_into_sentences(normalized);
-    let mut chunks: Vec<String> = Vec::new();
     let mut current_chunk = String::new();
 
     for sentence in sentences {
@@ -3957,8 +4082,13 @@ fn split_into_sentences(text: &str) -> Vec<&str> {
             continue;
         }
 
-        let next_idx = idx + ch_len;
+        let next_idx = if is_spaceless_sentence_end(ch) {
+            past_closers(text, idx + ch_len)
+        } else {
+            idx + ch_len
+        };
         let next_is_boundary = next_idx >= bytes.len()
+            || is_spaceless_sentence_end(ch)
             || bytes[next_idx].is_ascii_whitespace()
             || matches!(bytes[next_idx], b'"' | b'\'' | b')' | b']');
         if !next_is_boundary {
@@ -4076,12 +4206,19 @@ fn find_split_index_guarded(
     adjust_split_index_for_numeric_connector(text, fallback)
 }
 
+/// Sentence ends: Latin marks, the full-width marks of Japanese and
+/// Chinese, and the danda of Hindi and other Indic scripts.
 fn is_sentence_boundary_char(ch: char) -> bool {
-    matches!(ch, '.' | '!' | '?' | '…')
+    matches!(ch, '.' | '!' | '?' | '…') || is_spaceless_sentence_end(ch)
+}
+
+/// Sentence ends that need no space after them.
+fn is_spaceless_sentence_end(ch: char) -> bool {
+    matches!(ch, '。' | '！' | '？' | '।')
 }
 
 fn is_clause_boundary_char(ch: char) -> bool {
-    matches!(ch, ',' | ';' | ':')
+    matches!(ch, ',' | ';' | ':' | '、' | '，' | '；' | '：')
 }
 
 fn is_punctuation_between_ascii_digits(text: &str, idx: usize, ch_len: usize) -> bool {
@@ -4154,6 +4291,117 @@ fn split_breaks_numeric_connector(text: &str, idx: usize) -> bool {
             .next_back()
             .map(|c| c.is_ascii_digit())
             .unwrap_or(false)
+}
+
+/// Measurements with the real Kokoro model, run by hand (`--ignored`). Both
+/// read the model from `LATENCY_MODEL_DIR`, the voice from `LATENCY_VOICE`,
+/// the text from `LATENCY_TEXT`, the thread count from `LATENCY_THREADS` and
+/// espeak-ng from `ESPEAK_NG_BIN` / `ESPEAK_NG_DATA`.
+#[cfg(test)]
+mod measurements {
+    use super::{
+        estimate_kokoro_style_index, split_text_with_limits, ChunkJoiner, BUFFERED_CHUNK_LIMITS,
+    };
+    use crate::managers::model::EngineType;
+    use crate::model_families::{family_for, LoadContext};
+    use crate::text_rules::{apply_text_rules, TextRules};
+    use std::time::Instant;
+
+    fn env(key: &str) -> String {
+        std::env::var(key).unwrap_or_else(|_| panic!("{key} not set"))
+    }
+
+    /// The chunks a read of `LATENCY_TEXT` plays, as the read prepares
+    /// them: split with the first chunk shortened, then the pt-BR rules.
+    fn read_chunks() -> Vec<String> {
+        let text = crate::text_normalization::normalize_text_for_tts(&env("LATENCY_TEXT"));
+        let rules = TextRules::none().normalizing_pt_br(true);
+        split_text_with_limits(&text, true, BUFFERED_CHUNK_LIMITS, &[], true)
+            .iter()
+            .map(|chunk| apply_text_rules(chunk, &rules))
+            .collect()
+    }
+
+    fn load(cache: &std::path::Path) -> Box<dyn crate::model_families::SpeechEngine> {
+        let dir = std::path::PathBuf::from(env("LATENCY_MODEL_DIR"));
+        let ctx = LoadContext {
+            model_dir: &dir,
+            cache_dir: Some(cache.to_path_buf()),
+            espeak_bin: Some(env("ESPEAK_NG_BIN").into()),
+            espeak_data: Some(env("ESPEAK_NG_DATA").into()),
+            num_threads: env("LATENCY_THREADS").parse().unwrap(),
+        };
+        family_for(&EngineType::Kokoro).load(&ctx).unwrap()
+    }
+
+    /// Time from the click to the first sound: loading the model (or not)
+    /// and synthesizing the first chunk, which plays only once it is whole.
+    #[test]
+    #[ignore]
+    fn first_sound_latency() {
+        let voice = env("LATENCY_VOICE");
+        let chunks = read_chunks();
+        let style = estimate_kokoro_style_index(&chunks);
+        let first = &chunks[0];
+        let cache = tempfile::tempdir().unwrap();
+        for (label, warm) in [
+            ("cold, optimizing the graph", false),
+            ("launch with graph cache", false),
+            ("model already loaded", true),
+        ] {
+            let started = Instant::now();
+            let mut engine = load(cache.path());
+            let load_secs = started.elapsed().as_secs_f32();
+            if warm {
+                engine.warmup();
+            }
+            let t = Instant::now();
+            let audio = engine.synthesize(first, &voice, style, 1.0).unwrap();
+            let synth = t.elapsed().as_secs_f32();
+            let total = if warm { synth } else { load_secs + synth };
+            println!(
+                "LATENCY {label}: load {load_secs:.2}s, first chunk ({} chars, {:.1}s of audio) {synth:.2}s, to first sound {total:.2}s",
+                first.chars().count(),
+                audio.samples.len() as f32 / audio.sample_rate as f32
+            );
+        }
+        println!("FIRST CHUNK: {first}");
+    }
+
+    /// Writes the whole read of `LATENCY_TEXT` to `SAMPLE_OUT` (a WAV
+    /// file), chunk by chunk and joined as the player joins them.
+    #[test]
+    #[ignore]
+    fn render_read_sample() {
+        let voice = env("LATENCY_VOICE");
+        let chunks = read_chunks();
+        let style = estimate_kokoro_style_index(&chunks);
+        let cache = tempfile::tempdir().unwrap();
+        let mut engine = load(cache.path());
+        let mut joiner = ChunkJoiner::default();
+        let mut samples = Vec::new();
+        let mut rate = 0;
+        for chunk in &chunks {
+            println!("CHUNK: {chunk}");
+            let audio = engine.synthesize(chunk, &voice, style, 1.0).unwrap();
+            rate = audio.sample_rate;
+            joiner.begin_chunk();
+            samples.extend(joiner.push(&audio.samples));
+            samples.extend(joiner.finish_chunk());
+        }
+        samples.extend(joiner.flush());
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate: rate,
+            bits_per_sample: 32,
+            sample_format: hound::SampleFormat::Float,
+        };
+        let mut wav = hound::WavWriter::create(env("SAMPLE_OUT"), spec).unwrap();
+        for s in samples {
+            wav.write_sample(s).unwrap();
+        }
+        wav.finalize().unwrap();
+    }
 }
 
 #[cfg(test)]
@@ -4417,6 +4665,114 @@ mod tests {
         assert_ne!(split_idx, decimal_boundary);
     }
 
+    /// The first chunk ends at the first pause once about six words are
+    /// behind it: the first sound waits for the whole first chunk.
+    #[test]
+    fn first_chunk_ends_at_the_first_pause_after_six_words() {
+        let first = |text: &str| split_text_for_playback(text, true).remove(0);
+        // Six words, 24 characters: shorter than the old 60-character target.
+        assert_eq!(
+            first("We went to the big park, and then we had a long lunch by the lake with all our friends."),
+            "We went to the big park,"
+        );
+        // A pause after two words is too early: the next one is taken.
+        assert_eq!(
+            first("Hi there, how are you doing today, my friend? I hope all is well."),
+            "Hi there, how are you doing today,"
+        );
+        // Five words are not enough.
+        assert_eq!(
+            first("One two three four five, six seven eight, nine ten eleven twelve."),
+            "One two three four five, six seven eight,"
+        );
+        // No pause in the first 120 characters: the old size target decides.
+        let long = format!("{}b, c d e. Next sentence here.", "a ".repeat(70));
+        assert_eq!(first(&long), format!("{}b, c d e.", "a ".repeat(70)));
+        // A number is spoken as several words, in any language.
+        assert_eq!(
+            first("Em 15/03/2026, a ANVISA aprovou 3 novos medicamentos, com um investimento de R$ 2,5 milhões."),
+            "Em 15/03/2026,"
+        );
+        // Without the shortened first chunk, nothing changes.
+        assert_eq!(
+            split_text_for_playback(
+                "We went to the big park, and then we had a long lunch by the lake.",
+                false
+            )
+            .remove(0),
+            "We went to the big park, and then we had a long lunch by the lake."
+        );
+    }
+
+    /// Japanese and Chinese have no spaces: about two characters make a word,
+    /// and their pauses are the full-width marks.
+    #[test]
+    fn first_chunk_pauses_at_cjk_marks() {
+        let first = |text: &str| split_text_for_playback(text, true).remove(0);
+        assert_eq!(
+            first("今日はとても天気が良いので、公園まで散歩に行きました。それから湖のそばで昼ごはんを食べました。"),
+            "今日はとても天気が良いので、"
+        );
+        assert_eq!(
+            first("我们今天下午去了公园散步，然后在湖边吃了午饭。晚上我们一起看了电影。"),
+            "我们今天下午去了公园散步，"
+        );
+    }
+
+    #[test]
+    fn sentences_end_at_cjk_marks_and_the_danda() {
+        assert_eq!(
+            split_into_sentences("今日はいい天気ですね。散歩に行きましょう！どこへ？"),
+            vec!["今日はいい天気ですね。", "散歩に行きましょう！", "どこへ？"]
+        );
+        assert_eq!(
+            split_into_sentences("「いい天気ですね！」と彼は言った。"),
+            vec!["「いい天気ですね！」", "と彼は言った。"]
+        );
+        assert_eq!(
+            split_into_sentences("आज मौसम बहुत अच्छा है। चलो घूमने चलते हैं।"),
+            vec!["आज मौसम बहुत अच्छा है।", "चलो घूमने चलते हैं।"]
+        );
+    }
+
+    /// The first chunk never passes the byte limit of a chunk: a long run
+    /// of ideographs before the first pause falls back to the size target.
+    #[test]
+    fn first_chunk_pause_stays_within_the_byte_limit() {
+        let text = format!("{}。それから散歩に行きました。", "天".repeat(110));
+        let first_sentence = format!("{}。", "天".repeat(110));
+        assert!(first_sentence.len() > BUFFERED_CHUNK_LIMITS.hard_limit);
+        let chunks = split_text_for_playback(&text, true);
+        assert_ne!(chunks[0], first_sentence);
+    }
+
+    /// A dictionary term with a full-width mark inside is never cut there.
+    #[test]
+    fn dictionary_terms_keep_their_cjk_marks() {
+        let rule = dictionary_rule("公园散步，然后");
+        let text = "我们今天下午去了 公园散步，然后 在湖边吃了午饭。晚上我们一起看了电影。";
+        let chunks = split_text_with_limits(
+            text,
+            true,
+            BUFFERED_CHUNK_LIMITS,
+            std::slice::from_ref(&rule),
+            false,
+        );
+        assert!(
+            chunks.iter().any(|c| c.contains("公园散步，然后")),
+            "{chunks:?}"
+        );
+    }
+
+    /// A long chunk is cut at a full-width comma before any space.
+    #[test]
+    fn long_cjk_text_is_cut_at_its_commas() {
+        let clause = "我们今天下午去了公园散步，";
+        let text = clause.repeat(40);
+        let idx = find_split_index(&text, 120, 200);
+        assert_eq!(&text[idx - "，".len()..idx], "，");
+    }
+
     #[test]
     fn first_chunk_splits_at_clause_boundary_not_mid_word() {
         // First sentence is 171 chars — well over FIRST_CHUNK_TARGET_CHARS (60).
@@ -4512,6 +4868,10 @@ mod tests {
     fn chunk_targets_ramp_up_only_with_fast_first_response() {
         let b = BUFFERED_CHUNK_LIMITS;
         assert_eq!(chunk_target_chars(0, true, b), FIRST_CHUNK_TARGET_CHARS);
+        assert_eq!(
+            chunk_target_chars(20, true, b),
+            FIRST_CHUNK_TARGET_CHARS / 2
+        );
         assert_eq!(chunk_target_chars(100, true, b), 100);
         assert_eq!(chunk_target_chars(10_000, true, b), b.target);
         assert_eq!(chunk_target_chars(0, false, b), b.target);

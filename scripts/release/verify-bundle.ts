@@ -187,8 +187,9 @@ export interface MachoTools {
 }
 
 const machoTools: MachoTools = {
-  libraries: (file) => toolOutput(["otool", "-L", file]),
-  loadCommands: (file) => toolOutput(["otool", "-l", file]),
+  // Every slice of a universal binary, not only the host's.
+  libraries: (file) => toolOutput(["otool", "-arch", "all", "-L", file]),
+  loadCommands: (file) => toolOutput(["otool", "-arch", "all", "-l", file]),
   archs: (file) => toolOutput(["lipo", "-archs", file]).trim(),
 };
 

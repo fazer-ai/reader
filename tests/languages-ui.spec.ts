@@ -168,5 +168,18 @@ test.describe("Reading languages", () => {
     await expect(
       page.getByText("Supported languages: Brazilian Portuguese."),
     ).toBeVisible();
+    // A click after the hover keeps it open, and Escape closes it.
+    const icon = page.getByRole("button", { name: "Supported languages" });
+    await icon.first().click();
+    await expect(
+      page.getByRole("tooltip", {
+        name: "Supported languages: Brazilian Portuguese.",
+      }),
+    ).toBeVisible();
+    await expect(icon.first()).toHaveAccessibleDescription(
+      "Supported languages: Brazilian Portuguese.",
+    );
+    await icon.first().press("Escape");
+    await expect(page.getByRole("tooltip")).toHaveCount(0);
   });
 });

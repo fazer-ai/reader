@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Tooltip } from "./Tooltip";
 
@@ -28,6 +28,7 @@ interface InfoIconProps {
 const InfoIcon: React.FC<InfoIconProps> = ({ text, label, position }) => {
   const [showTooltip, setShowTooltip] = useState(false);
   const tooltipRef = useRef<HTMLDivElement>(null);
+  const tooltipId = useId();
 
   // Handle click outside to close tooltip
   useEffect(() => {
@@ -51,13 +52,15 @@ const InfoIcon: React.FC<InfoIconProps> = ({ text, label, position }) => {
     setShowTooltip(!showTooltip);
   };
 
+  // A click opens it: hovering has already opened it on a mouse, and a
+  // toggle would close it under the pointer. A click outside closes it.
   return (
     <div
       ref={tooltipRef}
       className="relative"
       onMouseEnter={() => setShowTooltip(true)}
       onMouseLeave={() => setShowTooltip(false)}
-      onClick={toggleTooltip}
+      onClick={() => setShowTooltip(true)}
     >
       <svg
         className="w-4 h-4 text-mid-gray cursor-help hover:text-logo-primary transition-colors duration-200 select-none"
@@ -65,12 +68,17 @@ const InfoIcon: React.FC<InfoIconProps> = ({ text, label, position }) => {
         stroke="currentColor"
         viewBox="0 0 24 24"
         aria-label={label}
+        aria-describedby={showTooltip ? tooltipId : undefined}
         role="button"
         tabIndex={0}
+        onFocus={() => setShowTooltip(true)}
+        onBlur={() => setShowTooltip(false)}
         onKeyDown={(e) => {
           if (e.key === "Enter" || e.key === " ") {
             e.preventDefault();
             toggleTooltip();
+          } else if (e.key === "Escape") {
+            setShowTooltip(false);
           }
         }}
       >
@@ -83,7 +91,13 @@ const InfoIcon: React.FC<InfoIconProps> = ({ text, label, position }) => {
       </svg>
       {showTooltip && (
         <Tooltip targetRef={tooltipRef} position={position}>
-          <p className="text-sm text-center leading-relaxed">{text}</p>
+          <p
+            id={tooltipId}
+            role="tooltip"
+            className="text-sm text-center leading-relaxed"
+          >
+            {text}
+          </p>
         </Tooltip>
       )}
     </div>

@@ -13,7 +13,11 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
   checkMacSignature,
+  checkMinimumMacos,
   checkRpathLibraries,
+  compareMacos,
+  machoMinos,
+  rpaths,
   rpathLibraries,
   findApp,
   findResources,
@@ -490,21 +494,108 @@ describe("libraries loaded through @rpath", () => {
     expect(rpathLibraries("x:\n\t/usr/lib/libSystem.B.dylib (x)")).toEqual([]);
   });
 
-  // The Intel build links ONNX Runtime dynamically: without the library in
-  // Contents/Frameworks the app stops at launch.
-  test("each one must be in Contents/Frameworks", () => {
+  const loadCommands = (rpath: string | null) =>
+    [
+      "Load command 12",
+      "      cmd LC_BUILD_VERSION",
+      "  cmdsize 32",
+      " platform 1",
+      "    minos 13.4",
+      "      sdk 15.5",
+      ...(rpath
+        ? [
+            "Load command 30",
+            "          cmd LC_RPATH",
+            "      cmdsize 48",
+            `         path ${rpath} (offset 12)`,
+          ]
+        : []),
+    ].join("\n");
+
+  test("reads the run paths from otool -l", () => {
+    expect(rpaths(loadCommands("@executable_path/../Frameworks"))).toEqual([
+      "@executable_path/../Frameworks",
+    ]);
+    expect(rpaths(loadCommands(null))).toEqual([]);
+  });
+
+  // The Intel build links ONNX Runtime dynamically: dyld looks for it in the
+  // executable's run paths, and the app stops at launch when it is not there.
+  test("each one must be found through the executable's run paths", () => {
     const app = mkdtempSync(join(tmpdir(), "verify-rpath-"));
     dirs.push(app);
     mkdirSync(join(app, "Contents", "MacOS"), { recursive: true });
     writeFileSync(join(app, "Contents", "MacOS", "fazer-ai-reader"), "");
-    expect(() => checkRpathLibraries(app, () => otool)).toThrow(
-      "fazer-ai-reader loads @rpath/libonnxruntime.1.23.2.dylib, which is not in Contents/Frameworks",
+    let rpath: string | null = "@executable_path/../Frameworks";
+    const tools = {
+      libraries: () => otool,
+      loadCommands: () => loadCommands(rpath),
+    };
+    expect(() => checkRpathLibraries(app, tools)).toThrow(
+      "fazer-ai-reader loads @rpath/libonnxruntime.1.23.2.dylib, which none of its run paths (@executable_path/../Frameworks) holds",
     );
     mkdirSync(join(app, "Contents", "Frameworks"));
     writeFileSync(
       join(app, "Contents", "Frameworks", "libonnxruntime.1.23.2.dylib"),
       "",
     );
-    expect(() => checkRpathLibraries(app, () => otool)).not.toThrow();
+    expect(() => checkRpathLibraries(app, tools)).not.toThrow();
+    // The library is there, but the executable has no run path to it.
+    rpath = null;
+    expect(() => checkRpathLibraries(app, tools)).toThrow(
+      /none of its run paths \(none\)/,
+    );
+  });
+});
+
+describe("minimum macOS", () => {
+  const commands = (minos: string) =>
+    `Load command 9\n      cmd LC_BUILD_VERSION\n  cmdsize 32\n platform 1\n    minos ${minos}\n      sdk 26.5\n`;
+
+  test("reads a Mach-O's minimum macOS from otool -l", () => {
+    expect(machoMinos(commands("26.0"))).toBe("26.0");
+    // Older binaries carry LC_VERSION_MIN_MACOSX instead.
+    expect(
+      machoMinos(
+        "      cmd LC_VERSION_MIN_MACOSX\n  cmdsize 16\n  version 10.13\n      sdk 11.0\n",
+      ),
+    ).toBe("10.13");
+    expect(machoMinos("no load commands")).toBeNull();
+    expect(compareMacos("13.0", "13")).toBe(0);
+    expect(compareMacos("13.4", "26.0")).toBeLessThan(0);
+    expect(compareMacos("10.13", "10.9")).toBeGreaterThan(0);
+  });
+
+  // 0.1.3 promised macOS 10.13 and shipped an espeak-ng built for macOS 26
+  // (Homebrew's arm64_tahoe bottle): it does not run on any older macOS.
+  test("no binary in the app needs a newer macOS than the app promises", () => {
+    const app = mkdtempSync(join(tmpdir(), "verify-minos-"));
+    dirs.push(app);
+    const espeak = join(app, "Contents", "Resources", "resources", "espeak-ng");
+    mkdirSync(espeak, { recursive: true });
+    mkdirSync(join(app, "Contents", "MacOS"), { recursive: true });
+    // Mach-O 64-bit magic, then anything.
+    const macho = new Uint8Array([0xcf, 0xfa, 0xed, 0xfe, 0, 0, 0, 0]);
+    writeFileSync(join(app, "Contents", "MacOS", "fazer-ai-reader"), macho);
+    writeFileSync(join(espeak, "espeak-ng"), macho);
+    writeFileSync(join(espeak, "phontab"), "not a binary");
+    const minos: Record<string, string> = {
+      "fazer-ai-reader": "11.0",
+      "espeak-ng": "26.0",
+    };
+    const tools = {
+      minimum: () => "10.13",
+      loadCommands: (file: string) =>
+        commands(minos[file.split("/").pop()!] ?? "1.0"),
+    };
+    expect(() => checkMinimumMacos(app, tools)).toThrow(
+      /espeak-ng needs macOS 26\.0, the app promises 10\.13/,
+    );
+    minos["espeak-ng"] = "13.0";
+    expect(() => checkMinimumMacos(app, tools)).toThrow(
+      /fazer-ai-reader needs macOS 11\.0, the app promises 10\.13/,
+    );
+    tools.minimum = () => "13.0";
+    expect(() => checkMinimumMacos(app, tools)).not.toThrow();
   });
 });

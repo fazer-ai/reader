@@ -477,6 +477,25 @@ jobs:
           # Smoke test after signing: the relocated, signed binary runs.
           "$DEST/espeak-ng" --path=src-tauri/resources -q -x -v pt-br "teste de leitura"
 
+      # ort-sys has no prebuilt ONNX Runtime for Intel Macs: this build links
+      # Microsoft's library from its NuGet package (pinned in
+      # scripts/ci/onnxruntime-macos-x64.json) and ships it in
+      # Contents/Frameworks. Ad hoc signed, the hardened runtime would refuse
+      # to load it (no Team ID), so without a Developer ID the build also
+      # turns off library validation (tauri.macos-x64-adhoc.conf.json).
+      - name: ONNX Runtime for Intel Macs
+        if: inputs.target == 'x86_64-apple-darwin'
+        run: |
+          set -euo pipefail
+          bun scripts/ci/onnxruntime-macos-x64.ts src-tauri/onnxruntime
+          echo "ORT_LIB_LOCATION=$PWD/src-tauri/onnxruntime" >> "$GITHUB_ENV"
+          echo "ORT_PREFER_DYNAMIC_LINK=1" >> "$GITHUB_ENV"
+          configs="--config src-tauri/tauri.macos-x64.conf.json"
+          if [ -z "${APPLE_SIGNING_IDENTITY:-}" ]; then
+            configs="$configs --config src-tauri/tauri.macos-x64-adhoc.conf.json"
+          fi
+          echo "EXTRA_TAURI_ARGS=${EXTRA_TAURI_ARGS:-} $configs" >> "$GITHUB_ENV"
+
       - name: Bundle espeak-ng binary (Ubuntu)
         if: contains(inputs.platform, 'ubuntu')
         run: |

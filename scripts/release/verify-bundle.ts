@@ -147,6 +147,36 @@ export function checkMacSignature(
   );
 }
 
+/** Libraries the app's executables load through @rpath, from `otool -L`. */
+export function rpathLibraries(otoolOutput: string): string[] {
+  return otoolOutput
+    .split("\n")
+    .map((line) => line.trim().match(/^@rpath\/(\S+)/)?.[1])
+    .filter((name): name is string => !!name);
+}
+
+/** Every library the executables load through @rpath (the Intel build's
+ *  ONNX Runtime) ships in Contents/Frameworks, where the app's rpath points:
+ *  a missing one stops the app at launch. */
+export function checkRpathLibraries(
+  app: string,
+  otool: (file: string) => string = (file) => {
+    const result = Bun.spawnSync(["otool", "-L", file], { stdout: "pipe" });
+    check(result.exitCode === 0, `otool -L ${file} failed`);
+    return result.stdout.toString();
+  },
+) {
+  const macos = join(app, "Contents", "MacOS");
+  for (const exe of readdirSync(macos)) {
+    for (const lib of rpathLibraries(otool(join(macos, exe)))) {
+      check(
+        existsSync(join(app, "Contents", "Frameworks", lib)),
+        `${exe} loads @rpath/${lib}, which is not in Contents/Frameworks`,
+      );
+    }
+  }
+}
+
 /** The tar command that extracts `archive` into `out`. On Windows it is the
  *  system bsdtar: the GNU tar that Git Bash puts first on PATH reads a drive
  *  letter as a remote host in `-f D:\\...` and mangles `-C C:\\...` when a
@@ -433,6 +463,7 @@ if (import.meta.main) {
       if (isMacArtifact(artifact)) {
         const app = macApp(artifact, dir);
         checkMacSignature(app);
+        checkRpathLibraries(app);
         root = app;
       }
       const resources = findResources(root);

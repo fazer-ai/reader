@@ -1,0 +1,8 @@
+{
+  "bundle": {
+    "macOS": {
+      "frameworks": ["onnxruntime/libonnxruntime.1.23.2.dylib"],
+      "minimumSystemVersion": "13.4"
+    }
+  }
+}

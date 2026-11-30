@@ -37,6 +37,11 @@ export const EXPECTED_FORMATS: Record<
     { label: "DMG", pattern: /_aarch64\.dmg$/ },
     { label: "macOS app archive", pattern: /_aarch64\.app\.tar\.gz$/ },
   ],
+  // The download page links the Intel DMG by this name.
+  "x86_64-apple-darwin": [
+    { label: "DMG", pattern: /_x64\.dmg$/ },
+    { label: "macOS app archive", pattern: /_x86_64\.app\.tar\.gz$/ },
+  ],
   "x86_64-unknown-linux-gnu": [
     { label: "deb", pattern: /_amd64\.deb$/ },
     { label: "RPM", pattern: /\.x86_64\.rpm$/ },

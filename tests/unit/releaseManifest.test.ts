@@ -215,7 +215,8 @@ describe("release manifest", () => {
     );
     const assets = d.assets.filter(
       (a) =>
-        !a.name.includes("x64") && !a.name.includes("x86_64-pc-windows-msvc"),
+        // The Windows x64 installers, not the Intel Mac DMG (_x64.dmg).
+        !/_x64[_-]/.test(a.name) && !a.name.includes("x86_64-pc-windows-msvc"),
     );
     expect(checkRelease(assets, manifests)).toEqual([
       "x86_64-pc-windows-msvc has no sources manifest in the release",
@@ -368,7 +369,8 @@ describe("release manifest", () => {
     expect(problems).toContain(
       "fazer.ai.reader_1.0.0_amd64.AppImage points at no AppImage sources archive of its manifest",
     );
-    expect(problems).toHaveLength(12 + 2);
+    // One per installer (14), plus the two AppImages' second archive.
+    expect(problems).toHaveLength(14 + 2);
   });
 
   test("an installer must point at an archive its own manifest records", () => {

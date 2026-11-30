@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+  <dict>
+    <!-- Ad hoc signed, the app and libonnxruntime in Contents/Frameworks have
+         no Team ID, and the hardened runtime refuses to load the library.
+         Used only by the Intel build without a Developer ID
+         (tauri.macos-x64-adhoc.conf.json). -->
+    <key>com.apple.security.cs.disable-library-validation</key>
+    <true/>
+  </dict>
+</plist>

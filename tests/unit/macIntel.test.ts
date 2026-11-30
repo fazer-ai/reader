@@ -1,6 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import {
+  checkPackage,
+  libraryNames,
+  OnnxRuntimeError,
+  readPin,
+} from "../../scripts/ci/onnxruntime-macos-x64";
 
 const root = resolve(import.meta.dir, "../..");
 const read = (path: string) => readFileSync(join(root, path), "utf8");
@@ -71,5 +77,21 @@ describe("Intel Mac build", () => {
     expect(json("src-tauri/tauri.conf.json").bundle.macOS.entitlements).toBe(
       "Entitlements.plist",
     );
+  });
+
+  test("links libonnxruntime.dylib and ships it under its install name", () => {
+    expect(libraryNames(readPin())).toEqual({
+      link: "libonnxruntime.dylib",
+      bundled: "libonnxruntime.1.23.2.dylib",
+    });
+    expect(() =>
+      libraryNames({ ...readPin(), installName: "/usr/lib/libx.dylib" }),
+    ).toThrow(OnnxRuntimeError);
+  });
+
+  test("a package with other bytes than the pinned ones is refused", () => {
+    expect(() =>
+      checkPackage(new TextEncoder().encode("not the package"), readPin()),
+    ).toThrow(/pinned 25fe172f/);
   });
 });

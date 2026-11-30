@@ -13,6 +13,8 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
   checkMacSignature,
+  checkRpathLibraries,
+  rpathLibraries,
   findApp,
   findResources,
   checkUpdaterMembers,
@@ -472,5 +474,37 @@ describe("macOS signature", () => {
         stderr: "",
       })),
     ).not.toThrow();
+  });
+});
+
+describe("libraries loaded through @rpath", () => {
+  const otool = [
+    "x/fazer-ai-reader:",
+    "\t@rpath/libonnxruntime.1.23.2.dylib (compatibility version 0.0.0, current version 1.23.2)",
+    "\t/System/Library/Frameworks/AppKit.framework/Versions/C/AppKit (compatibility version 45.0.0)",
+    "\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0)",
+  ].join("\n");
+
+  test("reads the @rpath libraries from otool -L", () => {
+    expect(rpathLibraries(otool)).toEqual(["libonnxruntime.1.23.2.dylib"]);
+    expect(rpathLibraries("x:\n\t/usr/lib/libSystem.B.dylib (x)")).toEqual([]);
+  });
+
+  // The Intel build links ONNX Runtime dynamically: without the library in
+  // Contents/Frameworks the app stops at launch.
+  test("each one must be in Contents/Frameworks", () => {
+    const app = mkdtempSync(join(tmpdir(), "verify-rpath-"));
+    dirs.push(app);
+    mkdirSync(join(app, "Contents", "MacOS"), { recursive: true });
+    writeFileSync(join(app, "Contents", "MacOS", "fazer-ai-reader"), "");
+    expect(() => checkRpathLibraries(app, () => otool)).toThrow(
+      "fazer-ai-reader loads @rpath/libonnxruntime.1.23.2.dylib, which is not in Contents/Frameworks",
+    );
+    mkdirSync(join(app, "Contents", "Frameworks"));
+    writeFileSync(
+      join(app, "Contents", "Frameworks", "libonnxruntime.1.23.2.dylib"),
+      "",
+    );
+    expect(() => checkRpathLibraries(app, () => otool)).not.toThrow();
   });
 });

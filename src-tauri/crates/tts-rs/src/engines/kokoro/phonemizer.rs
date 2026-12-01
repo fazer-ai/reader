@@ -381,18 +381,26 @@ pub fn canora_espeak_form(words: &str) -> String {
     while i < tokens.len() {
         // Two-word respellings first ("et cetera").
         if i + 1 < tokens.len() {
-            let pair = format!("{} {}", tokens[i], tokens[i + 1]).to_lowercase();
-            if let Some((_, to)) = CANORA_RESPELL.iter().find(|(from, _)| *from == pair) {
-                out.push((*to).to_string());
+            let (lead, first, _) = split_marks(tokens[i]);
+            let (_, second, trail) = split_marks(tokens[i + 1]);
+            // Marks between the two words make them no pair.
+            let joined = first.len() + lead.len() == tokens[i].len()
+                && second.len() + trail.len() == tokens[i + 1].len();
+            let pair = format!("{first} {second}").to_lowercase();
+            if let Some((_, to)) = CANORA_RESPELL
+                .iter()
+                .find(|(from, _)| joined && *from == pair)
+            {
+                out.push(format!("{lead}{to}{trail}"));
                 i += 2;
                 continue;
             }
         }
         let token = tokens[i];
-        let (core, trail) = split_trailing_marks(token);
+        let (lead, core, trail) = split_marks(token);
         let lower = core.to_lowercase();
         match CANORA_RESPELL.iter().find(|(from, _)| *from == lower) {
-            Some((_, to)) => out.push(format!("{to}{trail}")),
+            Some((_, to)) => out.push(format!("{lead}{to}{trail}")),
             None => out.push(token.to_string()),
         }
         i += 1;
@@ -400,15 +408,36 @@ pub fn canora_espeak_form(words: &str) -> String {
     out.join(" ")
 }
 
-/// A word and what follows it that is not a letter or digit.
-fn split_trailing_marks(token: &str) -> (&str, &str) {
-    let end = token
+/// A combining mark (an accent written as its own code point after its
+/// letter), in the blocks Latin text uses.
+fn is_combining_mark(c: char) -> bool {
+    matches!(c, '\u{0300}'..='\u{036F}' | '\u{1AB0}'..='\u{1AFF}' | '\u{1DC0}'..='\u{1DFF}' | '\u{20D0}'..='\u{20FF}' | '\u{FE20}'..='\u{FE2F}')
+}
+
+/// What precedes a word that is not a letter or digit, the word, and what
+/// follows it that is not a letter or digit.
+fn split_marks(token: &str) -> (&str, &str, &str) {
+    let start = token
+        .char_indices()
+        .find(|(_, c)| c.is_alphanumeric())
+        .map(|(i, _)| i)
+        .unwrap_or(token.len());
+    // The last letter or digit and the combining marks right after it.
+    let mut end = token
         .char_indices()
         .rev()
         .find(|(_, c)| c.is_alphanumeric())
         .map(|(i, c)| i + c.len_utf8())
-        .unwrap_or(0);
-    token.split_at(end)
+        .unwrap_or(start)
+        .max(start);
+    if end > start {
+        end += token[end..]
+            .chars()
+            .take_while(|c| is_combining_mark(*c))
+            .map(char::len_utf8)
+            .sum::<usize>();
+    }
+    (&token[..start], &token[start..end], &token[end..])
 }
 
 /// espeak-ng keeps its data path in a 160-byte buffer on macOS and Linux and
@@ -610,6 +639,27 @@ mod tests {
         );
         assert_eq!(canora_espeak_form("a ONU e o MEC"), "a onú e o méqui");
         assert_eq!(canora_espeak_form("bytecode"), "bytecode");
+        // Marks around a word that are no chunk boundary stay, the word
+        // inside is respelled.
+        assert_eq!(
+            canora_espeak_form("a \u{2018}ONU\u{2019} e o 'MEC'"),
+            "a \u{2018}onú\u{2019} e o 'méqui'"
+        );
+        assert_eq!(canora_espeak_form("[USP]"), "[úspi]");
+        // A combining accent belongs to the word: \"onu\" + U+0301 is not
+        // \"onu\" (as the composed \"onú\" is not).
+        assert_eq!(canora_espeak_form("onu\u{0301}"), "onu\u{0301}");
+        assert_eq!(canora_espeak_form("et cetera\u{0301}"), "et cetera\u{0301}");
+        assert_eq!(canora_espeak_form("et ceterá"), "et ceterá");
+        // A mark that belongs to a symbol after the word stays with it.
+        assert_eq!(
+            canora_espeak_form("ONU#\u{FE0F}\u{20E3}"),
+            "onú#\u{FE0F}\u{20E3}"
+        );
+        assert_eq!(
+            canora_espeak_form("\u{2018}et cetera\u{2019}"),
+            "\u{2018}etecétera\u{2019}"
+        );
     }
 
     /// Quotes and brackets end a chunk but are no token in the tied style,

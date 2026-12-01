@@ -408,6 +408,12 @@ pub fn canora_espeak_form(words: &str) -> String {
     out.join(" ")
 }
 
+/// A combining mark (an accent written as its own code point after its
+/// letter), in the blocks Latin text uses.
+fn is_combining_mark(c: char) -> bool {
+    matches!(c, '\u{0300}'..='\u{036F}' | '\u{1AB0}'..='\u{1AFF}' | '\u{1DC0}'..='\u{1DFF}' | '\u{20D0}'..='\u{20FF}' | '\u{FE20}'..='\u{FE2F}')
+}
+
 /// What precedes a word that is not a letter or digit, the word, and what
 /// follows it that is not a letter or digit.
 fn split_marks(token: &str) -> (&str, &str, &str) {
@@ -419,7 +425,7 @@ fn split_marks(token: &str) -> (&str, &str, &str) {
     let end = token
         .char_indices()
         .rev()
-        .find(|(_, c)| c.is_alphanumeric())
+        .find(|(_, c)| c.is_alphanumeric() || is_combining_mark(*c))
         .map(|(i, c)| i + c.len_utf8())
         .unwrap_or(start)
         .max(start);
@@ -632,6 +638,11 @@ mod tests {
             "a \u{2018}onú\u{2019} e o 'méqui'"
         );
         assert_eq!(canora_espeak_form("[USP]"), "[úspi]");
+        // A combining accent belongs to the word: \"onu\" + U+0301 is not
+        // \"onu\" (as the composed \"onú\" is not).
+        assert_eq!(canora_espeak_form("onu\u{0301}"), "onu\u{0301}");
+        assert_eq!(canora_espeak_form("et cetera\u{0301}"), "et cetera\u{0301}");
+        assert_eq!(canora_espeak_form("et ceterá"), "et ceterá");
         assert_eq!(
             canora_espeak_form("\u{2018}et cetera\u{2019}"),
             "\u{2018}etecétera\u{2019}"

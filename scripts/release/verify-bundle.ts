@@ -18,6 +18,7 @@
 //               installer must carry an identical copy
 
 import { createHash } from "node:crypto";
+import { inflateRawSync } from "node:zlib";
 import {
   existsSync,
   lstatSync,
@@ -97,9 +98,52 @@ export function macApp(artifact: string, dir: string): string {
       roots.length === 1,
       `${artifact} holds ${roots.join(", ")}: the updater archive must hold only the .app`,
     );
+    checkSingleGzipMember(artifact);
     checkUpdaterMembers(artifact, basename(app));
   }
   return app;
+}
+
+/** The updater archive is one gzip member and nothing after it. The
+ *  updater (tauri-plugin-updater, flate2's GzDecoder) reads only the first
+ *  member, while tar reads every one: with a second member the check would
+ *  see files the installed app does not get. */
+export function checkSingleGzipMember(archive: string) {
+  const bytes = readFileSync(archive);
+  const refuse = (why: string) =>
+    new VerifyError(`${archive} is not a single gzip member: ${why}`);
+  if (bytes.length < 18 || bytes[0] !== 0x1f || bytes[1] !== 0x8b)
+    throw refuse("no gzip header");
+  if (bytes[2] !== 8) throw refuse("not deflate");
+  // RFC 1952: the fixed header, then the optional fields its flags name.
+  const flags = bytes[3];
+  let at = 10;
+  if (flags & 0x04) at += 2 + bytes.readUInt16LE(at);
+  const skipString = () => {
+    const end = bytes.indexOf(0, at);
+    if (end < 0) throw refuse("header cut short");
+    at = end + 1;
+  };
+  if (flags & 0x08) skipString();
+  if (flags & 0x10) skipString();
+  if (flags & 0x02) at += 2;
+  let consumed: number;
+  try {
+    const result = inflateRawSync(bytes.subarray(at), {
+      info: true,
+    } as never) as unknown as { engine: { bytesWritten: number } };
+    consumed = result.engine.bytesWritten;
+  } catch (error) {
+    throw refuse(`does not inflate (${error})`);
+  }
+  // The 8-byte trailer (CRC-32 and size) ends the file.
+  const end = at + consumed + 8;
+  if (end !== bytes.length)
+    throw refuse(
+      end > bytes.length
+        ? "cut short"
+        : `${bytes.length - end} bytes follow the first member`,
+    );
 }
 
 /** Every member of the updater archive is the .app or under it, named as

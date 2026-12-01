@@ -5,6 +5,9 @@
 //!
 //! usage: <exe> --smoke-synthesize --model <kokoro dir> --out <wav>
 //!          [--voice <voice>] [--text <text>]
+//!
+//! Without --voice it reads with pf_dora when the model has it (Kokoro), or
+//! with the model's first voice (Canora).
 
 use std::path::{Path, PathBuf};
 
@@ -16,7 +19,7 @@ pub const DEFAULT_TEXT: &str = "Teste de leitura do fazer.ai reader.";
 pub struct SmokeArgs {
     pub model: PathBuf,
     pub out: PathBuf,
-    pub voice: String,
+    pub voice: Option<String>,
     pub text: String,
 }
 
@@ -27,7 +30,7 @@ pub fn requested(args: &[String]) -> bool {
 pub fn parse(args: &[String]) -> Result<SmokeArgs, String> {
     let mut model = None;
     let mut out = None;
-    let mut voice = DEFAULT_VOICE.to_string();
+    let mut voice = None;
     let mut text = DEFAULT_TEXT.to_string();
     let mut rest = args.iter().skip(2);
     while let Some(flag) = rest.next() {
@@ -38,7 +41,7 @@ pub fn parse(args: &[String]) -> Result<SmokeArgs, String> {
         match flag.as_str() {
             "--model" => model = Some(PathBuf::from(value)),
             "--out" => out = Some(PathBuf::from(value)),
-            "--voice" => voice = value,
+            "--voice" => voice = Some(value),
             "--text" => text = value,
             other => return Err(format!("unknown option {other}")),
         }
@@ -132,6 +135,21 @@ pub fn check_audio(samples: &[f32], rate: u32) -> Result<(), String> {
     Ok(())
 }
 
+/// The voice to read with: the one asked for, which the model must list, or
+/// [`DEFAULT_VOICE`] when the model has it, or the model's first voice.
+pub fn choose_voice(requested: Option<&str>, listed: &[String]) -> Result<String, String> {
+    match requested {
+        Some(voice) if listed.iter().any(|v| v == voice) => Ok(voice.to_string()),
+        Some(voice) => Err(format!("no voice {voice} in the model")),
+        None => listed
+            .iter()
+            .find(|v| *v == DEFAULT_VOICE)
+            .or_else(|| listed.first())
+            .cloned()
+            .ok_or_else(|| "the model lists no voice".to_string()),
+    }
+}
+
 /// Reads `args.text` with Kokoro and writes a 16-bit WAV.
 pub fn run(args: &SmokeArgs) -> Result<(usize, u32), String> {
     use crate::model_families::{kokoro::Kokoro, LoadContext, ModelFamily};
@@ -148,10 +166,8 @@ pub fn run(args: &SmokeArgs) -> Result<(usize, u32), String> {
         num_threads: 2,
     };
     let mut engine = Kokoro.load(&ctx)?;
-    if !engine.list_voices().iter().any(|v| v == &args.voice) {
-        return Err(format!("no voice {} in the model", args.voice));
-    }
-    let result = engine.synthesize(&args.text, &args.voice, 0, 1.0)?;
+    let voice = choose_voice(args.voice.as_deref(), &engine.list_voices())?;
+    let result = engine.synthesize(&args.text, &voice, 0, 1.0)?;
     check_audio(&result.samples, result.sample_rate)?;
     let spec = hound::WavSpec {
         channels: 1,
@@ -228,10 +244,10 @@ mod tests {
         .unwrap();
         assert_eq!(parsed.model, Path::new("/m"));
         assert_eq!(parsed.out, Path::new("/o.wav"));
-        assert_eq!(parsed.voice, "pm_alex");
+        assert_eq!(parsed.voice.as_deref(), Some("pm_alex"));
         assert_eq!(parsed.text, "Olá, mundo.");
         let defaults = parse(&args(&["app", FLAG, "--model", "/m", "--out", "/o.wav"])).unwrap();
-        assert_eq!(defaults.voice, DEFAULT_VOICE);
+        assert_eq!(defaults.voice, None);
         assert_eq!(defaults.text, DEFAULT_TEXT);
         assert!(parse(&args(&["app", FLAG, "--out", "/o.wav"])).is_err());
         assert!(parse(&args(&["app", FLAG, "--model", "/m"])).is_err());
@@ -240,6 +256,22 @@ mod tests {
             "app", FLAG, "--model", "/m", "--out", "/o", "--bogus", "x"
         ]))
         .is_err());
+    }
+
+    /// Without --voice the smoke test reads with pf_dora when the model has
+    /// it (Kokoro), or with the model's first voice (Canora has its own).
+    #[test]
+    fn without_a_voice_it_reads_with_one_the_model_has() {
+        let kokoro = args(&["af_heart", "pf_dora", "pm_alex"]);
+        let canora = args(&["pf_canora", "pm_rafael"]);
+        assert_eq!(choose_voice(None, &kokoro).unwrap(), "pf_dora");
+        assert_eq!(choose_voice(None, &canora).unwrap(), "pf_canora");
+        assert_eq!(
+            choose_voice(Some("pm_rafael"), &canora).unwrap(),
+            "pm_rafael"
+        );
+        assert!(choose_voice(Some("pf_dora"), &canora).is_err());
+        assert!(choose_voice(None, &[]).is_err());
     }
 
     // The packaged layout on each system: the executable, and the resources

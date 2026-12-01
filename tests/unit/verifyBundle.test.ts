@@ -22,6 +22,7 @@ import {
   findApp,
   findResources,
   checkUpdaterMembers,
+  checkSingleGzipMember,
   isMacArtifact,
   macApp,
   parseArgs,
@@ -453,6 +454,42 @@ describe("macOS signature", () => {
     expect(() => checkUpdaterMembers(dotted, "Reader.app")).toThrow(
       /members outside Reader.app/,
     );
+  });
+
+  // The updater (flate2's GzDecoder) reads only the first gzip member, and
+  // tar reads them all: an archive with a second member would pass the
+  // check and install an incomplete app.
+  test("the updater archive is a single gzip member", () => {
+    const dir = mkdtempSync(join(tmpdir(), "verify-gz-"));
+    dirs.push(dir);
+    const staging = join(dir, "staging");
+    mkdirSync(join(staging, "Reader.app", "Contents"), { recursive: true });
+    writeFileSync(join(staging, "Reader.app", "Contents", "Info.plist"), "x");
+    const single = join(dir, "single.app.tar.gz");
+    expect(
+      Bun.spawnSync(["tar", "-czf", single, "-C", staging, "Reader.app"])
+        .exitCode,
+    ).toBe(0);
+    expect(() => checkSingleGzipMember(single)).not.toThrow();
+
+    const bytes = readFileSync(single);
+    const twice = join(dir, "twice.app.tar.gz");
+    writeFileSync(
+      twice,
+      Buffer.concat([bytes, Bun.gzipSync(Buffer.from("more"))]),
+    );
+    expect(() => checkSingleGzipMember(twice)).toThrow(/single gzip member/);
+    const staged = unpack(twice);
+    dirs.push(staged.dir);
+    expect(() => macApp(twice, staged.dir)).toThrow(/single gzip member/);
+
+    const trailing = join(dir, "trailing.app.tar.gz");
+    writeFileSync(trailing, Buffer.concat([bytes, Buffer.from("junk")]));
+    expect(() => checkSingleGzipMember(trailing)).toThrow(/single gzip member/);
+
+    const cut = join(dir, "cut.app.tar.gz");
+    writeFileSync(cut, bytes.subarray(0, bytes.length - 12));
+    expect(() => checkSingleGzipMember(cut)).toThrow();
   });
 
   // codesign's answer for the 0.1.2 bundle: only the linker's signature on

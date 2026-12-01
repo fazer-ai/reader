@@ -261,3 +261,39 @@ test.describe("Downloads the app starts on its own", () => {
       .toContain("set_active_model");
   });
 });
+
+test.describe("A download that fails", () => {
+  // The app downloads Kokoro to read English and the connection drops: the
+  // progress it showed goes away.
+  test("a failed download the app started clears its progress", async ({
+    page,
+  }) => {
+    await mockTauri(page, {
+      get_available_models: models,
+      get_current_model: { model_id: "kokoro", revision: 1 },
+    });
+    await mockModelEvents(page);
+    await page.goto("/");
+    await page.waitForFunction(
+      () =>
+        (window as any).__listening("model-download-progress") &&
+        (window as any).__listening("model-download-failed"),
+    );
+    await page.evaluate(() =>
+      (window as any).__emit("model-download-progress", {
+        model_id: "canora-portuguese",
+        downloaded: 10,
+        total: 100,
+        percentage: 10,
+      }),
+    );
+    await expect(page.getByText("Downloading 10%")).toBeVisible();
+    await page.evaluate(() =>
+      (window as any).__emit("model-download-failed", {
+        model_id: "canora-portuguese",
+        error: "The connection stopped: no data for 30 s",
+      }),
+    );
+    await expect(page.getByText("Downloading 10%")).toHaveCount(0);
+  });
+});

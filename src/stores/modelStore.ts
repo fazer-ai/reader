@@ -208,6 +208,8 @@ export const useModelStore = create<ModelsStore>()(
             produce((state) => {
               delete state.downloadingModels[modelId];
               delete state.userDownloads[modelId];
+              delete state.downloadProgress[modelId];
+              delete state.downloadStats[modelId];
             }),
           );
           return false;
@@ -218,6 +220,8 @@ export const useModelStore = create<ModelsStore>()(
           produce((state) => {
             delete state.downloadingModels[modelId];
             delete state.userDownloads[modelId];
+            delete state.downloadProgress[modelId];
+            delete state.downloadStats[modelId];
           }),
         );
         return false;
@@ -396,6 +400,23 @@ export const useModelStore = create<ModelsStore>()(
               state.error = `Failed to extract model: ${event.payload.error}`;
             }),
           );
+        },
+      );
+
+      // A download that failed, the user's or one the app started: its
+      // progress goes, wherever it shows.
+      listen<{ model_id: string; error: string }>(
+        "model-download-failed",
+        (event) => {
+          const modelId = event.payload.model_id;
+          set(
+            produce((state) => {
+              delete state.downloadingModels[modelId];
+              delete state.downloadProgress[modelId];
+              delete state.downloadStats[modelId];
+            }),
+          );
+          get().loadModels();
         },
       );
 

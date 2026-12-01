@@ -1,21 +1,17 @@
 use crate::settings::update_settings;
 use anyhow::Result;
-use flate2::read::GzDecoder;
-use futures_util::StreamExt;
 use log::{debug, info, warn};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::fs::File;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 
+use super::download::{
+    download_components, Claim, DownloadJobs, Outcome, CANCELLED_JOB_WAIT, STALL_TIMEOUT,
+};
 use crate::model_families;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
-use tar::Archive;
 use tauri::{AppHandle, Emitter, Manager};
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type, PartialEq, Eq)]
@@ -241,11 +237,18 @@ pub struct DownloadProgress {
     pub percentage: f64,
 }
 
+/// A download that ended with an error (`model-download-failed`).
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+pub struct DownloadFailed {
+    pub model_id: String,
+    pub error: String,
+}
+
 pub struct ModelManager {
     app_handle: AppHandle,
     models_dir: PathBuf,
     available_models: Mutex<HashMap<String, ModelInfo>>,
-    cancel_flags: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>,
+    jobs: Arc<DownloadJobs>,
     extracting_models: Arc<Mutex<HashSet<String>>>,
 }
 
@@ -308,7 +311,7 @@ impl ModelManager {
             app_handle: app_handle.clone(),
             models_dir,
             available_models: Mutex::new(available_models),
-            cancel_flags: Arc::new(Mutex::new(HashMap::new())),
+            jobs: Arc::new(DownloadJobs::default()),
             extracting_models: Arc::new(Mutex::new(HashSet::new())),
         };
 
@@ -397,6 +400,8 @@ impl ModelManager {
         let mut models = self.available_models.lock().unwrap();
 
         for model in models.values_mut() {
+            // A running job keeps its flag whatever the files say now.
+            let running = self.jobs.is_running(&model.id);
             if model.engine_type == EngineType::FazerAiHosted {
                 // Ready exactly while a session of this gateway exists.
                 model.is_downloaded = crate::hosted::lists_voice(
@@ -418,7 +423,7 @@ impl ModelManager {
                     .components
                     .iter()
                     .all(|c| model_dir.join(&c.filename).exists());
-                model.is_downloading = false;
+                model.is_downloading = running;
                 // Report combined partial size for any in-progress component downloads.
                 model.partial_size = model
                     .components
@@ -451,7 +456,7 @@ impl ModelManager {
                 }
 
                 model.is_downloaded = model_path.exists() && model_path.is_dir();
-                model.is_downloading = false;
+                model.is_downloading = running;
 
                 // Get partial file size if it exists (for the .tar.gz being downloaded)
                 if partial_path.exists() {
@@ -465,7 +470,7 @@ impl ModelManager {
                 let partial_path = self.models_dir.join(format!("{}.partial", &model.filename));
 
                 model.is_downloaded = model_path.exists();
-                model.is_downloading = false;
+                model.is_downloading = running;
 
                 // Get partial file size if it exists
                 if partial_path.exists() {
@@ -528,665 +533,105 @@ impl ModelManager {
     }
 
     /// Downloads `model_id` unless it is downloaded or a download of it is
-    /// already running, claiming it under the model list lock so two
-    /// callers never download it at once. Returns whether it downloaded.
+    /// already running. The model is claimed until the worker exits, so a
+    /// download started after a cancel waits for the cancelled one instead
+    /// of writing the same files. Returns whether this call downloaded it.
+    /// A failure is also announced (`model-download-failed`) so every
+    /// screen clears its progress.
     pub async fn download_model_once(&self, model_id: &str) -> Result<bool> {
-        {
-            let mut models = self.available_models.lock().unwrap();
-            let Some(model) = models.get_mut(model_id) else {
-                anyhow::bail!("Model not found: {}", model_id);
-            };
-            if model.is_downloaded || model.is_downloading {
-                return Ok(false);
-            }
-            model.is_downloading = true;
+        let result = self.download_claimed(model_id).await;
+        if let Err(e) = &result {
+            warn!("Download of {model_id} failed: {e}");
+            let _ = self.app_handle.emit(
+                "model-download-failed",
+                &DownloadFailed {
+                    model_id: model_id.to_string(),
+                    error: e.to_string(),
+                },
+            );
         }
-        let result = self.download_model(model_id).await;
-        if result.is_err() {
-            let mut models = self.available_models.lock().unwrap();
-            if let Some(model) = models.get_mut(model_id) {
-                model.is_downloading = false;
-            }
-        }
-        result.map(|()| true)
+        result
     }
 
-    pub async fn download_model(&self, model_id: &str) -> Result<()> {
-        let model_info = {
-            let models = self.available_models.lock().unwrap();
-            models.get(model_id).cloned()
-        };
-
-        let model_info =
-            model_info.ok_or_else(|| anyhow::anyhow!("Model not found: {}", model_id))?;
+    async fn download_claimed(&self, model_id: &str) -> Result<bool> {
+        let model_info = self
+            .get_model_info(model_id)
+            .ok_or_else(|| anyhow::anyhow!("Model not found: {}", model_id))?;
         if model_info.engine_type == EngineType::OpenAiCompatible {
             anyhow::bail!("The OpenAI-compatible engine is removed by deleting its config.json");
         }
         if model_info.engine_type == EngineType::FazerAiHosted {
             anyhow::bail!("The fazer.ai voice is added by signing in, not downloaded");
         }
+        if model_info.components.is_empty() {
+            anyhow::bail!("{model_id} has no files to download");
+        }
+        if model_info.is_downloaded {
+            return Ok(false);
+        }
+        let guard = match self.jobs.claim(model_id, CANCELLED_JOB_WAIT).await? {
+            Claim::Claimed(guard) => guard,
+            Claim::Running => return Ok(false),
+        };
+        self.set_downloading(model_id, true);
 
-        // Multi-component model (e.g. Kokoro): download each file individually into a
-        // subdirectory rather than fetching a single archive.
-        if !model_info.components.is_empty() {
-            let model_dir = self.models_dir.join(&model_info.filename);
-            fs::create_dir_all(&model_dir)?;
-
-            // Mark as downloading
-            {
-                let mut models = self.available_models.lock().unwrap();
-                if let Some(model) = models.get_mut(model_id) {
-                    model.is_downloading = true;
-                }
-            }
-
-            // Single cancellation flag shared across all component downloads
-            let cancel_flag = Arc::new(AtomicBool::new(false));
-            {
-                let mut flags = self.cancel_flags.lock().unwrap();
-                flags.insert(model_id.to_string(), cancel_flag.clone());
-            }
-
-            let client = reqwest::Client::new();
-            // Estimate total bytes from declared sizes; used for progress display.
-            let total_size_estimate: u64 = model_info
-                .components
-                .iter()
-                .map(|c| c.size_mb * 1024 * 1024)
-                .sum();
-            // Accumulates bytes from already-completed components.
-            let mut prior_bytes: u64 = 0;
-
-            for component in &model_info.components {
-                let final_path = model_dir.join(&component.filename);
-                let partial_path = model_dir.join(format!("{}.partial", &component.filename));
-
-                // Skip components that are already fully downloaded (and,
-                // when the model lists a SHA-256, intact).
-                if existing_component_ok(&final_path, component.sha256.as_deref()) {
-                    prior_bytes += final_path
-                        .metadata()
-                        .map(|m| m.len())
-                        .unwrap_or(component.size_mb * 1024 * 1024);
-                    continue;
-                }
-
-                // Resume from partial file if one exists.
-                let mut component_resume: u64 = if partial_path.exists() {
-                    let size = partial_path.metadata()?.len();
-                    info!(
-                        "Resuming component {} from byte {}",
-                        component.filename, size
-                    );
-                    size
-                } else {
-                    info!(
-                        "Downloading component {} from {}",
-                        component.filename, component.url
-                    );
-                    0
-                };
-
-                let mut request = client.get(&component.url);
-                if component_resume > 0 {
-                    request = request.header("Range", format!("bytes={}-", component_resume));
-                }
-                let mut response = request.send().await?;
-
-                // A partial file left whole (the app quit before renaming
-                // it) gets 416 for a range from its end: it is checked and
-                // kept, or discarded and fetched again from the start.
-                if component_resume > 0
-                    && response.status() == reqwest::StatusCode::RANGE_NOT_SATISFIABLE
-                {
-                    drop(response);
-                    let whole = component
-                        .sha256
-                        .as_deref()
-                        .is_some_and(|sha| verify_sha256(&partial_path, sha).is_ok());
-                    if whole {
-                        fs::rename(&partial_path, &final_path)?;
-                        prior_bytes += component_resume;
-                        info!(
-                            "Kept the complete partial download of {}",
-                            component.filename
-                        );
-                        continue;
-                    }
-                    let _ = fs::remove_file(&partial_path);
-                    component_resume = 0;
-                    response = client.get(&component.url).send().await?;
-                }
-
-                // If server ignored our Range request and returned 200, restart fresh.
-                if component_resume > 0 && response.status() == reqwest::StatusCode::OK {
-                    warn!(
-                        "Server doesn't support range requests for {}, restarting",
-                        component.filename
-                    );
-                    drop(response);
-                    let _ = fs::remove_file(&partial_path);
-                    component_resume = 0;
-                    response = client.get(&component.url).send().await?;
-                }
-
-                if !response.status().is_success()
-                    && response.status() != reqwest::StatusCode::PARTIAL_CONTENT
-                {
-                    {
-                        let mut models = self.available_models.lock().unwrap();
-                        if let Some(model) = models.get_mut(model_id) {
-                            model.is_downloading = false;
-                        }
-                    }
-                    {
-                        let mut flags = self.cancel_flags.lock().unwrap();
-                        flags.remove(model_id);
-                    }
-                    return Err(anyhow::anyhow!(
-                        "Failed to download {}: HTTP {}",
-                        component.filename,
-                        response.status()
-                    ));
-                }
-
-                // Expected total bytes for this component (partial content + already downloaded).
-                let component_total: u64 = component_resume
-                    + response
-                        .content_length()
-                        .unwrap_or(component.size_mb * 1024 * 1024);
-                let mut component_downloaded: u64 = component_resume;
-                let mut stream = response.bytes_stream();
-
-                let mut file = if component_resume > 0 {
-                    std::fs::OpenOptions::new()
-                        .create(true)
-                        .append(true)
-                        .open(&partial_path)?
-                } else {
-                    std::fs::File::create(&partial_path)?
-                };
-
-                // Emit initial progress for this component
-                let _ = self.app_handle.emit(
+        let client = reqwest::Client::builder()
+            .connect_timeout(STALL_TIMEOUT)
+            .build()?;
+        let app_handle = self.app_handle.clone();
+        let progress_id = model_id.to_string();
+        let outcome = download_components(
+            &client,
+            &self.models_dir.join(&model_info.filename),
+            &model_info.components,
+            guard.cancel_flag(),
+            STALL_TIMEOUT,
+            move |downloaded, total| {
+                let _ = app_handle.emit(
                     "model-download-progress",
                     &DownloadProgress {
-                        model_id: model_id.to_string(),
-                        downloaded: prior_bytes + component_downloaded,
-                        total: total_size_estimate,
-                        percentage: if total_size_estimate > 0 {
-                            ((prior_bytes + component_downloaded) as f64
-                                / total_size_estimate as f64)
-                                * 100.0
+                        model_id: progress_id.clone(),
+                        downloaded,
+                        total,
+                        percentage: if total > 0 {
+                            (downloaded as f64 / total as f64) * 100.0
                         } else {
                             0.0
                         },
                     },
                 );
-
-                let mut last_emit = Instant::now();
-                let throttle_duration = Duration::from_millis(100);
-
-                while let Some(chunk) = stream.next().await {
-                    if cancel_flag.load(Ordering::Relaxed) {
-                        drop(file);
-                        info!("Download cancelled for: {}", model_id);
-                        {
-                            let mut models = self.available_models.lock().unwrap();
-                            if let Some(model) = models.get_mut(model_id) {
-                                model.is_downloading = false;
-                            }
-                        }
-                        {
-                            let mut flags = self.cancel_flags.lock().unwrap();
-                            flags.remove(model_id);
-                        }
-                        return Ok(());
-                    }
-
-                    let chunk = chunk?;
-                    file.write_all(&chunk)?;
-                    component_downloaded += chunk.len() as u64;
-
-                    if last_emit.elapsed() >= throttle_duration {
-                        let global_downloaded = prior_bytes + component_downloaded;
-                        let _ = self.app_handle.emit(
-                            "model-download-progress",
-                            &DownloadProgress {
-                                model_id: model_id.to_string(),
-                                downloaded: global_downloaded,
-                                total: total_size_estimate,
-                                percentage: if total_size_estimate > 0 {
-                                    (global_downloaded as f64 / total_size_estimate as f64) * 100.0
-                                } else {
-                                    0.0
-                                },
-                            },
-                        );
-                        last_emit = Instant::now();
-                    }
-                }
-
-                file.flush()?;
-                drop(file);
-
-                // Verify the file is complete.
-                if component_total > 0 {
-                    let actual = partial_path.metadata()?.len();
-                    if actual != component_total {
-                        let _ = fs::remove_file(&partial_path);
-                        {
-                            let mut models = self.available_models.lock().unwrap();
-                            if let Some(model) = models.get_mut(model_id) {
-                                model.is_downloading = false;
-                            }
-                        }
-                        {
-                            let mut flags = self.cancel_flags.lock().unwrap();
-                            flags.remove(model_id);
-                        }
-                        return Err(anyhow::anyhow!(
-                            "Download of {} incomplete: expected {} bytes, got {}",
-                            component.filename,
-                            component_total,
-                            actual
-                        ));
-                    }
-                }
-
-                // A file that is not the one the model lists is discarded.
-                if let Some(expected) = component.sha256.as_deref() {
-                    if let Err(e) = verify_sha256(&partial_path, expected) {
-                        let _ = fs::remove_file(&partial_path);
-                        {
-                            let mut models = self.available_models.lock().unwrap();
-                            if let Some(model) = models.get_mut(model_id) {
-                                model.is_downloading = false;
-                            }
-                        }
-                        {
-                            let mut flags = self.cancel_flags.lock().unwrap();
-                            flags.remove(model_id);
-                        }
-                        return Err(e);
-                    }
-                }
-
-                // Atomically promote the partial file to its final name.
-                fs::rename(&partial_path, &final_path)?;
-                prior_bytes += component_downloaded;
-                info!("Downloaded component: {}", component.filename);
-            }
-
-            // Emit 100% progress
-            let _ = self.app_handle.emit(
-                "model-download-progress",
-                &DownloadProgress {
-                    model_id: model_id.to_string(),
-                    downloaded: prior_bytes,
-                    total: prior_bytes,
-                    percentage: 100.0,
-                },
-            );
-
-            // Mark as complete
-            {
-                let mut models = self.available_models.lock().unwrap();
-                if let Some(model) = models.get_mut(model_id) {
-                    model.is_downloading = false;
-                    model.is_downloaded = true;
-                    model.partial_size = 0;
-                }
-            }
-            {
-                let mut flags = self.cancel_flags.lock().unwrap();
-                flags.remove(model_id);
-            }
-
-            let _ = self.app_handle.emit("model-download-complete", model_id);
-            info!(
-                "Successfully downloaded all components for model: {}",
-                model_id
-            );
-            return Ok(());
-        }
-
-        let url = model_info
-            .url
-            .ok_or_else(|| anyhow::anyhow!("No download URL for model"))?;
-        let model_path = self.models_dir.join(&model_info.filename);
-        let partial_path = self
-            .models_dir
-            .join(format!("{}.partial", &model_info.filename));
-
-        // Don't download if complete version already exists
-        if model_path.exists() {
-            // Clean up any partial file that might exist
-            if partial_path.exists() {
-                let _ = fs::remove_file(&partial_path);
-            }
-            self.update_download_status()?;
-            return Ok(());
-        }
-
-        // Check if we have a partial download to resume
-        let mut resume_from = if partial_path.exists() {
-            let size = partial_path.metadata()?.len();
-            info!("Resuming download of model {} from byte {}", model_id, size);
-            size
-        } else {
-            info!("Starting fresh download of model {} from {}", model_id, url);
-            0
-        };
-
-        // Mark as downloading
-        {
-            let mut models = self.available_models.lock().unwrap();
-            if let Some(model) = models.get_mut(model_id) {
-                model.is_downloading = true;
-            }
-        }
-
-        // Create cancellation flag for this download
-        let cancel_flag = Arc::new(AtomicBool::new(false));
-        {
-            let mut flags = self.cancel_flags.lock().unwrap();
-            flags.insert(model_id.to_string(), cancel_flag.clone());
-        }
-
-        // Create HTTP client with range request for resuming
-        let client = reqwest::Client::new();
-        let mut request = client.get(&url);
-
-        if resume_from > 0 {
-            request = request.header("Range", format!("bytes={}-", resume_from));
-        }
-
-        let mut response = request.send().await?;
-
-        // If we tried to resume but server returned 200 (not 206 Partial Content),
-        // the server doesn't support range requests. Delete partial file and restart
-        // fresh to avoid file corruption (appending full file to partial).
-        if resume_from > 0 && response.status() == reqwest::StatusCode::OK {
-            warn!(
-                "Server doesn't support range requests for model {}, restarting download",
-                model_id
-            );
-            drop(response);
-            let _ = fs::remove_file(&partial_path);
-
-            // Reset resume_from since we're starting fresh
-            resume_from = 0;
-
-            // Restart download without range header
-            response = client.get(&url).send().await?;
-        }
-
-        // Check for success or partial content status
-        if !response.status().is_success()
-            && response.status() != reqwest::StatusCode::PARTIAL_CONTENT
-        {
-            // Mark as not downloading on error
-            {
-                let mut models = self.available_models.lock().unwrap();
-                if let Some(model) = models.get_mut(model_id) {
-                    model.is_downloading = false;
-                }
-            }
-            return Err(anyhow::anyhow!(
-                "Failed to download model: HTTP {}",
-                response.status()
-            ));
-        }
-
-        let total_size = if resume_from > 0 {
-            // For resumed downloads, add the resume point to content length
-            resume_from + response.content_length().unwrap_or(0)
-        } else {
-            response.content_length().unwrap_or(0)
-        };
-
-        let mut downloaded = resume_from;
-        let mut stream = response.bytes_stream();
-
-        // Open file for appending if resuming, or create new if starting fresh
-        let mut file = if resume_from > 0 {
-            std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(&partial_path)?
-        } else {
-            std::fs::File::create(&partial_path)?
-        };
-
-        // Emit initial progress
-        let initial_progress = DownloadProgress {
-            model_id: model_id.to_string(),
-            downloaded,
-            total: total_size,
-            percentage: if total_size > 0 {
-                (downloaded as f64 / total_size as f64) * 100.0
-            } else {
-                0.0
             },
-        };
-        let _ = self
-            .app_handle
-            .emit("model-download-progress", &initial_progress);
+        )
+        .await;
 
-        // Throttle progress events to max 10/sec (100ms intervals)
-        let mut last_emit = Instant::now();
-        let throttle_duration = Duration::from_millis(100);
-
-        // Download with progress
-        while let Some(chunk) = stream.next().await {
-            // Check if download was cancelled
-            if cancel_flag.load(Ordering::Relaxed) {
-                // Close the file before returning
-                drop(file);
-                info!("Download cancelled for: {}", model_id);
-
-                // Update state to mark as not downloading
-                {
-                    let mut models = self.available_models.lock().unwrap();
-                    if let Some(model) = models.get_mut(model_id) {
-                        model.is_downloading = false;
-                    }
-                }
-
-                // Remove cancel flag
-                {
-                    let mut flags = self.cancel_flags.lock().unwrap();
-                    flags.remove(model_id);
-                }
-
-                // Keep partial file for resume functionality
-                return Ok(());
-            }
-
-            let chunk = chunk.inspect_err(|_| {
-                // Mark as not downloading on error
-                let mut models = self.available_models.lock().unwrap();
-                if let Some(model) = models.get_mut(model_id) {
-                    model.is_downloading = false;
-                }
-            })?;
-
-            file.write_all(&chunk)?;
-            downloaded += chunk.len() as u64;
-
-            let percentage = if total_size > 0 {
-                (downloaded as f64 / total_size as f64) * 100.0
-            } else {
-                0.0
-            };
-
-            // Emit progress event (throttled to avoid UI freeze)
-            if last_emit.elapsed() >= throttle_duration {
-                let progress = DownloadProgress {
-                    model_id: model_id.to_string(),
-                    downloaded,
-                    total: total_size,
-                    percentage,
-                };
-                let _ = self.app_handle.emit("model-download-progress", &progress);
-                last_emit = Instant::now();
-            }
-        }
-
-        // Emit final progress to ensure 100% is shown
-        let final_progress = DownloadProgress {
-            model_id: model_id.to_string(),
-            downloaded,
-            total: total_size,
-            percentage: if total_size > 0 {
-                (downloaded as f64 / total_size as f64) * 100.0
-            } else {
-                100.0
-            },
-        };
-        let _ = self
-            .app_handle
-            .emit("model-download-progress", &final_progress);
-
-        file.flush()?;
-        drop(file); // Ensure file is closed before moving
-
-        // Verify downloaded file size matches expected size
-        if total_size > 0 {
-            let actual_size = partial_path.metadata()?.len();
-            if actual_size != total_size {
-                // Download is incomplete/corrupted - delete partial and return error
-                let _ = fs::remove_file(&partial_path);
-                {
-                    let mut models = self.available_models.lock().unwrap();
-                    if let Some(model) = models.get_mut(model_id) {
-                        model.is_downloading = false;
-                    }
-                }
-                return Err(anyhow::anyhow!(
-                    "Download incomplete: expected {} bytes, got {} bytes",
-                    total_size,
-                    actual_size
-                ));
-            }
-        }
-
-        // Handle directory-based models (extract tar.gz) vs file-based models
-        if model_info.is_directory {
-            // Track that this model is being extracted
-            {
-                let mut extracting = self.extracting_models.lock().unwrap();
-                extracting.insert(model_id.to_string());
-            }
-
-            // Emit extraction started event
-            let _ = self.app_handle.emit("model-extraction-started", model_id);
-            info!("Extracting archive for directory-based model: {}", model_id);
-
-            // Use a temporary extraction directory to ensure atomic operations
-            let temp_extract_dir = self
-                .models_dir
-                .join(format!("{}.extracting", &model_info.filename));
-            let final_model_dir = self.models_dir.join(&model_info.filename);
-
-            // Clean up any previous incomplete extraction
-            if temp_extract_dir.exists() {
-                let _ = fs::remove_dir_all(&temp_extract_dir);
-            }
-
-            // Create temporary extraction directory
-            fs::create_dir_all(&temp_extract_dir)?;
-
-            // Open the downloaded tar.gz file
-            let tar_gz = File::open(&partial_path)?;
-            let tar = GzDecoder::new(tar_gz);
-            let mut archive = Archive::new(tar);
-
-            // Extract to the temporary directory first
-            archive.unpack(&temp_extract_dir).map_err(|e| {
-                let error_msg = format!("Failed to extract archive: {}", e);
-                // Clean up failed extraction
-                let _ = fs::remove_dir_all(&temp_extract_dir);
-                // Remove from extracting set
-                {
-                    let mut extracting = self.extracting_models.lock().unwrap();
-                    extracting.remove(model_id);
-                }
-                let _ = self.app_handle.emit(
-                    "model-extraction-failed",
-                    &serde_json::json!({
-                        "model_id": model_id,
-                        "error": error_msg
-                    }),
-                );
-                anyhow::anyhow!(error_msg)
-            })?;
-
-            // Find the actual extracted directory (archive might have a nested structure)
-            let extracted_dirs: Vec<_> = fs::read_dir(&temp_extract_dir)?
-                .filter_map(|entry| entry.ok())
-                .filter(|entry| entry.file_type().map(|ft| ft.is_dir()).unwrap_or(false))
-                .collect();
-
-            if extracted_dirs.len() == 1 {
-                // Single directory extracted, move it to the final location
-                let source_dir = extracted_dirs[0].path();
-                if final_model_dir.exists() {
-                    fs::remove_dir_all(&final_model_dir)?;
-                }
-                fs::rename(&source_dir, &final_model_dir)?;
-                // Clean up temp directory
-                let _ = fs::remove_dir_all(&temp_extract_dir);
-            } else {
-                // Multiple items or no directories, rename the temp directory itself
-                if final_model_dir.exists() {
-                    fs::remove_dir_all(&final_model_dir)?;
-                }
-                fs::rename(&temp_extract_dir, &final_model_dir)?;
-            }
-
-            info!("Successfully extracted archive for model: {}", model_id);
-            // Remove from extracting set
-            {
-                let mut extracting = self.extracting_models.lock().unwrap();
-                extracting.remove(model_id);
-            }
-            // Emit extraction completed event
-            let _ = self.app_handle.emit("model-extraction-completed", model_id);
-
-            // Remove the downloaded tar.gz file
-            let _ = fs::remove_file(&partial_path);
-        } else {
-            // Move partial file to final location for file-based models
-            fs::rename(&partial_path, &model_path)?;
-        }
-
-        // Update download status
+        // One exit path: the model's state, then the claim.
+        let done = matches!(outcome, Ok(Outcome::Completed(_)));
         {
             let mut models = self.available_models.lock().unwrap();
             if let Some(model) = models.get_mut(model_id) {
                 model.is_downloading = false;
-                model.is_downloaded = true;
-                model.partial_size = 0;
+                if done {
+                    model.is_downloaded = true;
+                    model.partial_size = 0;
+                }
             }
         }
-
-        // Remove cancel flag on successful completion
-        {
-            let mut flags = self.cancel_flags.lock().unwrap();
-            flags.remove(model_id);
+        drop(guard);
+        match outcome? {
+            Outcome::Completed(_) => {
+                let _ = self.app_handle.emit("model-download-complete", model_id);
+                info!("Downloaded every file of {model_id}");
+                Ok(true)
+            }
+            Outcome::Cancelled => Ok(false),
         }
+    }
 
-        // Emit completion event
-        let _ = self.app_handle.emit("model-download-complete", model_id);
-
-        info!(
-            "Successfully downloaded model {} to {:?}",
-            model_id, model_path
-        );
-
-        Ok(())
+    fn set_downloading(&self, model_id: &str, downloading: bool) {
+        let mut models = self.available_models.lock().unwrap();
+        if let Some(model) = models.get_mut(model_id) {
+            model.is_downloading = downloading;
+        }
     }
 
     pub fn delete_model(&self, model_id: &str) -> Result<()> {
@@ -1204,6 +649,11 @@ impl ModelManager {
 
         let model_info =
             model_info.ok_or_else(|| anyhow::anyhow!("Model not found: {}", model_id))?;
+        // A download worker, even a cancelled one still stopping, may be
+        // writing in the directory.
+        if self.jobs.holds(model_id) {
+            anyhow::bail!("{model_id} is downloading: cancel the download first");
+        }
 
         debug!("ModelManager: Found model info: {:?}", model_info);
 
@@ -1271,24 +721,14 @@ impl ModelManager {
     pub fn cancel_download(&self, model_id: &str) -> Result<()> {
         debug!("ModelManager: cancel_download called for: {}", model_id);
 
-        // Set the cancellation flag to stop the download loop
-        {
-            let flags = self.cancel_flags.lock().unwrap();
-            if let Some(flag) = flags.get(model_id) {
-                flag.store(true, Ordering::Relaxed);
-                info!("Cancellation flag set for: {}", model_id);
-            } else {
-                warn!("No active download found for: {}", model_id);
-            }
+        // The worker stops within a moment and keeps the model claimed
+        // until it exits.
+        if self.jobs.cancel(model_id) {
+            info!("Cancellation flag set for: {}", model_id);
+        } else {
+            warn!("No active download found for: {}", model_id);
         }
-
-        // Update state immediately for UI responsiveness
-        {
-            let mut models = self.available_models.lock().unwrap();
-            if let Some(model) = models.get_mut(model_id) {
-                model.is_downloading = false;
-            }
-        }
+        self.set_downloading(model_id, false);
 
         // Update download status to reflect current state
         self.update_download_status()?;

@@ -532,13 +532,8 @@ impl ModelManager {
         sync_hosted(&mut models, crate::hosted::lists_voice(listed))
     }
 
-    /// Downloads `model_id` unless it is downloaded or a download of it is
-    /// already running. The model is claimed until the worker exits, so a
-    /// download started after a cancel waits for the cancelled one instead
-    /// of writing the same files. Returns whether this call downloaded it.
-    /// A failed job is also announced (`model-download-failed`) so every
-    /// screen clears its progress.
-    pub async fn download_model_once(&self, model_id: &str) -> Result<bool> {
+    /// `model_id`'s info, when it is a model that downloads.
+    fn downloadable_info(&self, model_id: &str) -> Result<ModelInfo> {
         let model_info = self
             .get_model_info(model_id)
             .ok_or_else(|| anyhow::anyhow!("Model not found: {}", model_id))?;
@@ -551,6 +546,17 @@ impl ModelManager {
         if model_info.components.is_empty() {
             anyhow::bail!("{model_id} has no files to download");
         }
+        Ok(model_info)
+    }
+
+    /// Downloads `model_id` unless it is downloaded or a download of it is
+    /// already running. The model is claimed until the worker exits, so a
+    /// download started after a cancel waits for the cancelled one instead
+    /// of writing the same files. Returns whether this call downloaded it.
+    /// A failed job is also announced (`model-download-failed`) so every
+    /// screen clears its progress.
+    pub async fn download_model_once(&self, model_id: &str) -> Result<bool> {
+        let model_info = self.downloadable_info(model_id)?;
         if model_info.is_downloaded {
             return Ok(false);
         }
@@ -558,6 +564,12 @@ impl ModelManager {
             Claim::Claimed(guard) => guard,
             Claim::Running => return Ok(false),
         };
+        // Read again under the claim: a delete it waited for may have
+        // removed the model, or another job finished it.
+        let model_info = self.downloadable_info(model_id)?;
+        if model_info.is_downloaded {
+            return Ok(false);
+        }
         self.set_downloading(model_id, true);
 
         let client = reqwest::Client::builder()
@@ -601,27 +613,33 @@ impl ModelManager {
                 }
             }
         }
-        // Announced while the claim is held, so a retry's progress never
-        // comes before this attempt's failure.
-        if let Err(e) = &outcome {
-            warn!("Download of {model_id} failed: {e}");
-            let _ = self.app_handle.emit(
-                "model-download-failed",
-                &DownloadFailed {
-                    model_id: model_id.to_string(),
-                    error: e.to_string(),
-                },
-            );
-        }
-        drop(guard);
-        match outcome? {
-            Outcome::Completed(_) => {
+        // The end is announced after the last progress and while the claim
+        // is held: a screen never shows progress of a job that ended, and a
+        // retry's progress never comes before this attempt's end.
+        let result = match outcome {
+            Ok(Outcome::Completed(_)) => {
                 let _ = self.app_handle.emit("model-download-complete", model_id);
                 info!("Downloaded every file of {model_id}");
                 Ok(true)
             }
-            Outcome::Cancelled => Ok(false),
-        }
+            Ok(Outcome::Cancelled) => {
+                let _ = self.app_handle.emit("model-download-cancelled", model_id);
+                Ok(false)
+            }
+            Err(e) => {
+                warn!("Download of {model_id} failed: {e}");
+                let _ = self.app_handle.emit(
+                    "model-download-failed",
+                    &DownloadFailed {
+                        model_id: model_id.to_string(),
+                        error: e.to_string(),
+                    },
+                );
+                Err(e)
+            }
+        };
+        drop(guard);
+        result
     }
 
     fn set_downloading(&self, model_id: &str, downloading: bool) {

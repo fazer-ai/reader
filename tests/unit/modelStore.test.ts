@@ -5,6 +5,7 @@ import { describe, expect, test } from "bun:test";
 type Selection = { model_id: string; revision: number };
 const reads: ((s: Selection) => void)[] = [];
 const selections: ((s: Selection) => void)[] = [];
+const downloads: { resolve: () => void; reject: (e: string) => void }[] = [];
 (globalThis as any).window = {
   __TAURI_INTERNALS__: {
     invoke: async (cmd: string) => {
@@ -12,6 +13,10 @@ const selections: ((s: Selection) => void)[] = [];
         return new Promise<Selection>((resolve) => reads.push(resolve));
       if (cmd === "set_active_model")
         return new Promise<Selection>((resolve) => selections.push(resolve));
+      if (cmd === "download_model")
+        return new Promise<null>((resolve, reject) =>
+          downloads.push({ resolve: () => resolve(null), reject }),
+        );
       throw new Error(`unexpected command ${cmd}`);
     },
   },
@@ -64,5 +69,25 @@ describe("current model", () => {
     reads.splice(0, 1)[0]({ model_id: "d", revision: 4 });
     await read;
     expect(current()).toBe("e");
+  });
+});
+
+describe("downloads", () => {
+  // The first attempt failed and the user retried at once: the first
+  // reply, arriving late, leaves the retry alone.
+  test("a late failure of an older attempt does not undo a retry", async () => {
+    const store = useModelStore.getState();
+    const first = store.downloadModel("kokoro");
+    await flush();
+    const retry = store.downloadModel("kokoro");
+    await flush();
+    downloads[0].reject("The connection stopped");
+    expect(await first).toBe(false);
+    const state = useModelStore.getState();
+    expect(state.downloadingModels).toHaveProperty("kokoro");
+    expect(state.userDownloads).toHaveProperty("kokoro");
+    expect(state.downloadProgress).toHaveProperty("kokoro");
+    downloads[1].resolve();
+    expect(await retry).toBe(true);
   });
 });

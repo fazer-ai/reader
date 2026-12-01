@@ -242,6 +242,9 @@ pub(crate) async fn download_components(
                 .as_deref()
                 .is_some_and(|sha| verify_sha256(&partial_path, sha).is_ok());
             if whole {
+                if cancel.load(Ordering::SeqCst) {
+                    return Ok(Outcome::Cancelled);
+                }
                 fs::rename(&partial_path, &final_path)?;
                 prior += resume;
                 info!(

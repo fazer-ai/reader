@@ -38,6 +38,13 @@ const applyCurrentModel = (
   set({ currentModel: selection.model_id });
 };
 
+/**
+ * The latest download the user started for each model. A reply that comes
+ * back after a newer attempt began (a retry right after a failure) does not
+ * touch the newer attempt's state.
+ */
+const downloadAttempts: Record<string, number> = {};
+
 // Using Record instead of Set/Map for Immer compatibility
 interface ModelsStore {
   models: ModelInfo[];
@@ -185,6 +192,9 @@ export const useModelStore = create<ModelsStore>()(
     },
 
     downloadModel: async (modelId: string) => {
+      const attempt = (downloadAttempts[modelId] ?? 0) + 1;
+      downloadAttempts[modelId] = attempt;
+      const superseded = () => downloadAttempts[modelId] !== attempt;
       try {
         set({ error: null });
         set(
@@ -203,6 +213,7 @@ export const useModelStore = create<ModelsStore>()(
         if (result.status === "ok") {
           return true;
         } else {
+          if (superseded()) return false;
           set({ error: `Failed to download model: ${result.error}` });
           set(
             produce((state) => {
@@ -215,6 +226,7 @@ export const useModelStore = create<ModelsStore>()(
           return false;
         }
       } catch (err) {
+        if (superseded()) return false;
         set({ error: `Failed to download model: ${err}` });
         set(
           produce((state) => {

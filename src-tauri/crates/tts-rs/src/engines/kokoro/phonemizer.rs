@@ -422,13 +422,21 @@ fn split_marks(token: &str) -> (&str, &str, &str) {
         .find(|(_, c)| c.is_alphanumeric())
         .map(|(i, _)| i)
         .unwrap_or(token.len());
-    let end = token
+    // The last letter or digit and the combining marks right after it.
+    let mut end = token
         .char_indices()
         .rev()
-        .find(|(_, c)| c.is_alphanumeric() || is_combining_mark(*c))
+        .find(|(_, c)| c.is_alphanumeric())
         .map(|(i, c)| i + c.len_utf8())
         .unwrap_or(start)
         .max(start);
+    if end > start {
+        end += token[end..]
+            .chars()
+            .take_while(|c| is_combining_mark(*c))
+            .map(char::len_utf8)
+            .sum::<usize>();
+    }
     (&token[..start], &token[start..end], &token[end..])
 }
 
@@ -643,6 +651,11 @@ mod tests {
         assert_eq!(canora_espeak_form("onu\u{0301}"), "onu\u{0301}");
         assert_eq!(canora_espeak_form("et cetera\u{0301}"), "et cetera\u{0301}");
         assert_eq!(canora_espeak_form("et ceterá"), "et ceterá");
+        // A mark that belongs to a symbol after the word stays with it.
+        assert_eq!(
+            canora_espeak_form("ONU#\u{FE0F}\u{20E3}"),
+            "onú#\u{FE0F}\u{20E3}"
+        );
         assert_eq!(
             canora_espeak_form("\u{2018}et cetera\u{2019}"),
             "\u{2018}etecétera\u{2019}"

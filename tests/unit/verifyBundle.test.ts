@@ -472,17 +472,38 @@ describe("macOS signature", () => {
     ).toBe(0);
     expect(() => checkSingleGzipMember(single)).not.toThrow();
 
-    const bytes = readFileSync(single);
+    // The tar stream split before Info.plist, each half its own member:
+    // tar recovers the file, the updater would install an app without it.
+    const tarball = Bun.spawnSync([
+      "tar",
+      "-cf",
+      "-",
+      "-C",
+      staging,
+      "Reader.app",
+    ]).stdout;
+    const at = tarball.indexOf(Buffer.from("Reader.app/Contents/Info.plist"));
+    expect(at % 512).toBe(0);
     const twice = join(dir, "twice.app.tar.gz");
     writeFileSync(
       twice,
-      Buffer.concat([bytes, Bun.gzipSync(Buffer.from("more"))]),
+      Buffer.concat([
+        Bun.gzipSync(tarball.subarray(0, at)),
+        Bun.gzipSync(tarball.subarray(at)),
+      ]),
     );
-    expect(() => checkSingleGzipMember(twice)).toThrow(/single gzip member/);
     const staged = unpack(twice);
     dirs.push(staged.dir);
+    expect(
+      readFileSync(
+        join(staged.dir, "Reader.app", "Contents", "Info.plist"),
+        "utf8",
+      ),
+    ).toBe("x");
+    expect(() => checkSingleGzipMember(twice)).toThrow(/single gzip member/);
     expect(() => macApp(twice, staged.dir)).toThrow(/single gzip member/);
 
+    const bytes = readFileSync(single);
     const trailing = join(dir, "trailing.app.tar.gz");
     writeFileSync(trailing, Buffer.concat([bytes, Buffer.from("junk")]));
     expect(() => checkSingleGzipMember(trailing)).toThrow(/single gzip member/);

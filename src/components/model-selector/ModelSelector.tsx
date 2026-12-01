@@ -116,11 +116,15 @@ const ModelSelector: React.FC<ModelSelectorProps> = ({ onError }) => {
   useEffect(() => {
     const modelStateUnlisten = modelEvents();
 
-    // Auto-select model when download completes (fires after extraction too)
+    // Auto-select model when download completes (fires after extraction
+    // too), only for a download the user started: the app also downloads
+    // the model that reads the second language, which must not replace
+    // the selected one.
     const downloadCompleteUnlisten = listen<string>(
       "model-download-complete",
       (event) => {
         const modelId = event.payload;
+        if (!useModelStore.getState().takeUserDownload(modelId)) return;
         setTimeout(async () => {
           try {
             setPendingModelId(modelId);

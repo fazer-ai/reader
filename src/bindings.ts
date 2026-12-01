@@ -392,8 +392,9 @@ async getKokoroVoices() : Promise<Result<string[], string>> {
 }
 },
 /**
- * The voices of the loaded Kokoro model, by language, for every language
- * the app reads (an empty list: the model has no voice for it).
+ * The voices of each language the app reads, from the loaded model or,
+ * for a language it does not declare, from the companion (an empty list:
+ * no voice for it).
  */
 async getVoicesByLanguage() : Promise<Result<LanguageVoiceList[], string>> {
     try {

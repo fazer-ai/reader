@@ -107,8 +107,10 @@ pub(crate) fn builtin_models() -> Vec<ModelInfo> {
         // Canora Portuguese (EmpirioLabs, Apache-2.0): Kokoro-82M fine-tuned
         // for Brazilian Portuguese, full precision, with its two voices as
         // raw `.voice` files (which also selects Kokoro's own phoneme
-        // pipeline, see model_families::kokoro). The Kokoro archive lends
-        // the English voices that read English passages.
+        // pipeline, see model_families::kokoro). It declares only pt-BR:
+        // the passages in another language are read by Kokoro, loaded next
+        // to it (see managers::tts::companion). The Kokoro archive it
+        // carries lends their voices when Kokoro is not there.
         model(
             CANORA_ID,
             "Canora Portuguese",
@@ -523,6 +525,30 @@ impl ModelManager {
         let mut models = self.available_models.lock().unwrap();
         let listed = crate::hosted::installed().is_some_and(|a| a.is_listed());
         sync_hosted(&mut models, crate::hosted::lists_voice(listed))
+    }
+
+    /// Downloads `model_id` unless it is downloaded or a download of it is
+    /// already running, claiming it under the model list lock so two
+    /// callers never download it at once. Returns whether it downloaded.
+    pub async fn download_model_once(&self, model_id: &str) -> Result<bool> {
+        {
+            let mut models = self.available_models.lock().unwrap();
+            let Some(model) = models.get_mut(model_id) else {
+                anyhow::bail!("Model not found: {}", model_id);
+            };
+            if model.is_downloaded || model.is_downloading {
+                return Ok(false);
+            }
+            model.is_downloading = true;
+        }
+        let result = self.download_model(model_id).await;
+        if result.is_err() {
+            let mut models = self.available_models.lock().unwrap();
+            if let Some(model) = models.get_mut(model_id) {
+                model.is_downloading = false;
+            }
+        }
+        result.map(|()| true)
     }
 
     pub async fn download_model(&self, model_id: &str) -> Result<()> {

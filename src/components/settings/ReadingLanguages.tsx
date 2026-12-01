@@ -1,3 +1,4 @@
+import { listen } from "@tauri-apps/api/event";
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { commands, type Lang, type LanguageVoiceList } from "@/bindings";
@@ -47,12 +48,23 @@ export const ReadingLanguages: React.FC = () => {
     }
   }, [isKokoro]);
 
-  useEffect(() => {
-    void loadVoices();
-  }, [loadVoices, currentModel]);
-
   const primary: Lang = getSetting("primary_language") ?? "pt-BR";
   const secondary: Lang | null = getSetting("secondary_language") ?? null;
+
+  // A language the model does not read takes the voices of the model that
+  // reads it next to it, which loads after a language change.
+  useEffect(() => {
+    void loadVoices();
+  }, [loadVoices, currentModel, primary, secondary]);
+
+  useEffect(() => {
+    const unlisten = listen("companion-model-changed", () => {
+      void loadVoices();
+    });
+    return () => {
+      void unlisten.then((stop) => stop());
+    };
+  }, [loadVoices]);
   const name = (lang: Lang) => languageName(lang, i18n.language, false);
 
   const voicesOf = (lang: Lang) =>

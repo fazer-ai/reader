@@ -591,6 +591,7 @@ impl Harness {
             style_index: estimate_kokoro_style_index(&chunks),
             shorten_first_chunk: true,
             reading: remote_reading(),
+            companion: Default::default(),
             is_preview: false,
             selection: self.selection.clone(),
             baseline: continuation::Baseline::known(String::new()),
@@ -660,6 +661,7 @@ fn remote_reading() -> Reading {
         false,
         Some(&EngineType::OpenAiCompatible),
         &["alloy".to_string()],
+        None,
     )
 }
 

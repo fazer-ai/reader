@@ -34,6 +34,9 @@ use crate::text_normalization::normalize_text_for_tts;
 use crate::text_rules::TextRules;
 use crate::utils::{hide_speaking_overlay, show_processing_overlay, show_speaking_overlay};
 
+#[path = "tts/companion.rs"]
+pub(crate) mod companion;
+
 /// The built-in default model.
 pub const MODEL_ID: &str = "kokoro";
 const ENGINE_LOCK_POLL_INTERVAL: Duration = Duration::from_millis(2);
@@ -192,6 +195,9 @@ pub struct TTSManager {
     shutdown_signal: Arc<AtomicBool>,
     espeak_ng_path: Option<PathBuf>,
     espeak_ng_data_path: Option<PathBuf>,
+    /// The model that reads the languages the selected one does not
+    /// declare (see [`companion`]).
+    companion: Arc<companion::CompanionSlot>,
 }
 
 impl Drop for TTSManager {
@@ -214,10 +220,12 @@ impl TTSManager {
         let current_sink = Arc::new(Mutex::new(None));
         let last_activity = Arc::new(AtomicU64::new(now_ms()));
         let shutdown_signal = Arc::new(AtomicBool::new(false));
+        let companion = Arc::new(companion::CompanionSlot::default());
 
         // Spawn idle watcher thread
         {
             let slot_clone = Arc::clone(&slot);
+            let companion_clone = Arc::clone(&companion);
             let app_handle_clone = app_handle.clone();
             let last_activity_clone = Arc::clone(&last_activity);
             let requests_clone = Arc::clone(&requests);
@@ -251,6 +259,7 @@ impl TTSManager {
                                 .when_idle(None, || slot_clone.unload_idle())
                                 .flatten();
                             if let Some(unloaded_generation) = unloaded {
+                                companion_clone.retain(None);
                                 debug!("Unloaded TTS model due to inactivity");
                                 emit_model_state(
                                     &app_handle_clone,
@@ -286,7 +295,64 @@ impl TTSManager {
             shutdown_signal,
             espeak_ng_path: espeak_paths.0,
             espeak_ng_data_path: espeak_paths.1,
+            companion,
         })
+    }
+
+    /// Brings the companion in line with the selected model and the read
+    /// languages, off the caller's thread: drops it when it is no longer
+    /// needed and loads it next to a loaded model. With `download`, a
+    /// companion that is needed and missing is downloaded first: the user
+    /// just chose the languages or the model. After a load alone it is not,
+    /// so a companion the user deleted is not brought back at each start.
+    pub fn sync_companion(&self, download: bool) {
+        let app_handle = self.app_handle.clone();
+        let model_manager = Arc::clone(&self.model_manager);
+        let slot = Arc::clone(&self.slot);
+        let companion = Arc::clone(&self.companion);
+        let espeak = (
+            self.espeak_ng_path.clone(),
+            self.espeak_ng_data_path.clone(),
+        );
+        thread::spawn(move || {
+            let settings = get_settings(&app_handle);
+            let models = model_manager.get_available_models();
+            let needed = companion::companion_for(
+                &models,
+                &settings.selected_model,
+                settings.read_languages().languages,
+            );
+            if companion.retain(needed.as_deref()) {
+                info!("Dropped the companion model: the read languages no longer need it");
+            }
+            let Some(needed) = needed else { return };
+            let Some(info) = models.iter().find(|m| m.id == needed) else {
+                return;
+            };
+            if !info.is_downloaded {
+                if info.is_downloading || !download {
+                    return;
+                }
+                info!("Downloading {} to read the second language", info.name);
+                let model_manager = Arc::clone(&model_manager);
+                tauri::async_runtime::spawn(async move {
+                    match model_manager.download_model(&needed).await {
+                        Ok(()) => {
+                            if let Some(tts) = app_handle.try_state::<Arc<TTSManager>>() {
+                                tts.sync_companion(false);
+                            }
+                        }
+                        Err(e) => warn!("Could not download the companion model {}: {}", needed, e),
+                    }
+                });
+                return;
+            }
+            // Loaded next to the selected model only: an unloaded model
+            // keeps nothing in memory.
+            if slot.loaded().is_some() {
+                ensure_companion(&companion, &app_handle, &model_manager, &needed, &espeak);
+            }
+        });
     }
 
     /// Begins a new TTS request when idle.
@@ -502,6 +568,9 @@ impl TTSManager {
                 );
             } else {
                 info!("{} model loaded successfully", model_name);
+                if let Some(tts) = app_handle.try_state::<Arc<TTSManager>>() {
+                    tts.sync_companion(false);
+                }
                 emit_model_state(
                     &app_handle,
                     ModelStateEvent {
@@ -675,6 +744,41 @@ impl TTSManager {
         Ok(voices)
     }
 
+    /// Drops the companion if it is `model_id` (being deleted).
+    pub fn forget_companion(&self, model_id: &str) {
+        if self
+            .companion
+            .loaded()
+            .is_some_and(|(id, _, _)| id == model_id)
+        {
+            self.companion.retain(None);
+        }
+    }
+
+    /// The voices of each language the app reads: the selected model's, or
+    /// the companion's for a language the selected model does not declare.
+    pub fn voices_by_language(&self) -> Result<Vec<(Lang, Vec<String>)>> {
+        let voices = self.get_available_voices()?;
+        let mut grouped = crate::language::group_voices(&voices);
+        let Some((_, declares, companion_voices)) = self.companion.loaded() else {
+            return Ok(grouped);
+        };
+        let main_declares = self
+            .loaded_model_id()
+            .and_then(|id| self.model_manager.get_model_info(&id))
+            .map(|info| companion::declared(&info))
+            .unwrap_or_default();
+        let from_companion = crate::language::group_voices(&companion_voices);
+        for (lang, list) in &mut grouped {
+            if !main_declares.contains(lang) && declares.contains(lang) {
+                if let Some((_, theirs)) = from_companion.iter().find(|(l, _)| l == lang) {
+                    *list = theirs.clone();
+                }
+            }
+        }
+        Ok(grouped)
+    }
+
     /// Id of the loaded model, including while its engine is checked out by
     /// a synthesis.
     pub fn loaded_model_id(&self) -> Option<String> {
@@ -701,6 +805,7 @@ impl TTSManager {
     pub fn unload_model(&self) -> Result<()> {
         debug!("Unloading TTS model");
         let unloaded_generation = self.slot.invalidate();
+        self.companion.retain(None);
         emit_model_state(
             &self.app_handle,
             ModelStateEvent {
@@ -763,6 +868,11 @@ impl TTSManager {
 
         let slot = Arc::clone(&self.slot);
         let model_manager = Arc::clone(&self.model_manager);
+        let companion_slot = Arc::clone(&self.companion);
+        let espeak = (
+            self.espeak_ng_path.clone(),
+            self.espeak_ng_data_path.clone(),
+        );
         let read_cancel = self.read_cancel_token(request_id);
         let read_cancel_slot = Arc::clone(&self.read_cancel);
         let requests = Arc::clone(&self.requests);
@@ -924,11 +1034,33 @@ impl TTSManager {
             let engine_type = model_manager
                 .get_model_info(&read_model_id)
                 .map(|info| info.engine_type);
+            let choice = tts_settings.read_languages();
+            // The companion this read needs, loaded now if a sync has not
+            // loaded it yet (a read never waits on a download).
+            let models = model_manager.get_available_models();
+            let companion_info =
+                companion::companion_for(&models, &read_model_id, choice.languages)
+                    .filter(|id| models.iter().any(|m| &m.id == id && m.is_downloaded))
+                    .and_then(|id| {
+                        ensure_companion(&companion_slot, &app_handle, &model_manager, &id, &espeak)
+                    });
+            let main_declares = models
+                .iter()
+                .find(|m| m.id == read_model_id)
+                .map(companion::declared)
+                .unwrap_or_default();
             let reading = Reading::resolve(
-                &tts_settings.read_languages(),
+                &choice,
                 tts_settings.text_normalizer_enabled,
                 engine_type.as_ref(),
                 &available_voices,
+                companion_info
+                    .as_ref()
+                    .map(|(declares, voices)| CompanionVoices {
+                        main_declares: &main_declares,
+                        declares,
+                        voices,
+                    }),
             );
             let (chunks, chunk_source) = prepare_segment(
                 &app_handle,
@@ -1036,6 +1168,7 @@ impl TTSManager {
                     style_index,
                     shorten_first_chunk,
                     reading,
+                    companion: companion_slot,
                     is_preview,
                     selection: selection_source,
                     baseline,
@@ -1290,6 +1423,8 @@ struct ReadContext {
     shorten_first_chunk: bool,
     /// How the read speaks: its languages and the voice of each.
     reading: Reading,
+    /// The companion model, for the languages it reads.
+    companion: Arc<companion::CompanionSlot>,
     is_preview: bool,
     selection: Arc<dyn SelectionSource>,
     baseline: continuation::Baseline,
@@ -1365,6 +1500,7 @@ fn play_read(ctx: ReadContext, first: Segment, host: Arc<dyn ReadHost>) {
         style_index,
         shorten_first_chunk,
         reading,
+        companion,
         is_preview,
         selection,
         mut baseline,
@@ -1747,8 +1883,20 @@ fn play_read(ctx: ReadContext, first: Segment, host: Arc<dyn ReadHost>) {
                     keep_going: &keep_going,
                     has_room: &has_room,
                 };
+                // Held through the chunk: an unload of the companion waits
+                // for it.
+                let mut companion_guard = reading
+                    .voices
+                    .uses_companion()
+                    .then(|| companion.inner.lock().unwrap_or_else(|p| p.into_inner()));
+                let companion_engine: Option<&mut dyn SpeechEngine> =
+                    match companion_guard.as_mut().and_then(|guard| guard.as_mut()) {
+                        Some(c) => Some(c.engine.as_mut()),
+                        None => None,
+                    };
                 synthesize_by_language(
                     checked_out.engine_mut().as_mut(),
+                    companion_engine,
                     &prepared.segments,
                     &reading.voices,
                     shared_style_index,
@@ -3253,6 +3401,58 @@ fn clear_active_request_if_owned(active_request: &Arc<AtomicU64>, request_id: u6
     let _ = active_request.compare_exchange(request_id, 0, Ordering::SeqCst, Ordering::SeqCst);
 }
 
+/// The companion `model_id`, loaded into `slot` if it is not there yet:
+/// its languages and voices, or `None` when it fails to load. Loads under
+/// the slot's lock, so two callers never load it twice.
+fn ensure_companion(
+    slot: &companion::CompanionSlot,
+    app_handle: &AppHandle,
+    model_manager: &ModelManager,
+    model_id: &str,
+    espeak: &(Option<PathBuf>, Option<PathBuf>),
+) -> Option<(Vec<Lang>, Vec<String>)> {
+    let mut inner = slot.inner.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some(loaded) = inner.as_ref().filter(|c| c.model_id == model_id) {
+        return Some((loaded.declared.clone(), loaded.voices.clone()));
+    }
+    let info = model_manager.get_model_info(model_id)?;
+    let model_dir = if model_id == MODEL_ID {
+        resolve_kokoro_model_dir(app_handle).ok()?
+    } else {
+        model_manager.model_dir(&info)
+    };
+    let started = Instant::now();
+    let loaded = model_families::family_for(&info.engine_type).load(&LoadContext {
+        model_dir: &model_dir,
+        cache_dir: Some(model_manager.model_dir(&info)).filter(|d| d.is_dir()),
+        espeak_bin: espeak.0.clone(),
+        espeak_data: espeak.1.clone(),
+        num_threads: infer_kokoro_thread_count(),
+    });
+    let mut engine = match loaded {
+        Ok(engine) => engine,
+        Err(e) => {
+            warn!("Could not load the companion model {}: {}", info.name, e);
+            return None;
+        }
+    };
+    engine.warmup();
+    let voices = engine.list_voices();
+    let declared = companion::declared(&info);
+    info!(
+        "Loaded {} as the companion model in {} ms",
+        info.name,
+        started.elapsed().as_millis()
+    );
+    *inner = Some(companion::Companion {
+        model_id: model_id.to_string(),
+        declared: declared.clone(),
+        voices: voices.clone(),
+        engine,
+    });
+    Some((declared, voices))
+}
+
 fn estimate_kokoro_style_index(chunks: &[String]) -> usize {
     chunks
         .iter()
@@ -3276,21 +3476,36 @@ impl Reading {
         normalize: bool,
         engine: Option<&EngineType>,
         available: &[String],
+        companion: Option<CompanionVoices<'_>>,
     ) -> Self {
         Self {
             languages: choice.languages,
             normalize,
-            voices: LanguageVoices::resolve(choice, engine, available),
+            voices: LanguageVoices::resolve_with(choice, engine, available, companion),
         }
     }
 }
 
-/// The voice that reads each language of a read, and the espeak-ng
-/// language it phonemizes in when the voice is not of that language.
+/// The voice that reads each language of a read, the espeak-ng language
+/// it phonemizes in when the voice is not of that language, and whether
+/// the companion model reads it (see [`companion`]).
 #[derive(Debug, Clone, PartialEq)]
 struct LanguageVoices {
     /// Main language first.
-    entries: Vec<(Lang, String, Option<&'static str>)>,
+    entries: Vec<(Lang, String, Option<&'static str>, bool)>,
+}
+
+/// One part of a chunk: its text, voice, espeak-ng language and whether
+/// the companion model reads it.
+type Part<'a> = (String, &'a str, Option<&'static str>, bool);
+
+/// What the companion of a read offers: the languages the selected model
+/// declares, and the companion's languages and voices.
+#[derive(Debug, Clone, Copy)]
+struct CompanionVoices<'a> {
+    main_declares: &'a [Lang],
+    declares: &'a [Lang],
+    voices: &'a [String],
 }
 
 /// The voice a language gets when none was chosen: the one the comparison
@@ -3348,7 +3563,7 @@ impl LanguageVoices {
                 entries: choice
                     .languages
                     .all()
-                    .map(|l| (l, fallback.clone(), None))
+                    .map(|l| (l, fallback.clone(), None, false))
                     .collect(),
             };
         }
@@ -3359,16 +3574,52 @@ impl LanguageVoices {
             langs.primary,
             main_voice.clone(),
             primary.is_none().then(|| langs.primary.espeak()),
+            false,
         )];
         if let Some(secondary) = langs.secondary {
             entries.push(
                 match kokoro_voice_for(secondary, choice.secondary_voice.as_deref(), available) {
-                    Some(voice) => (secondary, voice, None),
-                    None => (secondary, main_voice, Some(secondary.espeak())),
+                    Some(voice) => (secondary, voice, None, false),
+                    None => (secondary, main_voice, Some(secondary.espeak()), false),
                 },
             );
         }
         Self { entries }
+    }
+
+    /// As [`Self::resolve`], then each read language the selected model
+    /// does not declare goes to the companion, with its voice of that
+    /// language (the chosen one when the companion has it).
+    fn resolve_with(
+        choice: &crate::settings::LanguageChoice,
+        engine: Option<&EngineType>,
+        available: &[String],
+        companion: Option<CompanionVoices<'_>>,
+    ) -> Self {
+        let mut voices = Self::resolve(choice, engine, available);
+        let Some(companion) = companion.filter(|_| engine == Some(&EngineType::Kokoro)) else {
+            return voices;
+        };
+        for entry in &mut voices.entries {
+            let lang = entry.0;
+            if companion.main_declares.contains(&lang) || !companion.declares.contains(&lang) {
+                continue;
+            }
+            let chosen = if lang == choice.languages.primary {
+                choice.primary_voice.as_deref()
+            } else {
+                choice.secondary_voice.as_deref()
+            };
+            if let Some(voice) = kokoro_voice_for(lang, chosen, companion.voices) {
+                *entry = (lang, voice, None, true);
+            }
+        }
+        voices
+    }
+
+    /// Whether the companion reads any language of the read.
+    fn uses_companion(&self) -> bool {
+        self.entries.iter().any(|e| e.3)
     }
 
     /// The voice and espeak-ng language for `lang` (the main voice for a
@@ -3384,30 +3635,40 @@ impl LanguageVoices {
 
     /// The runs of a chunk grouped by voice: consecutive runs with the same
     /// voice and pronunciation are read in one call.
-    fn parts<'a>(
-        &'a self,
-        runs: &[crate::language::Segment],
-    ) -> Vec<(String, &'a str, Option<&'static str>)> {
-        let mut parts: Vec<(String, &str, Option<&'static str>)> = Vec::new();
+    fn parts<'a>(&'a self, runs: &[crate::language::Segment]) -> Vec<Part<'a>> {
+        let mut parts: Vec<Part<'a>> = Vec::new();
         for run in runs {
             let (voice, lang) = self.for_language(run.lang);
+            let on_companion = self.on_companion(run.lang);
             match parts.last_mut() {
-                Some(last) if last.1 == voice && last.2 == lang => last.0.push_str(&run.text),
-                _ => parts.push((run.text.clone(), voice, lang)),
+                Some(last) if last.1 == voice && last.2 == lang && last.3 == on_companion => {
+                    last.0.push_str(&run.text)
+                }
+                _ => parts.push((run.text.clone(), voice, lang, on_companion)),
             }
         }
         parts
     }
+
+    /// Whether the companion reads `lang`.
+    fn on_companion(&self, lang: Lang) -> bool {
+        self.entries
+            .iter()
+            .find(|e| e.0 == lang)
+            .is_some_and(|e| e.3)
+    }
 }
 
-/// Synthesizes one chunk, each run with the voice of its language. A chunk
-/// with a single voice is one call (and streams, when the engine does).
-/// With several, an engine that streams reads them one after another, and
-/// one that does not gets its parts joined without the long silence at
-/// each part's edges (see [`join_parts`]).
+/// Synthesizes one chunk, each run with the voice of its language, on the
+/// selected model or, for a language it does not declare, on the
+/// companion. A chunk with a single voice is one call (and streams, when
+/// the engine does). With several, an engine that streams reads them one
+/// after another, and otherwise the parts are joined without the long
+/// silence at each part's edges (see [`join_parts`]).
 #[allow(clippy::too_many_arguments)]
 fn synthesize_by_language(
     engine: &mut dyn SpeechEngine,
+    mut companion: Option<&mut dyn SpeechEngine>,
     runs: &[crate::language::Segment],
     voices: &LanguageVoices,
     style_index: usize,
@@ -3416,13 +3677,17 @@ fn synthesize_by_language(
     control: &StreamControl<'_>,
 ) -> Result<(), String> {
     let parts = voices.parts(runs);
+    let any_companion = parts.iter().any(|p| p.3);
     match parts.as_slice() {
         [] => Ok(()),
-        [(text, voice, None)] => {
-            engine.synthesize_streaming(text, voice, style_index, speed, on_audio, control)
-        }
-        _ if engine.streams() => {
-            for (text, voice, _) in &parts {
+        [(text, voice, None, on_companion)] => match companion.as_deref_mut() {
+            Some(companion) if *on_companion => {
+                companion.synthesize_streaming(text, voice, style_index, speed, on_audio, control)
+            }
+            _ => engine.synthesize_streaming(text, voice, style_index, speed, on_audio, control),
+        },
+        _ if engine.streams() && !any_companion => {
+            for (text, voice, _, _) in &parts {
                 if !(control.keep_going)() {
                     break;
                 }
@@ -3433,11 +3698,24 @@ fn synthesize_by_language(
         _ => {
             let mut rate = 0;
             let mut audio = Vec::with_capacity(parts.len());
-            for (text, voice, lang) in &parts {
+            for (text, voice, lang, on_companion) in &parts {
                 if !(control.keep_going)() {
                     return Ok(());
                 }
-                let result = engine.synthesize_in(text, voice, *lang, style_index, speed)?;
+                let result = match companion.as_deref_mut() {
+                    Some(companion) if *on_companion => {
+                        companion.synthesize_in(text, voice, *lang, style_index, speed)?
+                    }
+                    _ => engine.synthesize_in(text, voice, *lang, style_index, speed)?,
+                };
+                // Parts at another rate cannot be joined: what came before
+                // is handed over first.
+                if rate != 0 && result.sample_rate != rate {
+                    let joined = join_parts(std::mem::take(&mut audio), rate);
+                    if !joined.is_empty() {
+                        on_audio(joined, rate);
+                    }
+                }
                 rate = result.sample_rate;
                 audio.push(result.samples);
             }
@@ -4369,12 +4647,14 @@ fn split_breaks_numeric_connector(text: &str, idx: usize) -> bool {
 /// Measurements with the real Kokoro model, run by hand (`--ignored`). Both
 /// read the model from `LATENCY_MODEL_DIR`, the voice from `LATENCY_VOICE`,
 /// the text from `LATENCY_TEXT`, the thread count from `LATENCY_THREADS` and
-/// espeak-ng from `ESPEAK_NG_BIN` / `ESPEAK_NG_DATA`.
+/// espeak-ng from `ESPEAK_NG_BIN` / `ESPEAK_NG_DATA`. With
+/// `LATENCY_COMPANION_DIR`, a companion model (Kokoro) reads the languages
+/// the main model does not declare, listed in `LATENCY_MAIN_LANGS`.
 #[cfg(test)]
 mod measurements {
     use super::{
         estimate_kokoro_style_index, split_text_with_limits, synthesize_by_language, ChunkJoiner,
-        LanguageVoices, StreamControl, BUFFERED_CHUNK_LIMITS,
+        CompanionVoices, LanguageVoices, StreamControl, BUFFERED_CHUNK_LIMITS,
     };
     use crate::language::{Lang, ReadLanguages, Segment};
     use crate::managers::model::EngineType;
@@ -4423,7 +4703,11 @@ mod measurements {
     }
 
     fn load(cache: &std::path::Path) -> Box<dyn SpeechEngine> {
-        let dir = std::path::PathBuf::from(env("LATENCY_MODEL_DIR"));
+        load_from(&env("LATENCY_MODEL_DIR"), cache)
+    }
+
+    fn load_from(dir: &str, cache: &std::path::Path) -> Box<dyn SpeechEngine> {
+        let dir = std::path::PathBuf::from(dir);
         let ctx = LoadContext {
             model_dir: &dir,
             cache_dir: Some(cache.to_path_buf()),
@@ -4434,9 +4718,70 @@ mod measurements {
         family_for(&EngineType::Kokoro).load(&ctx).unwrap()
     }
 
+    /// The languages the main model declares (`LATENCY_MAIN_LANGS`, all of
+    /// them when unset).
+    fn main_declares() -> Vec<Lang> {
+        match std::env::var("LATENCY_MAIN_LANGS") {
+            Ok(tags) => tags.split(',').filter_map(Lang::from_tag).collect(),
+            Err(_) => Lang::ALL.to_vec(),
+        }
+    }
+
+    /// The voices of the read, with the companion's when there is one.
+    fn voices_for(
+        choice: &LanguageChoice,
+        main: &dyn SpeechEngine,
+        companion: Option<&dyn SpeechEngine>,
+    ) -> LanguageVoices {
+        let main_declares = main_declares();
+        let companion_voices = companion.map(|c| c.list_voices()).unwrap_or_default();
+        LanguageVoices::resolve_with(
+            choice,
+            Some(&EngineType::Kokoro),
+            &main.list_voices(),
+            companion.map(|_| CompanionVoices {
+                main_declares: &main_declares,
+                declares: &Lang::ALL,
+                voices: &companion_voices,
+            }),
+        )
+    }
+
+    /// Memory of this process as macOS counts it (`footprint`, the number
+    /// Activity Monitor shows), in MB.
+    fn footprint_mb() -> f64 {
+        let out = std::process::Command::new("footprint")
+            .arg(std::process::id().to_string())
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        let after = text.split("Footprint: ").nth(1).expect("a footprint line");
+        let mut words = after.split_whitespace();
+        let value: f64 = words.next().unwrap().parse().unwrap();
+        match words.next().unwrap() {
+            "KB" => value / 1024.0,
+            "MB" => value,
+            "GB" => value * 1024.0,
+            _ => value / (1024.0 * 1024.0),
+        }
+    }
+
+    /// The fastest of three runs of `f`, in seconds (the machine is shared,
+    /// so the fastest is the least disturbed).
+    fn fastest(mut f: impl FnMut()) -> f32 {
+        (0..3)
+            .map(|_| {
+                let t = Instant::now();
+                f();
+                t.elapsed().as_secs_f32()
+            })
+            .fold(f32::MAX, f32::min)
+    }
+
     /// One chunk, by language, as the read synthesizes it.
     fn synthesize(
         engine: &mut dyn SpeechEngine,
+        companion: Option<&mut dyn SpeechEngine>,
         runs: &[Segment],
         voices: &LanguageVoices,
         style: usize,
@@ -4451,6 +4796,7 @@ mod measurements {
         let mut rate = 0;
         synthesize_by_language(
             engine,
+            companion,
             runs,
             voices,
             style,
@@ -4487,10 +4833,9 @@ mod measurements {
             if warm {
                 engine.warmup();
             }
-            let voices =
-                LanguageVoices::resolve(&choice, Some(&EngineType::Kokoro), &engine.list_voices());
+            let voices = voices_for(&choice, engine.as_ref(), None);
             let t = Instant::now();
-            let (samples, rate) = synthesize(engine.as_mut(), first, &voices, style);
+            let (samples, rate) = synthesize(engine.as_mut(), None, first, &voices, style);
             let synth = t.elapsed().as_secs_f32();
             let total = if warm { synth } else { load_secs + synth };
             println!(
@@ -4513,8 +4858,11 @@ mod measurements {
         let style = estimate_kokoro_style_index(&texts);
         let cache = tempfile::tempdir().unwrap();
         let mut engine = load(cache.path());
-        let voices =
-            LanguageVoices::resolve(&choice, Some(&EngineType::Kokoro), &engine.list_voices());
+        let companion_cache = tempfile::tempdir().unwrap();
+        let mut companion = std::env::var("LATENCY_COMPANION_DIR")
+            .ok()
+            .map(|dir| load_from(&dir, companion_cache.path()));
+        let voices = voices_for(&choice, engine.as_ref(), companion.as_deref());
         println!("VOICES: {voices:?}");
         let mut joiner = ChunkJoiner::default();
         let mut samples = Vec::new();
@@ -4527,7 +4875,11 @@ mod measurements {
                     .collect::<Vec<_>>()
                     .join(" | ")
             );
-            let (audio, r) = synthesize(engine.as_mut(), runs, &voices, style);
+            let companion: Option<&mut dyn SpeechEngine> = match companion.as_mut() {
+                Some(c) => Some(c.as_mut()),
+                None => None,
+            };
+            let (audio, r) = synthesize(engine.as_mut(), companion, runs, &voices, style);
             rate = r;
             joiner.begin_chunk();
             samples.extend(joiner.push(&audio));
@@ -4546,12 +4898,89 @@ mod measurements {
         }
         wav.finalize().unwrap();
     }
+
+    /// What the companion costs: the memory it adds next to the main model
+    /// (as macOS counts it), how long it takes to load, and the time to
+    /// synthesize the first chunk of `LATENCY_TEXT` with a run in the
+    /// second language, and that run alone, by the main model in its own
+    /// pronunciation of the language against the companion.
+    #[test]
+    #[ignore]
+    fn companion_cost() {
+        let choice = choice();
+        let chunks = read_chunks(&choice);
+        let texts: Vec<String> = chunks.iter().map(|c| joined(c)).collect();
+        let style = estimate_kokoro_style_index(&texts);
+        let mixed = chunks
+            .iter()
+            .find(|c| c.iter().any(|r| r.lang != choice.languages.primary))
+            .expect("a chunk in the second language");
+        let second: Vec<Segment> = mixed
+            .iter()
+            .filter(|r| r.lang != choice.languages.primary)
+            .cloned()
+            .collect();
+        let cache = tempfile::tempdir().unwrap();
+        let before = footprint_mb();
+        let mut engine = load(cache.path());
+        engine.warmup();
+        let with_main = footprint_mb();
+        let alone = voices_for(&choice, engine.as_ref(), None);
+        let main_second = fastest(|| {
+            synthesize(engine.as_mut(), None, &second, &alone, style);
+        });
+        let main_mixed = fastest(|| {
+            synthesize(engine.as_mut(), None, mixed, &alone, style);
+        });
+
+        let companion_cache = tempfile::tempdir().unwrap();
+        let t = Instant::now();
+        let mut companion = load_from(&env("LATENCY_COMPANION_DIR"), companion_cache.path());
+        companion.warmup();
+        let load_secs = t.elapsed().as_secs_f32();
+        let with_both = footprint_mb();
+        let voices = voices_for(&choice, engine.as_ref(), Some(companion.as_ref()));
+        let both_second = fastest(|| {
+            synthesize(
+                engine.as_mut(),
+                Some(companion.as_mut()),
+                &second,
+                &voices,
+                style,
+            );
+        });
+        let both_mixed = fastest(|| {
+            synthesize(
+                engine.as_mut(),
+                Some(companion.as_mut()),
+                mixed,
+                &voices,
+                style,
+            );
+        });
+        println!("CHUNK: {}", joined(mixed));
+        println!("VOICES: {voices:?}");
+        println!(
+            "MEMORY: main model {:.0} MB, companion adds {:.0} MB (process {with_both:.0} MB)",
+            with_main - before,
+            with_both - with_main
+        );
+        println!("COMPANION LOAD: {load_secs:.2}s (warmup included)");
+        println!(
+            "LATENCY second-language run ({} chars): main model {main_second:.2}s, companion {both_second:.2}s",
+            joined(&second).chars().count()
+        );
+        println!(
+            "LATENCY mixed chunk ({} chars): main model alone {main_mixed:.2}s, with companion {both_mixed:.2}s",
+            joined(mixed).chars().count()
+        );
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::TtsLifecycleState;
-    use super::{EngineType, LanguageVoices, SpeechEngine, StreamControl};
+    use super::{CompanionVoices, EngineType, LanguageVoices, SpeechEngine, StreamControl};
     use crate::language::{Lang, ReadLanguages};
     const PT_BR_ONLY: &[Lang] = &[Lang::PtBr];
     use super::{
@@ -5655,7 +6084,7 @@ Finally, the third paragraph closes the test. If you can hear this sentence, pla
         ];
         assert_eq!(
             voices.parts(&runs),
-            vec![("Olá. Hello there.".to_string(), "ryan", None)]
+            vec![("Olá. Hello there.".to_string(), "ryan", None, false)]
         );
     }
 
@@ -5679,9 +6108,9 @@ Finally, the third paragraph closes the test. If you can hear this sentence, pla
         assert_eq!(
             voices.parts(&runs),
             vec![
-                ("Você confirmou? ".to_string(), "pf_dora", None),
-                ("Please don't be late.".to_string(), "af_heart", None),
-                (" Até já.".to_string(), "pf_dora", None),
+                ("Você confirmou? ".to_string(), "pf_dora", None, false),
+                ("Please don't be late.".to_string(), "af_heart", None, false),
+                (" Até já.".to_string(), "pf_dora", None, false),
             ]
         );
     }
@@ -5757,6 +6186,7 @@ Finally, the third paragraph closes the test. If you can hear this sentence, pla
         };
         super::synthesize_by_language(
             &mut engine,
+            None,
             &runs,
             &voices,
             0,
@@ -5783,9 +6213,147 @@ Finally, the third paragraph closes the test. If you can hear this sentence, pla
             calls: Vec::new(),
         };
         let pt = vec![runs[0].clone()];
-        super::synthesize_by_language(&mut engine, &pt, &voices, 0, 1.0, &mut |_, _| {}, &control)
-            .unwrap();
+        super::synthesize_by_language(
+            &mut engine,
+            None,
+            &pt,
+            &voices,
+            0,
+            1.0,
+            &mut |_, _| {},
+            &control,
+        )
+        .unwrap();
         assert_eq!(engine.calls.len(), 1);
+    }
+
+    fn canora_voices() -> Vec<String> {
+        let mut voices = kokoro_voices();
+        voices.retain(|v| !v.starts_with('p'));
+        voices.extend(["pf_beatriz".to_string(), "pm_rafael".to_string()]);
+        voices
+    }
+
+    /// With Canora selected (it declares only pt-BR), English goes to the
+    /// companion with its English voice, and pt-BR stays on Canora.
+    #[test]
+    fn a_language_the_model_does_not_declare_goes_to_the_companion() {
+        let kokoro = kokoro_voices();
+        let companion = CompanionVoices {
+            main_declares: &[Lang::PtBr],
+            declares: &Lang::ALL,
+            voices: &kokoro,
+        };
+        let choice = choice(
+            Lang::PtBr,
+            Some("pf_beatriz"),
+            Some(Lang::EnUs),
+            Some("am_michael"),
+        );
+        let voices = LanguageVoices::resolve_with(
+            &choice,
+            Some(&EngineType::Kokoro),
+            &canora_voices(),
+            Some(companion),
+        );
+        assert_eq!(voices.for_language(Lang::PtBr), ("pf_beatriz", None));
+        assert!(!voices.on_companion(Lang::PtBr));
+        assert_eq!(voices.for_language(Lang::EnUs), ("am_michael", None));
+        assert!(voices.on_companion(Lang::EnUs));
+        assert!(voices.uses_companion());
+        // Without a companion (not downloaded yet), Canora reads it as before.
+        let alone = LanguageVoices::resolve_with(
+            &choice,
+            Some(&EngineType::Kokoro),
+            &canora_voices(),
+            None,
+        );
+        assert!(!alone.uses_companion());
+        assert_eq!(alone.for_language(Lang::EnUs), ("am_michael", None));
+        // A remote engine never mixes in a local model.
+        let remote = LanguageVoices::resolve_with(
+            &choice,
+            Some(&EngineType::OpenAiCompatible),
+            &["ryan".to_string()],
+            Some(companion),
+        );
+        assert!(!remote.uses_companion());
+    }
+
+    /// Each part is read by the engine of its language: Canora's parts by
+    /// Canora, the English one by the companion.
+    #[test]
+    fn the_companion_reads_its_parts_of_a_chunk() {
+        let kokoro = kokoro_voices();
+        let voices = LanguageVoices::resolve_with(
+            &choice(Lang::PtBr, Some("pf_beatriz"), Some(Lang::EnUs), None),
+            Some(&EngineType::Kokoro),
+            &canora_voices(),
+            Some(CompanionVoices {
+                main_declares: &[Lang::PtBr],
+                declares: &Lang::ALL,
+                voices: &kokoro,
+            }),
+        );
+        let run = |text: &str, lang| crate::language::Segment {
+            text: text.into(),
+            lang,
+        };
+        let runs = vec![
+            run("Você confirmou? ", Lang::PtBr),
+            run("Please don't be late.", Lang::EnUs),
+        ];
+        let mut canora = Recorder {
+            streams: false,
+            calls: Vec::new(),
+        };
+        let mut companion = Recorder {
+            streams: false,
+            calls: Vec::new(),
+        };
+        let keep_going = || true;
+        let has_room = || true;
+        let control = StreamControl {
+            keep_going: &keep_going,
+            has_room: &has_room,
+        };
+        let mut pieces = 0;
+        super::synthesize_by_language(
+            &mut canora,
+            Some(&mut companion),
+            &runs,
+            &voices,
+            0,
+            1.0,
+            &mut |_, _| pieces += 1,
+            &control,
+        )
+        .unwrap();
+        assert_eq!(
+            canora.calls,
+            vec![("Você confirmou? ".into(), "pf_beatriz".into(), None)]
+        );
+        assert_eq!(
+            companion.calls,
+            vec![("Please don't be late.".into(), "af_heart".into(), None)]
+        );
+        assert_eq!(pieces, 1);
+        // A chunk only in English is one call on the companion.
+        canora.calls.clear();
+        companion.calls.clear();
+        super::synthesize_by_language(
+            &mut canora,
+            Some(&mut companion),
+            &runs[1..],
+            &voices,
+            0,
+            1.0,
+            &mut |_, _| {},
+            &control,
+        )
+        .unwrap();
+        assert!(canora.calls.is_empty());
+        assert_eq!(companion.calls.len(), 1);
     }
 
     /// Each part is synthesized on its own and starts and ends with some

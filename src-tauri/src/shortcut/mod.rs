@@ -547,7 +547,16 @@ pub fn change_primary_language_setting(app: AppHandle, language: Lang) -> Result
             s.secondary_voice = None;
         }
     });
+    sync_companion(&app);
     Ok(())
+}
+
+/// The read languages changed: load, download or drop the model that
+/// reads the ones the selected model does not declare.
+fn sync_companion(app: &AppHandle) {
+    if let Some(tts) = app.try_state::<std::sync::Arc<crate::managers::tts::TTSManager>>() {
+        tts.sync_companion(true);
+    }
 }
 
 #[tauri::command]
@@ -593,7 +602,9 @@ pub fn change_secondary_language_setting(
         }
         s.secondary_language = language;
         Ok(())
-    })
+    })?;
+    sync_companion(&app);
+    Ok(())
 }
 
 #[tauri::command]

@@ -107,8 +107,10 @@ pub(crate) fn builtin_models() -> Vec<ModelInfo> {
         // Canora Portuguese (EmpirioLabs, Apache-2.0): Kokoro-82M fine-tuned
         // for Brazilian Portuguese, full precision, with its two voices as
         // raw `.voice` files (which also selects Kokoro's own phoneme
-        // pipeline, see model_families::kokoro). The Kokoro archive lends
-        // the English voices that read English passages.
+        // pipeline, see model_families::kokoro). It declares only pt-BR:
+        // the passages in another language are read by Kokoro, loaded next
+        // to it (see managers::tts::companion). The Kokoro archive it
+        // carries lends their voices when Kokoro is not there.
         model(
             CANORA_ID,
             "Canora Portuguese",

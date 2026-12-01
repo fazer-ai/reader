@@ -18,9 +18,15 @@ pub struct ModelSelection {
 #[tauri::command]
 #[specta::specta]
 pub async fn get_available_models(
+    app: AppHandle,
     model_manager: State<'_, Arc<ModelManager>>,
 ) -> Result<Vec<ModelInfo>, String> {
-    Ok(model_manager.get_available_models())
+    // The model recommended to start with is the one made for the main
+    // language (Canora for pt-BR).
+    let mut models = model_manager.get_available_models();
+    let primary = get_settings(&app).read_languages().languages.primary;
+    crate::managers::tts::companion::recommend_for(&mut models, primary);
+    Ok(models)
 }
 
 #[tauri::command]
@@ -49,17 +55,17 @@ pub struct LanguageVoiceList {
     pub voices: Vec<String>,
 }
 
-/// The voices of the loaded Kokoro model, by language, for every language
-/// the app reads (an empty list: the model has no voice for it).
+/// The voices of each language the app reads, from the loaded model or,
+/// for a language it does not declare, from the companion (an empty list:
+/// no voice for it).
 #[tauri::command]
 #[specta::specta]
 pub async fn get_voices_by_language(
     tts_manager: State<'_, Arc<TTSManager>>,
 ) -> Result<Vec<LanguageVoiceList>, String> {
-    let voices = tts_manager
-        .get_available_voices()
-        .map_err(|e| e.to_string())?;
-    Ok(crate::language::group_voices(&voices)
+    Ok(tts_manager
+        .voices_by_language()
+        .map_err(|e| e.to_string())?
         .into_iter()
         .map(|(language, voices)| LanguageVoiceList { language, voices })
         .collect())
@@ -116,6 +122,8 @@ pub async fn delete_model(
         tts_manager.unload_model().map_err(|e| e.to_string())?;
     }
 
+    tts_manager.forget_companion(&model_id);
+
     model_manager
         .delete_model(&model_id)
         .map_err(|e| e.to_string())
@@ -158,6 +166,10 @@ pub async fn set_active_model(
         } else {
             tts_manager.initiate_model_load();
         }
+        // The model that reads the languages this one does not declare is
+        // downloaded now, if it is missing (Kokoro for English next to
+        // Canora).
+        tts_manager.sync_companion(true);
         // What is selected now (this selection, or a later one) and its
         // revision.
         let (model_id, revision) = selection_snapshot(&app_handle);

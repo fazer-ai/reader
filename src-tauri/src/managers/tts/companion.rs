@@ -78,42 +78,102 @@ pub(crate) fn recommend_for(models: &mut [ModelInfo], lang: Lang) {
     }
 }
 
-/// A loaded companion: its model, its voices and the languages it reads.
-pub(crate) struct Companion {
+/// What a loaded companion offers: its model, the languages it reads and
+/// its voices.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct CompanionInfo {
     pub model_id: String,
     pub declared: Vec<Lang>,
     pub voices: Vec<String>,
-    pub engine: TtsEngine,
+    /// The generation of the selected model's slot it was loaded next to.
+    pub main_generation: u64,
 }
 
-/// The companion in memory, if any. A read holds the lock while it
-/// synthesizes with it.
+#[derive(Default)]
+struct State {
+    /// Bumped by every drop: a load or a checked-out engine from before
+    /// it is not put back.
+    generation: u64,
+    info: Option<CompanionInfo>,
+    /// `None` while a read has it checked out.
+    engine: Option<TtsEngine>,
+}
+
+/// The companion in memory, if any. Its lock is only held for a moment:
+/// a read checks the engine out for a chunk and gives it back after, and
+/// a load runs outside it (serialized by `load_lock`), so dropping the
+/// companion never waits on a synthesis or a load.
 #[derive(Default)]
 pub(crate) struct CompanionSlot {
-    pub inner: Mutex<Option<Companion>>,
+    state: Mutex<State>,
+    /// Held through a load, so two callers never load it twice.
+    pub load_lock: Mutex<()>,
 }
 
 impl CompanionSlot {
-    /// Drops the companion, unless it is `keep`.
-    pub fn retain(&self, keep: Option<&str>) -> bool {
-        let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-        if inner
-            .as_ref()
-            .is_some_and(|c| Some(c.model_id.as_str()) != keep)
-        {
-            *inner = None;
-            return true;
-        }
-        false
+    fn state(&self) -> std::sync::MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    /// The model id and languages of the loaded companion.
-    pub fn loaded(&self) -> Option<(String, Vec<Lang>, Vec<String>)> {
-        self.inner
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
+    /// Drops the companion (an engine checked out is dropped when it comes
+    /// back). Returns whether one was loaded.
+    pub fn clear(&self) -> bool {
+        let mut state = self.state();
+        state.generation += 1;
+        state.engine = None;
+        state.info.take().is_some()
+    }
+
+    /// Drops the companion unless it is `keep`.
+    pub fn retain(&self, keep: Option<&str>) -> bool {
+        let stale = self
+            .state()
+            .info
             .as_ref()
-            .map(|c| (c.model_id.clone(), c.declared.clone(), c.voices.clone()))
+            .is_some_and(|c| Some(c.model_id.as_str()) != keep);
+        stale && self.clear()
+    }
+
+    /// The loaded companion and the generation to check it out with.
+    pub fn loaded(&self) -> Option<(CompanionInfo, u64)> {
+        let state = self.state();
+        state.info.clone().map(|info| (info, state.generation))
+    }
+
+    /// The generation a load starting now publishes under.
+    pub fn generation(&self) -> u64 {
+        self.state().generation
+    }
+
+    /// Publishes a loaded companion, unless it was dropped since the load
+    /// began (`generation`). Returns the generation to check it out with.
+    pub fn publish(&self, generation: u64, info: CompanionInfo, engine: TtsEngine) -> Option<u64> {
+        let mut state = self.state();
+        if state.generation != generation {
+            return None;
+        }
+        state.info = Some(info);
+        state.engine = Some(engine);
+        Some(state.generation)
+    }
+
+    /// The engine, for one chunk of a read resolved with `generation`.
+    /// `None` when it was dropped or replaced since.
+    pub fn checkout(&self, generation: u64) -> Option<TtsEngine> {
+        let mut state = self.state();
+        if state.generation != generation {
+            return None;
+        }
+        state.engine.take()
+    }
+
+    /// Puts back an engine checked out under `generation`, unless the
+    /// companion was dropped meanwhile (then the engine is dropped here).
+    pub fn give_back(&self, generation: u64, engine: TtsEngine) {
+        let mut state = self.state();
+        if state.generation == generation && state.info.is_some() && state.engine.is_none() {
+            state.engine = Some(engine);
+        }
     }
 }
 
@@ -207,6 +267,71 @@ mod tests {
         assert_eq!(recommended(Lang::PtBr), vec![CANORA_ID.to_string()]);
         assert_eq!(recommended(Lang::EnUs), vec!["kokoro".to_string()]);
         assert_eq!(recommended(Lang::Ja), vec!["kokoro".to_string()]);
+    }
+
+    struct Silent;
+    impl crate::model_families::SpeechEngine for Silent {
+        fn list_voices(&self) -> Vec<String> {
+            vec!["af_heart".into()]
+        }
+        fn synthesize(
+            &mut self,
+            _: &str,
+            _: &str,
+            _: usize,
+            _: f32,
+        ) -> Result<tts_rs::SynthesisResult, String> {
+            Ok(tts_rs::SynthesisResult {
+                samples: Vec::new(),
+                sample_rate: 24_000,
+            })
+        }
+    }
+
+    fn info() -> CompanionInfo {
+        CompanionInfo {
+            model_id: "kokoro".into(),
+            declared: Lang::ALL.to_vec(),
+            voices: vec!["af_heart".into()],
+            main_generation: 1,
+        }
+    }
+
+    /// Dropping the companion never waits on a read: the read has the
+    /// engine checked out, and it is not put back after the drop.
+    #[test]
+    fn a_drop_does_not_wait_for_the_engine_and_wins_over_it() {
+        let slot = CompanionSlot::default();
+        let generation = slot
+            .publish(slot.generation(), info(), Box::new(Silent))
+            .unwrap();
+        let engine = slot.checkout(generation).expect("checked out");
+        // No lock is held while the engine is out.
+        assert!(slot.clear());
+        slot.give_back(generation, engine);
+        assert!(slot.loaded().is_none());
+        assert!(slot.checkout(generation).is_none());
+    }
+
+    /// A load that began before a drop does not publish.
+    #[test]
+    fn a_load_from_before_a_drop_is_discarded() {
+        let slot = CompanionSlot::default();
+        let began = slot.generation();
+        slot.clear();
+        assert!(slot.publish(began, info(), Box::new(Silent)).is_none());
+        assert!(slot.loaded().is_none());
+        // A read resolved with the old companion gets nothing from the new.
+        let old = slot
+            .publish(slot.generation(), info(), Box::new(Silent))
+            .unwrap();
+        assert!(!slot.retain(Some("kokoro")));
+        assert!(slot.retain(None));
+        let new = slot
+            .publish(slot.generation(), info(), Box::new(Silent))
+            .unwrap();
+        assert!(slot.checkout(old).is_none());
+        assert!(slot.checkout(new).is_some());
     }
 
     #[test]

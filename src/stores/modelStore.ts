@@ -43,6 +43,9 @@ interface ModelsStore {
   models: ModelInfo[];
   currentModel: string;
   downloadingModels: Record<string, true>;
+  /** Downloads the user started: the model is selected when one ends. A
+   *  download the app starts (the model for the second language) is not. */
+  userDownloads: Record<string, true>;
   extractingModels: Record<string, true>;
   downloadProgress: Record<string, DownloadProgress>;
   downloadStats: Record<string, DownloadStats>;
@@ -59,6 +62,9 @@ interface ModelsStore {
   checkFirstRun: () => Promise<boolean>;
   selectModel: (modelId: string) => Promise<boolean>;
   downloadModel: (modelId: string) => Promise<boolean>;
+  /** Whether the download of `modelId` that just ended was the user's,
+   *  forgetting it. */
+  takeUserDownload: (modelId: string) => boolean;
   cancelDownload: (modelId: string) => Promise<boolean>;
   deleteModel: (modelId: string) => Promise<boolean>;
   getModelInfo: (modelId: string) => ModelInfo | undefined;
@@ -78,6 +84,7 @@ export const useModelStore = create<ModelsStore>()(
     models: [],
     currentModel: "",
     downloadingModels: {},
+    userDownloads: {},
     extractingModels: {},
     downloadProgress: {},
     downloadStats: {},
@@ -183,6 +190,7 @@ export const useModelStore = create<ModelsStore>()(
         set(
           produce((state) => {
             state.downloadingModels[modelId] = true;
+            state.userDownloads[modelId] = true;
             state.downloadProgress[modelId] = {
               model_id: modelId,
               downloaded: 0,
@@ -199,6 +207,7 @@ export const useModelStore = create<ModelsStore>()(
           set(
             produce((state) => {
               delete state.downloadingModels[modelId];
+              delete state.userDownloads[modelId];
             }),
           );
           return false;
@@ -208,10 +217,23 @@ export const useModelStore = create<ModelsStore>()(
         set(
           produce((state) => {
             delete state.downloadingModels[modelId];
+            delete state.userDownloads[modelId];
           }),
         );
         return false;
       }
+    },
+
+    takeUserDownload: (modelId: string) => {
+      const was = modelId in get().userDownloads;
+      if (was) {
+        set(
+          produce((state) => {
+            delete state.userDownloads[modelId];
+          }),
+        );
+      }
+      return was;
     },
 
     cancelDownload: async (modelId: string) => {
@@ -222,6 +244,7 @@ export const useModelStore = create<ModelsStore>()(
           set(
             produce((state) => {
               delete state.downloadingModels[modelId];
+              delete state.userDownloads[modelId];
               delete state.downloadProgress[modelId];
               delete state.downloadStats[modelId];
             }),

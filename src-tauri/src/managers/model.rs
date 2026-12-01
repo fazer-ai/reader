@@ -527,6 +527,30 @@ impl ModelManager {
         sync_hosted(&mut models, crate::hosted::lists_voice(listed))
     }
 
+    /// Downloads `model_id` unless it is downloaded or a download of it is
+    /// already running, claiming it under the model list lock so two
+    /// callers never download it at once. Returns whether it downloaded.
+    pub async fn download_model_once(&self, model_id: &str) -> Result<bool> {
+        {
+            let mut models = self.available_models.lock().unwrap();
+            let Some(model) = models.get_mut(model_id) else {
+                anyhow::bail!("Model not found: {}", model_id);
+            };
+            if model.is_downloaded || model.is_downloading {
+                return Ok(false);
+            }
+            model.is_downloading = true;
+        }
+        let result = self.download_model(model_id).await;
+        if result.is_err() {
+            let mut models = self.available_models.lock().unwrap();
+            if let Some(model) = models.get_mut(model_id) {
+                model.is_downloading = false;
+            }
+        }
+        result.map(|()| true)
+    }
+
     pub async fn download_model(&self, model_id: &str) -> Result<()> {
         let model_info = {
             let models = self.available_models.lock().unwrap();

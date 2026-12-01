@@ -259,7 +259,7 @@ impl TTSManager {
                                 .when_idle(None, || slot_clone.unload_idle())
                                 .flatten();
                             if let Some(unloaded_generation) = unloaded {
-                                companion_clone.retain(None);
+                                companion_clone.clear();
                                 debug!("Unloaded TTS model due to inactivity");
                                 emit_model_state(
                                     &app_handle_clone,
@@ -330,18 +330,31 @@ impl TTSManager {
                 return;
             };
             if !info.is_downloaded {
-                if info.is_downloading || !download {
+                if !download {
                     return;
                 }
-                info!("Downloading {} to read the second language", info.name);
                 let model_manager = Arc::clone(&model_manager);
                 tauri::async_runtime::spawn(async move {
-                    match model_manager.download_model(&needed).await {
-                        Ok(()) => {
+                    // Still needed when the download starts (the languages
+                    // or the model may have changed since).
+                    let settings = get_settings(&app_handle);
+                    let still = companion::companion_for(
+                        &model_manager.get_available_models(),
+                        &settings.selected_model,
+                        settings.read_languages().languages,
+                    );
+                    if still.as_deref() != Some(needed.as_str()) {
+                        return;
+                    }
+                    info!("Downloading {} to read the second language", needed);
+                    // Refused when a download of it is already running.
+                    match model_manager.download_model_once(&needed).await {
+                        Ok(true) => {
                             if let Some(tts) = app_handle.try_state::<Arc<TTSManager>>() {
                                 tts.sync_companion(false);
                             }
                         }
+                        Ok(false) => {}
                         Err(e) => warn!("Could not download the companion model {}: {}", needed, e),
                     }
                 });
@@ -349,8 +362,16 @@ impl TTSManager {
             }
             // Loaded next to the selected model only: an unloaded model
             // keeps nothing in memory.
-            if slot.loaded().is_some() {
-                ensure_companion(&companion, &app_handle, &model_manager, &needed, &espeak);
+            if let Some((main_generation, _)) = slot.loaded() {
+                ensure_companion(
+                    &companion,
+                    &slot,
+                    main_generation,
+                    &app_handle,
+                    &model_manager,
+                    &needed,
+                    &espeak,
+                );
             }
         });
     }
@@ -609,6 +630,8 @@ impl TTSManager {
             })
         };
         if let Some(generation) = switched {
+            // The new model's load brings its own companion, if it needs one.
+            self.companion.clear();
             self.emit_unloaded(generation);
         }
         self.initiate_model_load();
@@ -634,6 +657,7 @@ impl TTSManager {
         };
         match cleared {
             Some(generation) => {
+                self.companion.clear();
                 self.emit_unloaded(generation);
                 true
             }
@@ -744,15 +768,12 @@ impl TTSManager {
         Ok(voices)
     }
 
-    /// Drops the companion if it is `model_id` (being deleted).
-    pub fn forget_companion(&self, model_id: &str) {
-        if self
-            .companion
-            .loaded()
-            .is_some_and(|(id, _, _)| id == model_id)
-        {
-            self.companion.retain(None);
-        }
+    /// After a model was deleted: drops the companion (it may be the
+    /// deleted model, or the companion of a deleted selected model), then
+    /// loads it again if the selection still needs it and has it.
+    pub fn forget_companion(&self) {
+        self.companion.clear();
+        self.sync_companion(false);
     }
 
     /// The voices of each language the app reads: the selected model's, or
@@ -760,9 +781,11 @@ impl TTSManager {
     pub fn voices_by_language(&self) -> Result<Vec<(Lang, Vec<String>)>> {
         let voices = self.get_available_voices()?;
         let mut grouped = crate::language::group_voices(&voices);
-        let Some((_, declares, companion_voices)) = self.companion.loaded() else {
+        let Some((companion_info, _)) = self.companion.loaded() else {
             return Ok(grouped);
         };
+        let declares = companion_info.declared;
+        let companion_voices = companion_info.voices;
         let main_declares = self
             .loaded_model_id()
             .and_then(|id| self.model_manager.get_model_info(&id))
@@ -805,7 +828,7 @@ impl TTSManager {
     pub fn unload_model(&self) -> Result<()> {
         debug!("Unloading TTS model");
         let unloaded_generation = self.slot.invalidate();
-        self.companion.retain(None);
+        self.companion.clear();
         emit_model_state(
             &self.app_handle,
             ModelStateEvent {
@@ -1042,7 +1065,15 @@ impl TTSManager {
                 companion::companion_for(&models, &read_model_id, choice.languages)
                     .filter(|id| models.iter().any(|m| &m.id == id && m.is_downloaded))
                     .and_then(|id| {
-                        ensure_companion(&companion_slot, &app_handle, &model_manager, &id, &espeak)
+                        ensure_companion(
+                            &companion_slot,
+                            &slot,
+                            read_generation,
+                            &app_handle,
+                            &model_manager,
+                            &id,
+                            &espeak,
+                        )
                     });
             let main_declares = models
                 .iter()
@@ -1054,13 +1085,16 @@ impl TTSManager {
                 tts_settings.text_normalizer_enabled,
                 engine_type.as_ref(),
                 &available_voices,
-                companion_info
-                    .as_ref()
-                    .map(|(declares, voices)| CompanionVoices {
-                        main_declares: &main_declares,
-                        declares,
-                        voices,
-                    }),
+                companion_info.as_ref().map(|(info, generation)| {
+                    (
+                        CompanionVoices {
+                            main_declares: &main_declares,
+                            declares: &info.declared,
+                            voices: &info.voices,
+                        },
+                        *generation,
+                    )
+                }),
             );
             let (chunks, chunk_source) = prepare_segment(
                 &app_handle,
@@ -1883,28 +1917,37 @@ fn play_read(ctx: ReadContext, first: Segment, host: Arc<dyn ReadHost>) {
                     keep_going: &keep_going,
                     has_room: &has_room,
                 };
-                // Held through the chunk: an unload of the companion waits
-                // for it.
-                let mut companion_guard = reading
-                    .voices
-                    .uses_companion()
-                    .then(|| companion.inner.lock().unwrap_or_else(|p| p.into_inner()));
-                let companion_engine: Option<&mut dyn SpeechEngine> =
-                    match companion_guard.as_mut().and_then(|guard| guard.as_mut()) {
-                        Some(c) => Some(c.engine.as_mut()),
-                        None => None,
-                    };
-                synthesize_by_language(
+                // Checked out for the chunk, with no lock held: dropping the
+                // companion meanwhile never waits on it. When it was dropped
+                // since the read began, the chunk is read without it.
+                let mut companion_engine = reading
+                    .companion
+                    .filter(|_| reading.voices.uses_companion())
+                    .and_then(|generation| companion.checkout(generation));
+                let voices = if companion_engine.is_some() {
+                    &reading.voices
+                } else {
+                    &reading.alone
+                };
+                let companion_ref: Option<&mut dyn SpeechEngine> = match companion_engine.as_mut() {
+                    Some(engine) => Some(engine.as_mut()),
+                    None => None,
+                };
+                let result = synthesize_by_language(
                     checked_out.engine_mut().as_mut(),
-                    companion_engine,
+                    companion_ref,
                     &prepared.segments,
-                    &reading.voices,
+                    voices,
                     shared_style_index,
                     tts_speed,
                     &mut on_audio,
                     &control,
                 )
-                .map_err(|e| format!("TTS synthesis failed: {}", e))
+                .map_err(|e| format!("TTS synthesis failed: {}", e));
+                if let (Some(generation), Some(engine)) = (reading.companion, companion_engine) {
+                    companion.give_back(generation, engine);
+                }
+                result
             };
             drop(dispatch_permit);
 
@@ -3401,20 +3444,29 @@ fn clear_active_request_if_owned(active_request: &Arc<AtomicU64>, request_id: u6
     let _ = active_request.compare_exchange(request_id, 0, Ordering::SeqCst, Ordering::SeqCst);
 }
 
-/// The companion `model_id`, loaded into `slot` if it is not there yet:
-/// its languages and voices, or `None` when it fails to load. Loads under
-/// the slot's lock, so two callers never load it twice.
+/// The companion `model_id`, loaded into `slot` next to the selected
+/// model's slot generation `main_generation` if it is not there yet: what
+/// it offers and the generation a read checks it out with, or `None` when
+/// it fails to load or the selected model changed meanwhile. Loads hold
+/// only the slot's `load_lock`, so two callers never load it twice and a
+/// drop never waits on a load (a load from before a drop is discarded).
 fn ensure_companion(
     slot: &companion::CompanionSlot,
+    main: &EngineSlot<TtsEngine>,
+    main_generation: u64,
     app_handle: &AppHandle,
     model_manager: &ModelManager,
     model_id: &str,
     espeak: &(Option<PathBuf>, Option<PathBuf>),
-) -> Option<(Vec<Lang>, Vec<String>)> {
-    let mut inner = slot.inner.lock().unwrap_or_else(|p| p.into_inner());
-    if let Some(loaded) = inner.as_ref().filter(|c| c.model_id == model_id) {
-        return Some((loaded.declared.clone(), loaded.voices.clone()));
+) -> Option<(companion::CompanionInfo, u64)> {
+    let _loading = slot.load_lock.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some((loaded, generation)) = slot.loaded() {
+        if loaded.model_id == model_id && loaded.main_generation == main_generation {
+            return Some((loaded, generation));
+        }
+        slot.clear();
     }
+    let began = slot.generation();
     let info = model_manager.get_model_info(model_id)?;
     let model_dir = if model_id == MODEL_ID {
         resolve_kokoro_model_dir(app_handle).ok()?
@@ -3437,20 +3489,27 @@ fn ensure_companion(
         }
     };
     engine.warmup();
-    let voices = engine.list_voices();
-    let declared = companion::declared(&info);
+    // The selected model was unloaded or switched while this loaded: it
+    // keeps no companion.
+    if main.generation() != main_generation {
+        info!("Discarding the companion {}: the model changed", info.name);
+        return None;
+    }
+    let offer = companion::CompanionInfo {
+        model_id: model_id.to_string(),
+        declared: companion::declared(&info),
+        voices: engine.list_voices(),
+        main_generation,
+    };
+    let generation = slot.publish(began, offer.clone(), engine)?;
+    // The voice lists of the settings take the companion's voices.
+    let _ = app_handle.emit("companion-model-changed", model_id);
     info!(
         "Loaded {} as the companion model in {} ms",
         info.name,
         started.elapsed().as_millis()
     );
-    *inner = Some(companion::Companion {
-        model_id: model_id.to_string(),
-        declared: declared.clone(),
-        voices: voices.clone(),
-        engine,
-    });
-    Some((declared, voices))
+    Some((offer, generation))
 }
 
 fn estimate_kokoro_style_index(chunks: &[String]) -> usize {
@@ -3468,6 +3527,10 @@ struct Reading {
     languages: ReadLanguages,
     normalize: bool,
     voices: LanguageVoices,
+    /// The voices without the companion, for a chunk that finds it gone.
+    alone: LanguageVoices,
+    /// The companion generation the voices were resolved with.
+    companion: Option<u64>,
 }
 
 impl Reading {
@@ -3476,12 +3539,22 @@ impl Reading {
         normalize: bool,
         engine: Option<&EngineType>,
         available: &[String],
-        companion: Option<CompanionVoices<'_>>,
+        companion: Option<(CompanionVoices<'_>, u64)>,
     ) -> Self {
+        let voices = LanguageVoices::resolve_with(
+            choice,
+            engine,
+            available,
+            companion.as_ref().map(|(c, _)| *c),
+        );
         Self {
             languages: choice.languages,
             normalize,
-            voices: LanguageVoices::resolve_with(choice, engine, available, companion),
+            companion: companion
+                .filter(|_| voices.uses_companion())
+                .map(|(_, generation)| generation),
+            alone: LanguageVoices::resolve(choice, engine, available),
+            voices,
         }
     }
 }

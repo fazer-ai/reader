@@ -199,3 +199,65 @@ test.describe("Model status", () => {
     await expect(statusDot(page)).toHaveClass(/bg-green-400/);
   });
 });
+
+test.describe("Downloads the app starts on its own", () => {
+  const canoraAndKokoro = [
+    model({
+      id: "canora-portuguese",
+      name: "Canora Portuguese",
+      is_downloaded: true,
+      supported_languages: ["pt-BR"],
+    }),
+    model({ id: "kokoro", name: "Kokoro-82M", is_downloading: true }),
+  ];
+
+  // The app downloads Kokoro to read English next to Canora: when it
+  // finishes, Canora stays selected.
+  test("a download the user did not start does not select the model", async ({
+    page,
+  }) => {
+    await mockTauri(page, {
+      get_available_models: canoraAndKokoro,
+      get_current_model: { model_id: "canora-portuguese", revision: 1 },
+      set_active_model: { model_id: "kokoro", revision: 2 },
+    });
+    await mockModelEvents(page);
+    await page.goto("/");
+    await page.waitForFunction(() =>
+      (window as any).__listening("model-download-complete"),
+    );
+    await page.evaluate(() =>
+      (window as any).__emit("model-download-complete", "kokoro"),
+    );
+    await page.waitForTimeout(900);
+    const calls = await invokeCalls(page);
+    expect(calls.map((c) => c.cmd)).not.toContain("set_active_model");
+  });
+
+  test("a download the user started selects the model when it ends", async ({
+    page,
+  }) => {
+    await mockTauri(page, {
+      get_available_models: canoraAndKokoro.map((m) => ({
+        ...m,
+        is_downloading: false,
+      })),
+      get_current_model: { model_id: "canora-portuguese", revision: 1 },
+      set_active_model: { model_id: "kokoro", revision: 2 },
+      download_model: null,
+    });
+    await mockModelEvents(page);
+    await page.goto("/");
+    await page.waitForFunction(() =>
+      (window as any).__listening("model-download-complete"),
+    );
+    await page.evaluate(async () => {
+      const { useModelStore } = await import("/src/stores/modelStore.ts");
+      await useModelStore.getState().downloadModel("kokoro");
+      (window as any).__emit("model-download-complete", "kokoro");
+    });
+    await expect
+      .poll(async () => (await invokeCalls(page)).map((c) => c.cmd))
+      .toContain("set_active_model");
+  });
+});

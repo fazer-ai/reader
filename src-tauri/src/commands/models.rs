@@ -122,11 +122,13 @@ pub async fn delete_model(
         tts_manager.unload_model().map_err(|e| e.to_string())?;
     }
 
-    tts_manager.forget_companion(&model_id);
-
-    model_manager
+    // Files first: a sync from now on finds the model gone and does not
+    // load it back as a companion.
+    let deleted = model_manager
         .delete_model(&model_id)
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string());
+    tts_manager.forget_companion();
+    deleted
 }
 
 #[tauri::command]

@@ -22,6 +22,7 @@ import {
   findApp,
   findResources,
   checkUpdaterMembers,
+  checkSingleGzipMember,
   isMacArtifact,
   macApp,
   parseArgs,
@@ -453,6 +454,70 @@ describe("macOS signature", () => {
     expect(() => checkUpdaterMembers(dotted, "Reader.app")).toThrow(
       /members outside Reader.app/,
     );
+  });
+
+  // The updater (flate2's GzDecoder) reads only the first gzip member, and
+  // tar reads them all: an archive with a second member would pass the
+  // check and install an incomplete app.
+  test("the updater archive is a single gzip member", () => {
+    const dir = mkdtempSync(join(tmpdir(), "verify-gz-"));
+    dirs.push(dir);
+    const staging = join(dir, "staging");
+    mkdirSync(join(staging, "Reader.app", "Contents"), { recursive: true });
+    writeFileSync(join(staging, "Reader.app", "Contents", "Info.plist"), "x");
+    const single = join(dir, "single.app.tar.gz");
+    expect(
+      Bun.spawnSync(["tar", "-czf", single, "-C", staging, "Reader.app"])
+        .exitCode,
+    ).toBe(0);
+    expect(() => checkSingleGzipMember(single)).not.toThrow();
+
+    // The tar stream split before Info.plist, each half its own member:
+    // tar recovers the file, the updater would install an app without it.
+    const tarball = Bun.spawnSync([
+      "tar",
+      "-cf",
+      "-",
+      "-C",
+      staging,
+      "Reader.app",
+    ]).stdout;
+    const at = tarball.indexOf(Buffer.from("Reader.app/Contents/Info.plist"));
+    expect(at % 512).toBe(0);
+    const twice = join(dir, "twice.app.tar.gz");
+    writeFileSync(
+      twice,
+      Buffer.concat([
+        Bun.gzipSync(tarball.subarray(0, at)),
+        Bun.gzipSync(tarball.subarray(at)),
+      ]),
+    );
+    const staged = unpack(twice);
+    dirs.push(staged.dir);
+    expect(
+      readFileSync(
+        join(staged.dir, "Reader.app", "Contents", "Info.plist"),
+        "utf8",
+      ),
+    ).toBe("x");
+    expect(() => checkSingleGzipMember(twice)).toThrow(/single gzip member/);
+    expect(() => macApp(twice, staged.dir)).toThrow(/single gzip member/);
+
+    const bytes = readFileSync(single);
+    const trailing = join(dir, "trailing.app.tar.gz");
+    writeFileSync(trailing, Buffer.concat([bytes, Buffer.from("junk")]));
+    expect(() => checkSingleGzipMember(trailing)).toThrow(/single gzip member/);
+
+    // A wrong CRC-32 in the trailer: the updater's decoder refuses it.
+    const badCrc = Buffer.from(bytes);
+    badCrc[badCrc.length - 8] ^= 0xff;
+    const crc = join(dir, "crc.app.tar.gz");
+    writeFileSync(crc, badCrc);
+    expect(() => checkSingleGzipMember(crc)).toThrow(/single gzip member/);
+
+    const cut = join(dir, "cut.app.tar.gz");
+    writeFileSync(cut, bytes.subarray(0, bytes.length - 12));
+    expect(() => checkSingleGzipMember(cut)).toThrow();
   });
 
   // codesign's answer for the 0.1.2 bundle: only the linker's signature on

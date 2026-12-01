@@ -536,24 +536,9 @@ impl ModelManager {
     /// already running. The model is claimed until the worker exits, so a
     /// download started after a cancel waits for the cancelled one instead
     /// of writing the same files. Returns whether this call downloaded it.
-    /// A failure is also announced (`model-download-failed`) so every
+    /// A failed job is also announced (`model-download-failed`) so every
     /// screen clears its progress.
     pub async fn download_model_once(&self, model_id: &str) -> Result<bool> {
-        let result = self.download_claimed(model_id).await;
-        if let Err(e) = &result {
-            warn!("Download of {model_id} failed: {e}");
-            let _ = self.app_handle.emit(
-                "model-download-failed",
-                &DownloadFailed {
-                    model_id: model_id.to_string(),
-                    error: e.to_string(),
-                },
-            );
-        }
-        result
-    }
-
-    async fn download_claimed(&self, model_id: &str) -> Result<bool> {
         let model_info = self
             .get_model_info(model_id)
             .ok_or_else(|| anyhow::anyhow!("Model not found: {}", model_id))?;
@@ -616,6 +601,18 @@ impl ModelManager {
                 }
             }
         }
+        // Announced while the claim is held, so a retry's progress never
+        // comes before this attempt's failure.
+        if let Err(e) = &outcome {
+            warn!("Download of {model_id} failed: {e}");
+            let _ = self.app_handle.emit(
+                "model-download-failed",
+                &DownloadFailed {
+                    model_id: model_id.to_string(),
+                    error: e.to_string(),
+                },
+            );
+        }
         drop(guard);
         match outcome? {
             Outcome::Completed(_) => {
@@ -650,10 +647,10 @@ impl ModelManager {
         let model_info =
             model_info.ok_or_else(|| anyhow::anyhow!("Model not found: {}", model_id))?;
         // A download worker, even a cancelled one still stopping, may be
-        // writing in the directory.
-        if self.jobs.holds(model_id) {
+        // writing in the directory; and none starts while this deletes.
+        let Some(_deleting) = self.jobs.reserve(model_id) else {
             anyhow::bail!("{model_id} is downloading: cancel the download first");
-        }
+        };
 
         debug!("ModelManager: Found model info: {:?}", model_info);
 

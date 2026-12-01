@@ -74,6 +74,23 @@ impl DownloadJobs {
         }
     }
 
+    /// Holds `model_id` for work that is not a download (a delete), or
+    /// `None` when a job holds it. The model does not count as downloading
+    /// meanwhile, and a download waits for the guard to drop.
+    pub fn reserve(self: &Arc<Self>, model_id: &str) -> Option<JobGuard> {
+        let mut jobs = self.jobs.lock().unwrap();
+        if jobs.contains_key(model_id) {
+            return None;
+        }
+        let flag = Arc::new(AtomicBool::new(true));
+        jobs.insert(model_id.to_string(), Arc::clone(&flag));
+        Some(JobGuard {
+            jobs: Arc::clone(self),
+            model_id: model_id.to_string(),
+            flag,
+        })
+    }
+
     /// Asks the job of `model_id` to stop. Returns whether one was running.
     pub fn cancel(&self, model_id: &str) -> bool {
         let jobs = self.jobs.lock().unwrap();
@@ -294,6 +311,7 @@ pub(crate) async fn download_components(
         }
         file.flush()?;
         drop(file);
+        progress(prior + written, total_estimate);
 
         let actual = partial_path.metadata()?.len();
         if actual != expected {
@@ -309,6 +327,11 @@ pub(crate) async fn download_components(
                 let _ = fs::remove_file(&partial_path);
                 return Err(e);
             }
+        }
+        // A cancel during the check leaves the verified file as a partial:
+        // the next attempt keeps it without downloading it again.
+        if cancel.load(Ordering::SeqCst) {
+            return Ok(Outcome::Cancelled);
         }
         fs::rename(&partial_path, &final_path)?;
         prior += written;
@@ -434,8 +457,14 @@ mod tests {
         let dir = temp_dir("cancel");
         let cancel = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&cancel);
+        let partial = dir.join("file.bin.partial");
+        let first_chunk = data.len() as u64;
+        // Cancels once the first bytes are on disk, while the server
+        // withholds the rest of the body.
         tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(300)).await;
+            while partial.metadata().map(|m| m.len()).unwrap_or(0) < first_chunk {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
             flag.store(true, Ordering::SeqCst);
         });
         let started = Instant::now();
@@ -451,6 +480,36 @@ mod tests {
         .unwrap();
         assert_eq!(outcome, Outcome::Cancelled);
         assert!(started.elapsed() < Duration::from_secs(2));
+        assert_eq!(fs::read(dir.join("file.bin.partial")).unwrap(), data);
+        assert!(!dir.join("file.bin").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A cancel that comes once every byte arrived leaves the file as a
+    /// partial, not installed.
+    #[tokio::test]
+    async fn a_cancel_after_the_last_byte_does_not_install() {
+        let data = b"whole file".to_vec();
+        let url = serve(data.clone(), data.len(), false).await;
+        let dir = temp_dir("late-cancel");
+        let cancel = AtomicBool::new(false);
+        let outcome = download_components(
+            &reqwest::Client::new(),
+            &dir,
+            &[component(url, &data)],
+            &cancel,
+            Duration::from_secs(5),
+            |downloaded, _| {
+                if downloaded == data.len() as u64 {
+                    cancel.store(true, Ordering::SeqCst);
+                }
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(outcome, Outcome::Cancelled);
+        assert_eq!(fs::read(dir.join("file.bin.partial")).unwrap(), data);
+        assert!(!dir.join("file.bin").exists());
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -482,5 +541,20 @@ mod tests {
         assert!(jobs.is_running("m"));
         drop(second);
         assert!(!jobs.holds("m"));
+    }
+
+    /// A delete holds the model: no download starts meanwhile, and the
+    /// model does not show as downloading.
+    #[tokio::test]
+    async fn a_reserved_model_is_not_downloading_and_waits_a_download() {
+        let jobs = Arc::new(DownloadJobs::default());
+        let deleting = jobs.reserve("m").unwrap();
+        assert!(!jobs.is_running("m"));
+        assert!(jobs.reserve("m").is_none());
+        assert!(jobs.claim("m", Duration::from_millis(50)).await.is_err());
+        drop(deleting);
+        let download = jobs.claim("m", Duration::ZERO).await.unwrap();
+        assert!(matches!(download, Claim::Claimed(_)));
+        assert!(jobs.reserve("m").is_none());
     }
 }

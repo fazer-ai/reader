@@ -324,6 +324,7 @@ impl TTSManager {
             );
             if companion.retain(needed.as_deref()) {
                 info!("Dropped the companion model: the read languages no longer need it");
+                let _ = app_handle.emit("companion-model-changed", ());
             }
             let Some(needed) = needed else { return };
             let Some(info) = models.iter().find(|m| m.id == needed) else {
@@ -768,12 +769,17 @@ impl TTSManager {
         Ok(voices)
     }
 
-    /// After a model was deleted: drops the companion (it may be the
-    /// deleted model, or the companion of a deleted selected model), then
-    /// loads it again if the selection still needs it and has it.
-    pub fn forget_companion(&self) {
-        self.companion.clear();
-        self.sync_companion(false);
+    /// After `model_id` was deleted: drops the companion if it is that
+    /// model (a deleted selected model already dropped its own, see
+    /// `clear_selection_if`).
+    pub fn forget_companion(&self, model_id: &str) {
+        let gone = self
+            .companion
+            .loaded()
+            .is_some_and(|(info, _)| info.model_id == model_id);
+        if gone && self.companion.clear() {
+            let _ = self.app_handle.emit("companion-model-changed", ());
+        }
     }
 
     /// The voices of each language the app reads: the selected model's, or

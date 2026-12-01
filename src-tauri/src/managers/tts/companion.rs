@@ -124,8 +124,12 @@ impl CompanionSlot {
         state.info.take().is_some()
     }
 
-    /// Drops the companion unless it is `keep`.
+    /// Drops the companion unless it is `keep`. With `None`, a load in
+    /// flight is discarded too.
     pub fn retain(&self, keep: Option<&str>) -> bool {
+        if keep.is_none() {
+            return self.clear();
+        }
         let stale = self
             .state()
             .info
@@ -321,6 +325,10 @@ mod tests {
         slot.clear();
         assert!(slot.publish(began, info(), Box::new(Silent)).is_none());
         assert!(slot.loaded().is_none());
+        // Dropping it when no language needs it discards a load in flight.
+        let began = slot.generation();
+        assert!(!slot.retain(None));
+        assert!(slot.publish(began, info(), Box::new(Silent)).is_none());
         // A read resolved with the old companion gets nothing from the new.
         let old = slot
             .publish(slot.generation(), info(), Box::new(Silent))

@@ -77,9 +77,12 @@ pub async fn download_model(
     model_manager: State<'_, Arc<ModelManager>>,
     model_id: String,
 ) -> Result<(), String> {
+    // A download of it already running (the app downloads the model that
+    // reads the second language) is not started twice.
     model_manager
-        .download_model(&model_id)
+        .download_model_once(&model_id)
         .await
+        .map(|_| ())
         .map_err(|e| e.to_string())
 }
 
@@ -127,7 +130,7 @@ pub async fn delete_model(
     let deleted = model_manager
         .delete_model(&model_id)
         .map_err(|e| e.to_string());
-    tts_manager.forget_companion();
+    tts_manager.forget_companion(&model_id);
     deleted
 }
 

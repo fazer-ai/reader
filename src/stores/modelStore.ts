@@ -331,6 +331,10 @@ export const useModelStore = create<ModelsStore>()(
         set(
           produce((state) => {
             state.downloadProgress[progress.model_id] = progress;
+            // A job sends progress only while it runs (its end comes after
+            // its last progress): a retry that waited for a cancelled job
+            // shows as downloading again.
+            state.downloadingModels[progress.model_id] = true;
           }),
         );
 

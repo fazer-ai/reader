@@ -560,6 +560,9 @@ impl ModelManager {
         if model_info.is_downloaded {
             return Ok(false);
         }
+        let client = reqwest::Client::builder()
+            .connect_timeout(STALL_TIMEOUT)
+            .build()?;
         let guard = match self.jobs.claim(model_id, CANCELLED_JOB_WAIT).await? {
             Claim::Claimed(guard) => guard,
             Claim::Running => return Ok(false),
@@ -570,11 +573,9 @@ impl ModelManager {
         if model_info.is_downloaded {
             return Ok(false);
         }
+        // Nothing fails between here and the end below, which clears it.
         self.set_downloading(model_id, true);
 
-        let client = reqwest::Client::builder()
-            .connect_timeout(STALL_TIMEOUT)
-            .build()?;
         let app_handle = self.app_handle.clone();
         let progress_id = model_id.to_string();
         let outcome = download_components(

@@ -38,6 +38,13 @@ const applyCurrentModel = (
   set({ currentModel: selection.model_id });
 };
 
+/**
+ * The latest download the user started for each model. A reply that comes
+ * back after a newer attempt began (a retry right after a failure) does not
+ * touch the newer attempt's state.
+ */
+const downloadAttempts: Record<string, number> = {};
+
 // Using Record instead of Set/Map for Immer compatibility
 interface ModelsStore {
   models: ModelInfo[];
@@ -185,6 +192,9 @@ export const useModelStore = create<ModelsStore>()(
     },
 
     downloadModel: async (modelId: string) => {
+      const attempt = (downloadAttempts[modelId] ?? 0) + 1;
+      downloadAttempts[modelId] = attempt;
+      const superseded = () => downloadAttempts[modelId] !== attempt;
       try {
         set({ error: null });
         set(
@@ -203,21 +213,27 @@ export const useModelStore = create<ModelsStore>()(
         if (result.status === "ok") {
           return true;
         } else {
+          if (superseded()) return false;
           set({ error: `Failed to download model: ${result.error}` });
           set(
             produce((state) => {
               delete state.downloadingModels[modelId];
               delete state.userDownloads[modelId];
+              delete state.downloadProgress[modelId];
+              delete state.downloadStats[modelId];
             }),
           );
           return false;
         }
       } catch (err) {
+        if (superseded()) return false;
         set({ error: `Failed to download model: ${err}` });
         set(
           produce((state) => {
             delete state.downloadingModels[modelId];
             delete state.userDownloads[modelId];
+            delete state.downloadProgress[modelId];
+            delete state.downloadStats[modelId];
           }),
         );
         return false;
@@ -315,6 +331,10 @@ export const useModelStore = create<ModelsStore>()(
         set(
           produce((state) => {
             state.downloadProgress[progress.model_id] = progress;
+            // A job sends progress only while it runs (its end comes after
+            // its last progress): a retry that waited for a cancelled job
+            // shows as downloading again.
+            state.downloadingModels[progress.model_id] = true;
           }),
         );
 
@@ -396,6 +416,23 @@ export const useModelStore = create<ModelsStore>()(
               state.error = `Failed to extract model: ${event.payload.error}`;
             }),
           );
+        },
+      );
+
+      // A download that failed, the user's or one the app started: its
+      // progress goes, wherever it shows.
+      listen<{ model_id: string; error: string }>(
+        "model-download-failed",
+        (event) => {
+          const modelId = event.payload.model_id;
+          set(
+            produce((state) => {
+              delete state.downloadingModels[modelId];
+              delete state.downloadProgress[modelId];
+              delete state.downloadStats[modelId];
+            }),
+          );
+          get().loadModels();
         },
       );
 

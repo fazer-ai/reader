@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ask } from "@tauri-apps/plugin-dialog";
+import { toast } from "sonner";
 import { ChevronDown, Globe } from "lucide-react";
 import type { ModelCardStatus } from "@/components/onboarding";
 import { ModelCard } from "@/components/onboarding";
@@ -145,7 +146,9 @@ export const ModelsSettings: React.FC = () => {
   };
 
   const handleModelDownload = async (modelId: string) => {
-    await downloadModel(modelId);
+    if (!(await downloadModel(modelId))) {
+      toast.error(t("onboarding.downloadFailed"));
+    }
   };
 
   const handleModelDelete = async (modelId: string) => {

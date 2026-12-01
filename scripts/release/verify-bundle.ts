@@ -18,7 +18,7 @@
 //               installer must carry an identical copy
 
 import { createHash } from "node:crypto";
-import { inflateRawSync } from "node:zlib";
+import { gunzipSync, inflateRawSync } from "node:zlib";
 import {
   existsSync,
   lstatSync,
@@ -144,6 +144,13 @@ export function checkSingleGzipMember(archive: string) {
         ? "cut short"
         : `${bytes.length - end} bytes follow the first member`,
     );
+  // zlib checks the header and trailer checksums and the size, as the
+  // updater's decoder does.
+  try {
+    gunzipSync(bytes);
+  } catch (error) {
+    throw refuse(`${error}`);
+  }
 }
 
 /** Every member of the updater archive is the .app or under it, named as

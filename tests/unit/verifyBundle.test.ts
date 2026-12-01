@@ -508,6 +508,13 @@ describe("macOS signature", () => {
     writeFileSync(trailing, Buffer.concat([bytes, Buffer.from("junk")]));
     expect(() => checkSingleGzipMember(trailing)).toThrow(/single gzip member/);
 
+    // A wrong CRC-32 in the trailer: the updater's decoder refuses it.
+    const badCrc = Buffer.from(bytes);
+    badCrc[badCrc.length - 8] ^= 0xff;
+    const crc = join(dir, "crc.app.tar.gz");
+    writeFileSync(crc, badCrc);
+    expect(() => checkSingleGzipMember(crc)).toThrow(/single gzip member/);
+
     const cut = join(dir, "cut.app.tar.gz");
     writeFileSync(cut, bytes.subarray(0, bytes.length - 12));
     expect(() => checkSingleGzipMember(cut)).toThrow();

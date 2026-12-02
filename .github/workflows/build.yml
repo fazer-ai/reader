@@ -308,15 +308,20 @@ jobs:
         if: ${{ inputs.target != '' && !contains(inputs.target, 'x86_64-unknown-linux-gnu') && !contains(inputs.target, 'aarch64-unknown-linux-gnu') && !contains(inputs.target, 'x86_64-pc-windows-msvc') }}
         run: rustup target add ${{ inputs.target }}
 
-      # macOS signing runs only when the APPLE_CERTIFICATE secret exists, and
-      # notarization only when APPLE_ID, APPLE_PASSWORD and APPLE_TEAM_ID exist
-      # too. Without them the build goes on unsigned.
+      # macOS signing runs only when the APPLE_CERTIFICATE secret exists.
+      # Notarization uses an App Store Connect API key when APPLE_API_KEY,
+      # APPLE_API_ISSUER and APPLE_API_KEY_P8 exist (the .p8 file's contents),
+      # and falls back to APPLE_ID, APPLE_PASSWORD and APPLE_TEAM_ID. Without
+      # the certificate the build is signed ad hoc.
       - name: import Apple Developer Certificate
         if: contains(inputs.platform, 'macos') && inputs.sign-binaries
         env:
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
           KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
@@ -330,15 +335,28 @@ jobs:
           # which Tauri misinterprets as "signing requested").
           echo "APPLE_CERTIFICATE=$APPLE_CERTIFICATE" >> "$GITHUB_ENV"
           echo "APPLE_CERTIFICATE_PASSWORD=$APPLE_CERTIFICATE_PASSWORD" >> "$GITHUB_ENV"
-          if [ -n "$APPLE_ID" ] && [ -n "$APPLE_PASSWORD" ] && [ -n "$APPLE_TEAM_ID" ]; then
+          if [ -n "$APPLE_API_KEY" ] && [ -n "$APPLE_API_ISSUER" ] && [ -n "$APPLE_API_KEY_P8" ]; then
+            # Tauri hands APPLE_API_KEY_PATH to notarytool; the file lives in
+            # the runner's temp dir, which is wiped with the job.
+            KEY_PATH="$RUNNER_TEMP/private_keys/AuthKey_$APPLE_API_KEY.p8"
+            mkdir -p "$(dirname "$KEY_PATH")"
+            printf '%s\n' "$APPLE_API_KEY_P8" > "$KEY_PATH"
+            chmod 600 "$KEY_PATH"
+            {
+              echo "APPLE_API_KEY=$APPLE_API_KEY"
+              echo "APPLE_API_ISSUER=$APPLE_API_ISSUER"
+              echo "APPLE_API_KEY_PATH=$KEY_PATH"
+            } >> "$GITHUB_ENV"
+            echo "Notarization configured with an App Store Connect API key"
+          elif [ -n "$APPLE_ID" ] && [ -n "$APPLE_PASSWORD" ] && [ -n "$APPLE_TEAM_ID" ]; then
             {
               echo "APPLE_ID=$APPLE_ID"
               echo "APPLE_PASSWORD=$APPLE_PASSWORD"
               echo "APPLE_TEAM_ID=$APPLE_TEAM_ID"
             } >> "$GITHUB_ENV"
-            echo "Notarization configured"
+            echo "Notarization configured with an Apple ID"
           else
-            echo "::warning title=macOS not notarized::APPLE_ID, APPLE_PASSWORD or APPLE_TEAM_ID is missing, so the macOS app is signed but not notarized"
+            echo "::warning title=macOS not notarized::neither the App Store Connect API key (APPLE_API_KEY, APPLE_API_ISSUER, APPLE_API_KEY_P8) nor the Apple ID (APPLE_ID, APPLE_PASSWORD, APPLE_TEAM_ID) is set, so the macOS app is signed but not notarized"
           fi
           if [ -z "$KEYCHAIN_PASSWORD" ]; then
             KEYCHAIN_PASSWORD="$(openssl rand -hex 24)"
@@ -362,6 +380,10 @@ jobs:
           fi
           CERT_INFO=$(security find-identity -v -p codesigning build.keychain | grep "Developer ID Application")
           CERT_ID=$(echo "$CERT_INFO" | awk -F'"' '{print $2}')
+          if [ -z "$CERT_ID" ]; then
+            echo "::error::APPLE_CERTIFICATE was imported but holds no valid Developer ID Application identity"
+            exit 1
+          fi
           echo "APPLE_SIGNING_IDENTITY=$CERT_ID" >> "$GITHUB_ENV"
           echo "Certificate imported: $CERT_ID"
 

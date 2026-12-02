@@ -47,6 +47,9 @@ jobs:
       platform: ${{ matrix.platform }}
       target: ${{ matrix.target }}
       build-args: ${{ matrix.args }}
+      # The dispatched commit, so every platform builds the same revision
+      # even if the branch moves while a job waits for a runner.
+      ref: ${{ github.sha }}
       sign-binaries: ${{ inputs.sign }}
       asset-prefix: "fazer-ai-reader-test"
       upload-artifacts: true

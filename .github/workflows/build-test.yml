@@ -1,7 +1,8 @@
 name: "Build Test"
 
 # Unsigned test build of the dispatched commit: no secrets, read-only token.
-# The signed macOS build is "Signed Build Test" (signed-build-test.yml).
+# Developer ID signing and notarization run only in the release
+# (release.yml), which leaves the release as a draft until it is published.
 on: workflow_dispatch
 
 permissions: {}

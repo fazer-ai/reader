@@ -733,9 +733,10 @@ jobs:
             --notices src-tauri/resources/THIRD-PARTY-NOTICES.txt
 
       # The signature check above passes an ad hoc or foreign signature, so
-      # a build that requires the Developer ID also checks that the app is
-      # signed by the expected team and carries a stapled notarization
-      # ticket that Gatekeeper accepts.
+      # a build that requires the Developer ID also checks the app inside
+      # every package users receive (the .dmg and the updater .app.tar.gz):
+      # signed by the expected team, with a stapled notarization ticket that
+      # Gatekeeper accepts.
       - name: Verify the Developer ID and notarization (macOS)
         if: contains(inputs.platform, 'macos') && inputs.require-macos-signing
         shell: bash
@@ -743,21 +744,47 @@ jobs:
           EXPECTED_TEAM: ${{ vars.APPLE_EXPECTED_TEAM_ID || '383PAYQ97S' }}
         run: |
           set -euo pipefail
-          APPS=()
-          while IFS= read -r f; do APPS+=("$f"); done < <(find src-tauri/target -path "*/bundle/macos/*.app" -prune -print)
-          if [ "${#APPS[@]}" -eq 0 ]; then
-            echo "::error::no .app to verify"
-            exit 1
-          fi
-          for app in "${APPS[@]}"; do
-            TEAM="$(codesign -dv "$app" 2>&1 | sed -n 's/^TeamIdentifier=//p')"
-            if [ "$TEAM" != "$EXPECTED_TEAM" ]; then
-              echo "::error::$app is signed by team '$TEAM', expected $EXPECTED_TEAM"
-              exit 1
+          check_app() {
+            local app="$1" team
+            team="$(codesign -dv "$app" 2>&1 | sed -n 's/^TeamIdentifier=//p')"
+            if [ "$team" != "$EXPECTED_TEAM" ]; then
+              echo "::error::$app is signed by team '$team', expected $EXPECTED_TEAM"
+              return 1
             fi
             xcrun stapler validate "$app"
             spctl --assess --type execute --verbose=2 "$app"
-          done
+          }
+          one_app() {
+            local found=()
+            while IFS= read -r f; do found+=("$f"); done < <(find "$1" -maxdepth 1 -name "*.app" -print)
+            if [ "${#found[@]}" -ne 1 ]; then
+              echo "::error::expected one .app in $2, found ${#found[@]}"
+              return 1
+            fi
+            printf '%s\n' "${found[0]}"
+          }
+          CHECKED=0
+          while IFS= read -r dmg; do
+            MNT="$(mktemp -d "$RUNNER_TEMP/dmg.XXXXXX")"
+            hdiutil attach -nobrowse -readonly -mountpoint "$MNT" "$dmg" >/dev/null
+            STATUS=0
+            APP="$(one_app "$MNT" "$dmg")" && check_app "$APP" || STATUS=1
+            hdiutil detach "$MNT" >/dev/null
+            [ "$STATUS" -eq 0 ] || exit 1
+            CHECKED=$((CHECKED + 1))
+          done < <(find src-tauri/target -path "*/bundle/dmg/*.dmg" -print)
+          while IFS= read -r archive; do
+            DIR="$(mktemp -d "$RUNNER_TEMP/updater.XXXXXX")"
+            tar -xzf "$archive" -C "$DIR"
+            APP="$(one_app "$DIR" "$archive")"
+            check_app "$APP"
+            CHECKED=$((CHECKED + 1))
+          done < <(find src-tauri/target -path "*/bundle/macos/*.app.tar.gz" -print)
+          if [ "$CHECKED" -eq 0 ]; then
+            echo "::error::no .dmg or updater archive to verify"
+            exit 1
+          fi
+          echo "Verified the Developer ID and notarization of $CHECKED package(s)"
 
       # Sources first, kept when already there (their names change with
       # their content), then the manifest that maps each installer to its

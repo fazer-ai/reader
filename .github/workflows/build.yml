@@ -1,11 +1,10 @@
 name: "Build"
 
 # Shared build for the release and the test builds. Signing (Apple, Windows
-# and the updater key) only happens with sign-binaries, which the release
-# workflow sets, and Signed Build Test for the macOS Developer ID, from main
-# only. The other test builds pass no secrets and run with a read-only token,
-# because they may build code from a pull request. The job takes its token
-# permissions from the calling job.
+# and the updater key) only happens with sign-binaries, which only the
+# release workflow sets. Test builds pass no secrets and run with a read-only
+# token, because they may build code from a pull request. The job takes its
+# token permissions from the calling job.
 #
 # A build that signs (sign-binaries) restores and saves no cache at all: a
 # test build of a pull request dispatched from main could otherwise leave
@@ -35,8 +34,7 @@ on:
         required: false
         type: boolean
         default: false
-      # The release workflow sets this, and so does Signed Build Test (macOS
-      # only, from main). Only those two pass secrets.
+      # Only the release workflow sets this, and only it passes secrets.
       sign-binaries:
         required: false
         type: boolean
@@ -58,36 +56,19 @@ on:
         required: false
         type: boolean
         default: false
-      # A signed test build asked for the Developer ID and notarization, so
-      # missing macOS credentials fail it instead of signing ad hoc.
+      # The release sets this: once the Developer ID exists, missing macOS
+      # credentials fail the build instead of shipping an ad hoc signature.
       require-macos-signing:
         required: false
         type: boolean
         default: false
-    # Declared so a caller can pass only these (Signed Build Test passes the
-    # Apple ones). The release passes them with `secrets: inherit`.
-    secrets:
-      APPLE_CERTIFICATE: { required: false }
-      APPLE_CERTIFICATE_PASSWORD: { required: false }
-      KEYCHAIN_PASSWORD: { required: false }
-      APPLE_API_KEY: { required: false }
-      APPLE_API_ISSUER: { required: false }
-      APPLE_API_KEY_P8: { required: false }
-      APPLE_ID: { required: false }
-      APPLE_PASSWORD: { required: false }
-      APPLE_TEAM_ID: { required: false }
-      AZURE_CLIENT_ID: { required: false }
-      AZURE_CLIENT_SECRET: { required: false }
-      AZURE_TENANT_ID: { required: false }
-      TAURI_SIGNING_PRIVATE_KEY: { required: false }
-      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: { required: false }
 
 jobs:
   build:
     runs-on: ${{ inputs.platform }}
     # Signing secrets belong in this environment once the plan allows
     # environments in a private repository (set the RELEASE_ENVIRONMENT
-    # variable to its name). Unsigned test builds never use it.
+    # variable to its name). Test builds never use it.
     environment: ${{ inputs.sign-binaries && vars.RELEASE_ENVIRONMENT || '' }}
     env:
       # eSpeak NG for Windows: the official MSI and the source it was built
@@ -750,6 +731,33 @@ jobs:
           bun scripts/release/verify-bundle.ts "${INSTALLERS[@]}" \
             --sources "$RUNNER_TEMP/gpl/$GPL_SOURCES_ASSET" ${EXTRA[@]+"${EXTRA[@]}"} \
             --notices src-tauri/resources/THIRD-PARTY-NOTICES.txt
+
+      # The signature check above passes an ad hoc or foreign signature, so
+      # a build that requires the Developer ID also checks that the app is
+      # signed by the expected team and carries a stapled notarization
+      # ticket that Gatekeeper accepts.
+      - name: Verify the Developer ID and notarization (macOS)
+        if: contains(inputs.platform, 'macos') && inputs.require-macos-signing
+        shell: bash
+        env:
+          EXPECTED_TEAM: ${{ vars.APPLE_EXPECTED_TEAM_ID || '383PAYQ97S' }}
+        run: |
+          set -euo pipefail
+          APPS=()
+          while IFS= read -r f; do APPS+=("$f"); done < <(find src-tauri/target -path "*/bundle/macos/*.app" -prune -print)
+          if [ "${#APPS[@]}" -eq 0 ]; then
+            echo "::error::no .app to verify"
+            exit 1
+          fi
+          for app in "${APPS[@]}"; do
+            TEAM="$(codesign -dv "$app" 2>&1 | sed -n 's/^TeamIdentifier=//p')"
+            if [ "$TEAM" != "$EXPECTED_TEAM" ]; then
+              echo "::error::$app is signed by team '$TEAM', expected $EXPECTED_TEAM"
+              exit 1
+            fi
+            xcrun stapler validate "$app"
+            spctl --assess --type execute --verbose=2 "$app"
+          done
 
       # Sources first, kept when already there (their names change with
       # their content), then the manifest that maps each installer to its

@@ -1,7 +1,17 @@
 name: "Build Test"
 
-# Unsigned test build of the dispatched ref: no secrets, read-only token.
-on: workflow_dispatch
+# Test build of the dispatched ref, with a read-only token. Unsigned by
+# default. With `sign` it signs with the Developer ID and notarizes the macOS
+# app, which needs the repo secrets. Only people with write access can
+# dispatch, and they can already read the secrets from any branch, so the
+# input adds no exposure.
+on:
+  workflow_dispatch:
+    inputs:
+      sign:
+        description: "Sign and notarize (macOS Developer ID, updater key)"
+        type: boolean
+        default: false
 
 permissions: {}
 
@@ -37,7 +47,8 @@ jobs:
       platform: ${{ matrix.platform }}
       target: ${{ matrix.target }}
       build-args: ${{ matrix.args }}
-      sign-binaries: false
+      sign-binaries: ${{ inputs.sign }}
       asset-prefix: "fazer-ai-reader-test"
       upload-artifacts: true
       is-debug-build: ${{ contains(matrix.args, '--debug') }}
+    secrets: inherit

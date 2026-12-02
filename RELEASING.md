@@ -41,7 +41,7 @@ The Developer ID Application certificate belongs to the fazer.ai team (`383PAYQ9
 
 Without a Developer ID, the macOS app is signed ad hoc (`bundle.macOS.signingIdentity` is `"-"` in `tauri.conf.json`), so the bundle is sealed and a downloaded copy can be opened with "Open Anyway" in System Settings, Privacy & Security. An unsealed bundle is reported as damaged instead, with no way past it. When `APPLE_CERTIFICATE` is set, the build sets `APPLE_SIGNING_IDENTITY` to its Developer ID, which takes precedence over the config. `verify-bundle.ts` refuses any .app, .dmg or updater archive whose signature does not pass `codesign --verify --deep --strict`.
 
-Only the release workflow passes secrets to the build. Test builds (`build-test.yml`, `pr-test-build.yml`) get no secrets, sign nothing and run with a read-only token.
+The release workflow passes secrets to the build, and so does Build Test (`build-test.yml`) when dispatched with `sign`, which signs with the Developer ID and notarizes the macOS app without cutting a release. Only people with write access can dispatch it, and they can already read the secrets from any branch. Unsigned test builds (Build Test without `sign`, and `pr-test-build.yml`) sign nothing, and the pull request build gets no secrets. All test builds run with a read-only token.
 
 Release jobs use the environment named by the `RELEASE_ENVIRONMENT` repository variable. It is empty for now because environments in a private repository need a paid GitHub plan. Once available, create a `release` environment limited to `main`, move the secrets into it and set the variable to `release`.
 

@@ -1,10 +1,11 @@
 name: "Build"
 
 # Shared build for the release and the test builds. Signing (Apple, Windows
-# and the updater key) only happens with sign-binaries, which only the
-# release workflow sets. Test builds pass no secrets and run with a read-only
-# token, because they may build code from a pull request. The job takes its
-# token permissions from the calling job.
+# and the updater key) only happens with sign-binaries, which the release
+# workflow sets, and Build Test when dispatched with `sign`. The pull request
+# test build passes no secrets and runs with a read-only token, because it
+# builds code from a pull request. The job takes its token permissions from
+# the calling job.
 #
 # A build that signs (sign-binaries) restores and saves no cache at all: a
 # test build of a pull request dispatched from main could otherwise leave
@@ -34,7 +35,8 @@ on:
         required: false
         type: boolean
         default: false
-      # Only the release workflow sets this, and only it passes secrets.
+      # The release workflow sets this, and Build Test when dispatched with
+      # `sign`. Only those two pass secrets.
       sign-binaries:
         required: false
         type: boolean
@@ -62,7 +64,7 @@ jobs:
     runs-on: ${{ inputs.platform }}
     # Signing secrets belong in this environment once the plan allows
     # environments in a private repository (set the RELEASE_ENVIRONMENT
-    # variable to its name). Test builds never use it.
+    # variable to its name). Unsigned test builds never use it.
     environment: ${{ inputs.sign-binaries && vars.RELEASE_ENVIRONMENT || '' }}
     env:
       # eSpeak NG for Windows: the official MSI and the source it was built

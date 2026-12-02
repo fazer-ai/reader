@@ -56,6 +56,12 @@ on:
         required: false
         type: boolean
         default: false
+      # The release sets this: once the Developer ID exists, missing macOS
+      # credentials fail the build instead of shipping an ad hoc signature.
+      require-macos-signing:
+        required: false
+        type: boolean
+        default: false
 
 jobs:
   build:
@@ -308,19 +314,29 @@ jobs:
         if: ${{ inputs.target != '' && !contains(inputs.target, 'x86_64-unknown-linux-gnu') && !contains(inputs.target, 'aarch64-unknown-linux-gnu') && !contains(inputs.target, 'x86_64-pc-windows-msvc') }}
         run: rustup target add ${{ inputs.target }}
 
-      # macOS signing runs only when the APPLE_CERTIFICATE secret exists, and
-      # notarization only when APPLE_ID, APPLE_PASSWORD and APPLE_TEAM_ID exist
-      # too. Without them the build goes on unsigned.
+      # macOS signing runs only when the APPLE_CERTIFICATE secret exists.
+      # Notarization uses an App Store Connect API key when APPLE_API_KEY,
+      # APPLE_API_ISSUER and APPLE_API_KEY_P8 exist (the .p8 file's contents),
+      # and falls back to APPLE_ID, APPLE_PASSWORD and APPLE_TEAM_ID. Without
+      # the certificate the build is signed ad hoc.
       - name: import Apple Developer Certificate
         if: contains(inputs.platform, 'macos') && inputs.sign-binaries
         env:
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
           KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          REQUIRE_MACOS_SIGNING: ${{ inputs.require-macos-signing }}
         run: |
+          if [ -z "$APPLE_CERTIFICATE" ] && [ "$REQUIRE_MACOS_SIGNING" = "true" ]; then
+            echo "::error title=macOS unsigned::this build requires the Developer ID, but APPLE_CERTIFICATE is not set"
+            exit 1
+          fi
           if [ -z "$APPLE_CERTIFICATE" ]; then
             echo "::warning title=macOS unsigned::APPLE_CERTIFICATE is not set, so the macOS app is signed ad hoc, not with a Developer ID, and Gatekeeper asks to confirm the first open"
             exit 0
@@ -330,15 +346,31 @@ jobs:
           # which Tauri misinterprets as "signing requested").
           echo "APPLE_CERTIFICATE=$APPLE_CERTIFICATE" >> "$GITHUB_ENV"
           echo "APPLE_CERTIFICATE_PASSWORD=$APPLE_CERTIFICATE_PASSWORD" >> "$GITHUB_ENV"
-          if [ -n "$APPLE_ID" ] && [ -n "$APPLE_PASSWORD" ] && [ -n "$APPLE_TEAM_ID" ]; then
+          if [ -n "$APPLE_API_KEY" ] && [ -n "$APPLE_API_ISSUER" ] && [ -n "$APPLE_API_KEY_P8" ]; then
+            # Tauri hands APPLE_API_KEY_PATH to notarytool; the file lives in
+            # the runner's temp dir, which is wiped with the job.
+            KEY_PATH="$RUNNER_TEMP/private_keys/AuthKey_$APPLE_API_KEY.p8"
+            mkdir -p "$(dirname "$KEY_PATH")"
+            printf '%s\n' "$APPLE_API_KEY_P8" > "$KEY_PATH"
+            chmod 600 "$KEY_PATH"
+            {
+              echo "APPLE_API_KEY=$APPLE_API_KEY"
+              echo "APPLE_API_ISSUER=$APPLE_API_ISSUER"
+              echo "APPLE_API_KEY_PATH=$KEY_PATH"
+            } >> "$GITHUB_ENV"
+            echo "Notarization configured with an App Store Connect API key"
+          elif [ -n "$APPLE_ID" ] && [ -n "$APPLE_PASSWORD" ] && [ -n "$APPLE_TEAM_ID" ]; then
             {
               echo "APPLE_ID=$APPLE_ID"
               echo "APPLE_PASSWORD=$APPLE_PASSWORD"
               echo "APPLE_TEAM_ID=$APPLE_TEAM_ID"
             } >> "$GITHUB_ENV"
-            echo "Notarization configured"
+            echo "Notarization configured with an Apple ID"
+          elif [ "$REQUIRE_MACOS_SIGNING" = "true" ]; then
+            echo "::error title=macOS not notarized::this build requires notarization, but neither the App Store Connect API key (APPLE_API_KEY, APPLE_API_ISSUER, APPLE_API_KEY_P8) nor the Apple ID (APPLE_ID, APPLE_PASSWORD, APPLE_TEAM_ID) is complete"
+            exit 1
           else
-            echo "::warning title=macOS not notarized::APPLE_ID, APPLE_PASSWORD or APPLE_TEAM_ID is missing, so the macOS app is signed but not notarized"
+            echo "::warning title=macOS not notarized::neither the App Store Connect API key (APPLE_API_KEY, APPLE_API_ISSUER, APPLE_API_KEY_P8) nor the Apple ID (APPLE_ID, APPLE_PASSWORD, APPLE_TEAM_ID) is set, so the macOS app is signed but not notarized"
           fi
           if [ -z "$KEYCHAIN_PASSWORD" ]; then
             KEYCHAIN_PASSWORD="$(openssl rand -hex 24)"
@@ -360,8 +392,13 @@ jobs:
             echo "No signing certificate, skipping verification"
             exit 0
           fi
-          CERT_INFO=$(security find-identity -v -p codesigning build.keychain | grep "Developer ID Application")
+          IDENTITIES=$(security find-identity -v -p codesigning build.keychain)
+          CERT_INFO=$(printf '%s\n' "$IDENTITIES" | grep "Developer ID Application" || true)
           CERT_ID=$(echo "$CERT_INFO" | awk -F'"' '{print $2}')
+          if [ -z "$CERT_ID" ]; then
+            echo "::error::APPLE_CERTIFICATE was imported but holds no valid Developer ID Application identity"
+            exit 1
+          fi
           echo "APPLE_SIGNING_IDENTITY=$CERT_ID" >> "$GITHUB_ENV"
           echo "Certificate imported: $CERT_ID"
 
@@ -694,6 +731,60 @@ jobs:
           bun scripts/release/verify-bundle.ts "${INSTALLERS[@]}" \
             --sources "$RUNNER_TEMP/gpl/$GPL_SOURCES_ASSET" ${EXTRA[@]+"${EXTRA[@]}"} \
             --notices src-tauri/resources/THIRD-PARTY-NOTICES.txt
+
+      # The signature check above passes an ad hoc or foreign signature, so
+      # a build that requires the Developer ID also checks the app inside
+      # every package users receive (the .dmg and the updater .app.tar.gz):
+      # signed by the expected team, with a stapled notarization ticket that
+      # Gatekeeper accepts.
+      - name: Verify the Developer ID and notarization (macOS)
+        if: contains(inputs.platform, 'macos') && inputs.require-macos-signing
+        shell: bash
+        env:
+          EXPECTED_TEAM: ${{ vars.APPLE_EXPECTED_TEAM_ID || '383PAYQ97S' }}
+        run: |
+          set -euo pipefail
+          check_app() {
+            local app="$1" team
+            team="$(codesign -dv "$app" 2>&1 | sed -n 's/^TeamIdentifier=//p')"
+            if [ "$team" != "$EXPECTED_TEAM" ]; then
+              echo "::error::$app is signed by team '$team', expected $EXPECTED_TEAM"
+              return 1
+            fi
+            xcrun stapler validate "$app"
+            spctl --assess --type execute --verbose=2 "$app"
+          }
+          one_app() {
+            local found=()
+            while IFS= read -r f; do found+=("$f"); done < <(find "$1" -maxdepth 1 -name "*.app" -print)
+            if [ "${#found[@]}" -ne 1 ]; then
+              echo "::error::expected one .app in $2, found ${#found[@]}"
+              return 1
+            fi
+            printf '%s\n' "${found[0]}"
+          }
+          CHECKED=0
+          while IFS= read -r dmg; do
+            MNT="$(mktemp -d "$RUNNER_TEMP/dmg.XXXXXX")"
+            hdiutil attach -nobrowse -readonly -mountpoint "$MNT" "$dmg" >/dev/null
+            STATUS=0
+            APP="$(one_app "$MNT" "$dmg")" && check_app "$APP" || STATUS=1
+            hdiutil detach "$MNT" >/dev/null
+            [ "$STATUS" -eq 0 ] || exit 1
+            CHECKED=$((CHECKED + 1))
+          done < <(find src-tauri/target -path "*/bundle/dmg/*.dmg" -print)
+          while IFS= read -r archive; do
+            DIR="$(mktemp -d "$RUNNER_TEMP/updater.XXXXXX")"
+            tar -xzf "$archive" -C "$DIR"
+            APP="$(one_app "$DIR" "$archive")"
+            check_app "$APP"
+            CHECKED=$((CHECKED + 1))
+          done < <(find src-tauri/target -path "*/bundle/macos/*.app.tar.gz" -print)
+          if [ "$CHECKED" -eq 0 ]; then
+            echo "::error::no .dmg or updater archive to verify"
+            exit 1
+          fi
+          echo "Verified the Developer ID and notarization of $CHECKED package(s)"
 
       # Sources first, kept when already there (their names change with
       # their content), then the manifest that maps each installer to its

@@ -1,6 +1,8 @@
 name: "Build Test"
 
-# Unsigned test build of the dispatched ref: no secrets, read-only token.
+# Unsigned test build of the dispatched commit: no secrets, read-only token.
+# Developer ID signing and notarization run only in the release
+# (release.yml), which leaves the release as a draft until it is published.
 on: workflow_dispatch
 
 permissions: {}
@@ -37,6 +39,9 @@ jobs:
       platform: ${{ matrix.platform }}
       target: ${{ matrix.target }}
       build-args: ${{ matrix.args }}
+      # The dispatched commit, so every platform builds the same revision
+      # even if the branch moves while a job waits for a runner.
+      ref: ${{ github.sha }}
       sign-binaries: false
       asset-prefix: "fazer-ai-reader-test"
       upload-artifacts: true

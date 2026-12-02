@@ -378,7 +378,8 @@ jobs:
             echo "No signing certificate, skipping verification"
             exit 0
           fi
-          CERT_INFO=$(security find-identity -v -p codesigning build.keychain | grep "Developer ID Application")
+          IDENTITIES=$(security find-identity -v -p codesigning build.keychain)
+          CERT_INFO=$(printf '%s\n' "$IDENTITIES" | grep "Developer ID Application" || true)
           CERT_ID=$(echo "$CERT_INFO" | awk -F'"' '{print $2}')
           if [ -z "$CERT_ID" ]; then
             echo "::error::APPLE_CERTIFICATE was imported but holds no valid Developer ID Application identity"

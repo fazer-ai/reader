@@ -744,15 +744,17 @@ jobs:
           EXPECTED_TEAM: ${{ vars.APPLE_EXPECTED_TEAM_ID || '383PAYQ97S' }}
         run: |
           set -euo pipefail
+          # Every command returns on failure by hand: the .dmg branch calls
+          # check_app inside an && / || chain, where set -e does not apply.
           check_app() {
             local app="$1" team
-            team="$(codesign -dv "$app" 2>&1 | sed -n 's/^TeamIdentifier=//p')"
+            team="$(codesign -dv "$app" 2>&1 | sed -n 's/^TeamIdentifier=//p')" || return 1
             if [ "$team" != "$EXPECTED_TEAM" ]; then
               echo "::error::$app is signed by team '$team', expected $EXPECTED_TEAM"
               return 1
             fi
-            xcrun stapler validate "$app"
-            spctl --assess --type execute --verbose=2 "$app"
+            xcrun stapler validate "$app" || return 1
+            spctl --assess --type execute --verbose=2 "$app" || return 1
           }
           one_app() {
             local found=()

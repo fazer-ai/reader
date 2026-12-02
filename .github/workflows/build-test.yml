@@ -1,10 +1,11 @@
 name: "Build Test"
 
-# Test build of the dispatched ref, with a read-only token. Unsigned by
-# default. With `sign` it signs with the Developer ID and notarizes the macOS
-# app, which needs the repo secrets. Only people with write access can
-# dispatch, and they can already read the secrets from any branch, so the
-# input adds no exposure.
+# Test build of the dispatched commit, with a read-only token. Unsigned by
+# default, and then no secret reaches the build. With `sign` it runs the
+# release's signed path: Developer ID and notarization on macOS, the updater
+# key everywhere, and it fails when any of those credentials is missing.
+# Only people with write access can dispatch, and they can already read the
+# secrets from any branch, so the input adds no exposure.
 on:
   workflow_dispatch:
     inputs:
@@ -17,6 +18,7 @@ permissions: {}
 
 jobs:
   build-test:
+    if: ${{ !inputs.sign }}
     permissions:
       contents: read
     strategy:
@@ -50,8 +52,63 @@ jobs:
       # The dispatched commit, so every platform builds the same revision
       # even if the branch moves while a job waits for a runner.
       ref: ${{ github.sha }}
-      sign-binaries: ${{ inputs.sign }}
       asset-prefix: "fazer-ai-reader-test"
       upload-artifacts: true
       is-debug-build: ${{ contains(matrix.args, '--debug') }}
-    secrets: inherit
+
+  build-test-signed:
+    if: ${{ inputs.sign }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: "macos-26" # for Arm based macs (M1 and above). Uses macOS 26 for Apple Intelligence SDK.
+            args: "--target aarch64-apple-darwin"
+            target: "aarch64-apple-darwin"
+          - platform: "macos-15-intel" # Intel Macs (x86_64), GitHub's last Intel image
+            args: "--target x86_64-apple-darwin"
+            target: "x86_64-apple-darwin"
+          - platform: "ubuntu-24.04" # Build all Linux x86_64 packages (glibc 2.39 required by ort)
+            args: "--bundles deb,appimage,rpm"
+            target: "x86_64-unknown-linux-gnu"
+          - platform: "ubuntu-24.04-arm" # Build for ARM64 Linux
+            args: "--bundles appimage,deb,rpm"
+            target: "aarch64-unknown-linux-gnu"
+          - platform: "windows-latest"
+            args: ""
+            target: "x86_64-pc-windows-msvc"
+          - platform: "windows-11-arm" # for ARM64 Windows runner
+            args: "--target aarch64-pc-windows-msvc"
+            target: "aarch64-pc-windows-msvc"
+
+    uses: ./.github/workflows/build.yml
+    with:
+      platform: ${{ matrix.platform }}
+      target: ${{ matrix.target }}
+      build-args: ${{ matrix.args }}
+      # The dispatched commit, so every platform builds the same revision
+      # even if the branch moves while a job waits for a runner.
+      ref: ${{ github.sha }}
+      asset-prefix: "fazer-ai-reader-test"
+      upload-artifacts: true
+      is-debug-build: ${{ contains(matrix.args, '--debug') }}
+      sign-binaries: true
+      require-updater-key: true
+      require-macos-signing: true
+    secrets:
+      APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+      APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+      KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD }}
+      APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+      APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+      APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+      APPLE_ID: ${{ secrets.APPLE_ID }}
+      APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+      AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+      AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}

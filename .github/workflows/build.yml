@@ -58,6 +58,29 @@ on:
         required: false
         type: boolean
         default: false
+      # A signed test build asked for the Developer ID and notarization, so
+      # missing macOS credentials fail it instead of signing ad hoc.
+      require-macos-signing:
+        required: false
+        type: boolean
+        default: false
+    # Declared so a caller can pass only these (Build Test with `sign`). The
+    # release passes them with `secrets: inherit`.
+    secrets:
+      APPLE_CERTIFICATE: { required: false }
+      APPLE_CERTIFICATE_PASSWORD: { required: false }
+      KEYCHAIN_PASSWORD: { required: false }
+      APPLE_API_KEY: { required: false }
+      APPLE_API_ISSUER: { required: false }
+      APPLE_API_KEY_P8: { required: false }
+      APPLE_ID: { required: false }
+      APPLE_PASSWORD: { required: false }
+      APPLE_TEAM_ID: { required: false }
+      AZURE_CLIENT_ID: { required: false }
+      AZURE_CLIENT_SECRET: { required: false }
+      AZURE_TENANT_ID: { required: false }
+      TAURI_SIGNING_PRIVATE_KEY: { required: false }
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: { required: false }
 
 jobs:
   build:
@@ -327,7 +350,12 @@ jobs:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          REQUIRE_MACOS_SIGNING: ${{ inputs.require-macos-signing }}
         run: |
+          if [ -z "$APPLE_CERTIFICATE" ] && [ "$REQUIRE_MACOS_SIGNING" = "true" ]; then
+            echo "::error title=macOS unsigned::this build requires the Developer ID, but APPLE_CERTIFICATE is not set"
+            exit 1
+          fi
           if [ -z "$APPLE_CERTIFICATE" ]; then
             echo "::warning title=macOS unsigned::APPLE_CERTIFICATE is not set, so the macOS app is signed ad hoc, not with a Developer ID, and Gatekeeper asks to confirm the first open"
             exit 0
@@ -357,6 +385,9 @@ jobs:
               echo "APPLE_TEAM_ID=$APPLE_TEAM_ID"
             } >> "$GITHUB_ENV"
             echo "Notarization configured with an Apple ID"
+          elif [ "$REQUIRE_MACOS_SIGNING" = "true" ]; then
+            echo "::error title=macOS not notarized::this build requires notarization, but neither the App Store Connect API key (APPLE_API_KEY, APPLE_API_ISSUER, APPLE_API_KEY_P8) nor the Apple ID (APPLE_ID, APPLE_PASSWORD, APPLE_TEAM_ID) is complete"
+            exit 1
           else
             echo "::warning title=macOS not notarized::neither the App Store Connect API key (APPLE_API_KEY, APPLE_API_ISSUER, APPLE_API_KEY_P8) nor the Apple ID (APPLE_ID, APPLE_PASSWORD, APPLE_TEAM_ID) is set, so the macOS app is signed but not notarized"
           fi
@@ -782,6 +813,8 @@ jobs:
           path: |
             src-tauri/target/${{ inputs.target }}/${{ steps.build-profile.outputs.profile }}/bundle/dmg/*.dmg
             src-tauri/target/${{ inputs.target }}/${{ steps.build-profile.outputs.profile }}/bundle/macos/*.app
+            src-tauri/target/${{ inputs.target }}/${{ steps.build-profile.outputs.profile }}/bundle/macos/*.app.tar.gz
+            src-tauri/target/${{ inputs.target }}/${{ steps.build-profile.outputs.profile }}/bundle/macos/*.sig
             ${{ runner.temp }}/gpl/*.tar
           retention-days: 30
 
@@ -793,6 +826,7 @@ jobs:
           path: |
             src-tauri/target/${{ steps.build-profile.outputs.profile }}/bundle/deb/*.deb
             src-tauri/target/${{ steps.build-profile.outputs.profile }}/bundle/appimage/*.AppImage
+            src-tauri/target/${{ steps.build-profile.outputs.profile }}/bundle/*/*.sig
             src-tauri/target/${{ steps.build-profile.outputs.profile }}/bundle/rpm/*.rpm
             ${{ runner.temp }}/gpl/*.tar
           retention-days: 30
@@ -806,5 +840,6 @@ jobs:
           path: |
             src-tauri/target/${{ inputs.target != '' && inputs.target != 'x86_64-pc-windows-msvc' && format('{0}/{1}', inputs.target, steps.build-profile.outputs.profile) || steps.build-profile.outputs.profile }}/bundle/msi/*.msi
             src-tauri/target/${{ inputs.target != '' && inputs.target != 'x86_64-pc-windows-msvc' && format('{0}/{1}', inputs.target, steps.build-profile.outputs.profile) || steps.build-profile.outputs.profile }}/bundle/nsis/*.exe
+            src-tauri/target/${{ inputs.target != '' && inputs.target != 'x86_64-pc-windows-msvc' && format('{0}/{1}', inputs.target, steps.build-profile.outputs.profile) || steps.build-profile.outputs.profile }}/bundle/*/*.sig
             ${{ runner.temp }}/gpl/*.tar
           retention-days: 30

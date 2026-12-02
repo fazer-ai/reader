@@ -1,0 +1,61 @@
+name: "Signed Build Test"
+
+# Signs the macOS app with the Developer ID and notarizes it, without cutting
+# a release, to prove the Apple credentials before one. It runs only from
+# main, the reviewed branch, because the build scripts it runs see the
+# production signing credentials. It gets only the Apple secrets (no updater
+# key, no Windows signing), fails when any of them is missing, and restores
+# and saves no cache, like the release.
+on: workflow_dispatch
+
+permissions: {}
+
+cache-mode: none
+
+jobs:
+  check-ref:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Refuse any ref but main
+        env:
+          REF: ${{ github.ref }}
+        run: |
+          if [ "$REF" != "refs/heads/main" ]; then
+            echo "::error::Signed Build Test runs only from main, not $REF"
+            exit 1
+          fi
+
+  build:
+    needs: check-ref
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: "macos-26"
+            args: "--target aarch64-apple-darwin"
+            target: "aarch64-apple-darwin"
+          - platform: "macos-15-intel"
+            args: "--target x86_64-apple-darwin"
+            target: "x86_64-apple-darwin"
+    uses: ./.github/workflows/build.yml
+    with:
+      platform: ${{ matrix.platform }}
+      target: ${{ matrix.target }}
+      build-args: ${{ matrix.args }}
+      ref: ${{ github.sha }}
+      sign-binaries: true
+      require-macos-signing: true
+      asset-prefix: "fazer-ai-reader-signed-test"
+      upload-artifacts: true
+    secrets:
+      APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+      APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+      KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD }}
+      APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+      APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+      APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+      APPLE_ID: ${{ secrets.APPLE_ID }}
+      APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}

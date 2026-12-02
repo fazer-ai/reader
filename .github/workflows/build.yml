@@ -2,10 +2,10 @@ name: "Build"
 
 # Shared build for the release and the test builds. Signing (Apple, Windows
 # and the updater key) only happens with sign-binaries, which the release
-# workflow sets, and Build Test when dispatched with `sign`. The pull request
-# test build passes no secrets and runs with a read-only token, because it
-# builds code from a pull request. The job takes its token permissions from
-# the calling job.
+# workflow sets, and Signed Build Test for the macOS Developer ID, from main
+# only. The other test builds pass no secrets and run with a read-only token,
+# because they may build code from a pull request. The job takes its token
+# permissions from the calling job.
 #
 # A build that signs (sign-binaries) restores and saves no cache at all: a
 # test build of a pull request dispatched from main could otherwise leave
@@ -35,8 +35,8 @@ on:
         required: false
         type: boolean
         default: false
-      # The release workflow sets this, and Build Test when dispatched with
-      # `sign`. Only those two pass secrets.
+      # The release workflow sets this, and so does Signed Build Test (macOS
+      # only, from main). Only those two pass secrets.
       sign-binaries:
         required: false
         type: boolean
@@ -64,8 +64,8 @@ on:
         required: false
         type: boolean
         default: false
-    # Declared so a caller can pass only these (Build Test with `sign`). The
-    # release passes them with `secrets: inherit`.
+    # Declared so a caller can pass only these (Signed Build Test passes the
+    # Apple ones). The release passes them with `secrets: inherit`.
     secrets:
       APPLE_CERTIFICATE: { required: false }
       APPLE_CERTIFICATE_PASSWORD: { required: false }
@@ -813,8 +813,6 @@ jobs:
           path: |
             src-tauri/target/${{ inputs.target }}/${{ steps.build-profile.outputs.profile }}/bundle/dmg/*.dmg
             src-tauri/target/${{ inputs.target }}/${{ steps.build-profile.outputs.profile }}/bundle/macos/*.app
-            src-tauri/target/${{ inputs.target }}/${{ steps.build-profile.outputs.profile }}/bundle/macos/*.app.tar.gz
-            src-tauri/target/${{ inputs.target }}/${{ steps.build-profile.outputs.profile }}/bundle/macos/*.sig
             ${{ runner.temp }}/gpl/*.tar
           retention-days: 30
 
@@ -826,7 +824,6 @@ jobs:
           path: |
             src-tauri/target/${{ steps.build-profile.outputs.profile }}/bundle/deb/*.deb
             src-tauri/target/${{ steps.build-profile.outputs.profile }}/bundle/appimage/*.AppImage
-            src-tauri/target/${{ steps.build-profile.outputs.profile }}/bundle/*/*.sig
             src-tauri/target/${{ steps.build-profile.outputs.profile }}/bundle/rpm/*.rpm
             ${{ runner.temp }}/gpl/*.tar
           retention-days: 30
@@ -840,6 +837,5 @@ jobs:
           path: |
             src-tauri/target/${{ inputs.target != '' && inputs.target != 'x86_64-pc-windows-msvc' && format('{0}/{1}', inputs.target, steps.build-profile.outputs.profile) || steps.build-profile.outputs.profile }}/bundle/msi/*.msi
             src-tauri/target/${{ inputs.target != '' && inputs.target != 'x86_64-pc-windows-msvc' && format('{0}/{1}', inputs.target, steps.build-profile.outputs.profile) || steps.build-profile.outputs.profile }}/bundle/nsis/*.exe
-            src-tauri/target/${{ inputs.target != '' && inputs.target != 'x86_64-pc-windows-msvc' && format('{0}/{1}', inputs.target, steps.build-profile.outputs.profile) || steps.build-profile.outputs.profile }}/bundle/*/*.sig
             ${{ runner.temp }}/gpl/*.tar
           retention-days: 30

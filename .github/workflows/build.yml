@@ -697,6 +697,41 @@ jobs:
           # with the notices of its libraries, then signed again (see the script).
           tauriScript: ${{ contains(inputs.platform, 'ubuntu') && 'bash scripts/ci/tauri-linux.sh' || '' }}
 
+      # Tauri notarizes the .app and builds the .dmg afterwards, so the disk
+      # image users download is signed but not notarized, and Gatekeeper
+      # rejects it once the browser quarantines it. The .dmg goes to Apple too
+      # and gets its own stapled ticket, with the credentials the import step
+      # exported (API key first, Apple ID as the fallback).
+      - name: Notarize the DMG (macOS)
+        if: contains(inputs.platform, 'macos') && inputs.sign-binaries && env.APPLE_SIGNING_IDENTITY != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -n "${APPLE_API_KEY_PATH:-}" ]; then
+            AUTH=(--key "$APPLE_API_KEY_PATH" --key-id "$APPLE_API_KEY" --issuer "$APPLE_API_ISSUER")
+          elif [ -n "${APPLE_ID:-}" ]; then
+            AUTH=(--apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" --team-id "$APPLE_TEAM_ID")
+          else
+            echo "::warning title=DMG not notarized::no notarization credentials, so the .dmg is signed but not notarized"
+            exit 0
+          fi
+          DMGS=()
+          while IFS= read -r f; do DMGS+=("$f"); done < <(find src-tauri/target -path "*/bundle/dmg/*.dmg" -print)
+          if [ "${#DMGS[@]}" -eq 0 ]; then
+            echo "::error::no .dmg to notarize"
+            exit 1
+          fi
+          for dmg in "${DMGS[@]}"; do
+            OUT="$(xcrun notarytool submit "$dmg" "${AUTH[@]}" --wait --timeout 4h --output-format json)"
+            echo "$OUT"
+            STATUS="$(printf '%s' "$OUT" | jq -r .status)"
+            if [ "$STATUS" != "Accepted" ]; then
+              echo "::error::$dmg was not accepted by notarization (status: $STATUS)"
+              exit 1
+            fi
+            xcrun stapler staple "$dmg"
+          done
+
       # Every final installer of this build, after all post-processing: the
       # notices are in it, SOURCE.txt points at this build's source asset,
       # which holds every source with the right digest, and the packaged
@@ -733,8 +768,9 @@ jobs:
             --notices src-tauri/resources/THIRD-PARTY-NOTICES.txt
 
       # The signature check above passes an ad hoc or foreign signature, so
-      # a build that requires the Developer ID also checks the app inside
-      # every package users receive (the .dmg and the updater .app.tar.gz):
+      # a build that requires the Developer ID also checks each .dmg itself
+      # (stapled, accepted by Gatekeeper) and the app inside every package
+      # users receive (the .dmg and the updater .app.tar.gz):
       # signed by the expected team, with a stapled notarization ticket that
       # Gatekeeper accepts.
       - name: Verify the Developer ID and notarization (macOS)
@@ -767,6 +803,9 @@ jobs:
           }
           CHECKED=0
           while IFS= read -r dmg; do
+            # The disk image itself, as Gatekeeper sees a downloaded one.
+            xcrun stapler validate "$dmg"
+            spctl --assess --type open --context context:primary-signature --verbose=2 "$dmg"
             MNT="$(mktemp -d "$RUNNER_TEMP/dmg.XXXXXX")"
             hdiutil attach -nobrowse -readonly -mountpoint "$MNT" "$dmg" >/dev/null
             STATUS=0

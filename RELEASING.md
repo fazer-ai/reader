@@ -17,6 +17,7 @@ Each platform in `latest.json` points at one installer, because updater 2.9.0 as
 | Platform          | Installer                  |
 | ----------------- | -------------------------- |
 | `darwin-aarch64`  | `*_aarch64.app.tar.gz`     |
+| `darwin-x86_64`   | `*_x86_64.app.tar.gz`      |
 | `linux-x86_64`    | `*_amd64.AppImage`         |
 | `linux-aarch64`   | `*_aarch64.AppImage`       |
 | `windows-x86_64`  | `*_x64-setup.exe` (NSIS)   |
@@ -60,7 +61,7 @@ Release jobs use the environment named by the `RELEASE_ENVIRONMENT` repository v
    - refuses while the repository is private;
    - checks that the draft exists, targets an exact commit and has `latest.json`;
    - refuses a version that is not greater, by SemVer, than the current latest release, since publishing an older draft would move the feed backward;
-   - downloads the draft's `latest.json` and the five installers it points at and verifies them again, right before publishing;
+   - downloads the draft's `latest.json` and the six installers it points at and verifies them again, right before publishing;
    - checks that every installer in the draft has the source assets it points at (`scripts/release/release-manifest.ts check`);
    - publishes the draft as the latest release;
    - downloads `latest.json` with no token, as an installed app would, and requires it to be byte for byte the manifest it just verified, then downloads the macOS archive anonymously, checks its signature and checks that every feed URL answers without a token.

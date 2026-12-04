@@ -468,6 +468,18 @@ async hasAnyModelsAvailable() : Promise<Result<boolean, string>> {
     else return { status: "error", error: e  as any };
 }
 },
+/**
+ * Opens Ajustes do Sistema > Acessibilidade > Conteúdo Falado, where the
+ * Mac's better voices are downloaded (Voz do sistema > Gerenciar vozes).
+ */
+async openMacVoiceSettings() : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("open_mac_voice_settings") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async hasAnyModelsOrDownloads() : Promise<Result<boolean, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("has_any_models_or_downloads") };
@@ -988,7 +1000,11 @@ export type EngineType = "Kokoro" | "Piper" | "OpenAiCompatible" |
 /**
  * The fazer.ai hosted voice, through the signed-in account.
  */
-"FazerAiHosted"
+"FazerAiHosted" | 
+/**
+ * The voices installed on the Mac (macOS only, nothing to download).
+ */
+"AppleSystem"
 export type HistoryEntry = { id: number; file_name: string; timestamp: number; saved: boolean; title: string; transcription_text: string }
 export type HistoryRetentionPeriod = "never" | "preserve_limit" | "days_3" | "weeks_2" | "months_3"
 /**

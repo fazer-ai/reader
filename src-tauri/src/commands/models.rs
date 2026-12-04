@@ -230,6 +230,25 @@ pub async fn is_model_loading(tts_manager: State<'_, Arc<TTSManager>>) -> Result
     Ok(tts_manager.is_model_loading())
 }
 
+/// Opens Ajustes do Sistema > Acessibilidade > Conteúdo Falado, where the
+/// Mac's better voices are downloaded (Voz do sistema > Gerenciar vozes).
+#[tauri::command]
+#[specta::specta]
+pub fn open_mac_voice_settings() -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("/usr/bin/open")
+            .arg("x-apple.systempreferences:com.apple.preference.universalaccess?SpokenContent")
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Err("the Mac voices exist only on macOS".into())
+    }
+}
+
 #[tauri::command]
 #[specta::specta]
 pub async fn has_any_models_available(

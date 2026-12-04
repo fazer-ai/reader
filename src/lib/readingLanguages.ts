@@ -89,11 +89,32 @@ const VOICE_NAMES: Record<string, string> = {
   zf_xiaobei: "Xiaobei",
 };
 
+/** How good a Mac voice sounds, as macOS grades it. */
+export type MacVoiceQuality = "premium" | "enhanced" | "default";
+
+/**
+ * A Mac voice id (`apple:<lang>:<quality>:<identifier>:<name>`, see
+ * model_families/apple_system.rs), or null for any other voice.
+ */
+export function macVoiceParts(
+  voice: string,
+): { name: string; quality: MacVoiceQuality } | null {
+  if (!voice.startsWith("apple:")) return null;
+  const parts = voice.split(":");
+  if (parts.length < 5) return null;
+  const quality = parts[2];
+  if (quality !== "premium" && quality !== "enhanced" && quality !== "default")
+    return null;
+  return { name: parts.slice(4).join(":") || parts[3], quality };
+}
+
 /** "pf_dora" → { name: "Dora", gender: "female" }. */
 export function voiceParts(voice: string): {
   name: string;
   gender: "female" | "male" | null;
 } {
+  const mac = macVoiceParts(voice);
+  if (mac) return { name: mac.name, gender: null };
   const parts = voice.split("_");
   const raw = parts.length >= 2 ? parts.slice(1).join("_") : voice;
   const name = VOICE_NAMES[voice] ?? raw.charAt(0).toUpperCase() + raw.slice(1);

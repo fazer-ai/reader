@@ -41,6 +41,10 @@
       },
       "canora-portuguese": {
         "description": "巴西葡萄牙語，兩個聲音"
+      },
+      "apple-voices": {
+        "name": "Mac 語音",
+        "description": "這台 Mac 上已安裝的語音，無須下載"
       }
     },
     "errors": {
@@ -617,7 +621,17 @@
         "male": "男聲"
       },
       "noVoice": "{{model}} 沒有{{language}}的聲音。這些段落由模型的另一個聲音用{{language}}的發音朗讀。",
-      "serverVoice": "伺服器的聲音朗讀兩種語言。數字和日期如何讀出由語言決定。"
+      "serverVoice": "伺服器的聲音朗讀兩種語言。數字和日期如何讀出由語言決定。",
+      "macVoices": {
+        "quality": {
+          "premium": "高品質",
+          "enhanced": "增強",
+          "default": "基本"
+        },
+        "better": "這台 Mac 只安裝了{{language}}的基本語音。增強和高品質語音聽起來自然許多，而且免費：前往系統設定 > 輔助使用 > 語音內容 > 系統語音 > 管理語音下載。",
+        "missing": "這台 Mac 沒有安裝{{language}}的語音。這些段落由主要語音以它自己的發音朗讀。",
+        "open": "打開語音內容"
+      }
     }
   },
   "footer": {

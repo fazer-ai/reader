@@ -41,6 +41,10 @@
       },
       "canora-portuguese": {
         "description": "Brazilská portugalština, dva hlasy"
+      },
+      "apple-voices": {
+        "name": "Hlasy Macu",
+        "description": "Hlasy nainstalované na tomto Macu, bez stahování"
       }
     },
     "errors": {
@@ -617,7 +621,17 @@
         "male": "mužský"
       },
       "noVoice": "{{model}} nemá hlas pro jazyk {{language}}. Tyto pasáže čte jiný hlas modelu s výslovností jazyka {{language}}.",
-      "serverVoice": "Hlas serveru čte oba jazyky. Jazyk určuje, jak se čísla a data vypisují slovy."
+      "serverVoice": "Hlas serveru čte oba jazyky. Jazyk určuje, jak se čísla a data vypisují slovy.",
+      "macVoices": {
+        "quality": {
+          "premium": "Prémiový",
+          "enhanced": "Vylepšený",
+          "default": "Základní"
+        },
+        "better": "Na tomto Macu je nainstalovaný jen základní hlas pro jazyk {{language}}. Vylepšené a prémiové hlasy znějí mnohem přirozeněji a jsou zdarma: stáhněte je v Nastavení systému > Zpřístupnění > Mluvený obsah > Systémový hlas > Spravovat hlasy.",
+        "missing": "Pro jazyk {{language}} není nainstalovaný žádný hlas Macu. Tyto pasáže čte hlavní hlas s vlastní výslovností.",
+        "open": "Otevřít Mluvený obsah"
+      }
     }
   },
   "footer": {

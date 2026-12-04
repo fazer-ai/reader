@@ -41,6 +41,10 @@
       },
       "canora-portuguese": {
         "description": "Brezilya Portekizcesi, iki ses"
+      },
+      "apple-voices": {
+        "name": "Mac sesleri",
+        "description": "Bu Mac'te yüklü sesler, indirme gerekmez"
       }
     },
     "errors": {
@@ -617,7 +621,17 @@
         "male": "erkek"
       },
       "noVoice": "{{model}} modelinde {{language}} için ses yok. Bu bölümleri modelin başka bir sesi {{language}} telaffuzuyla okur.",
-      "serverVoice": "Sunucunun sesi iki dili de okur. Sayıların ve tarihlerin nasıl yazıya döküleceğini dil belirler."
+      "serverVoice": "Sunucunun sesi iki dili de okur. Sayıların ve tarihlerin nasıl yazıya döküleceğini dil belirler.",
+      "macVoices": {
+        "quality": {
+          "premium": "Premium",
+          "enhanced": "Gelişmiş",
+          "default": "Temel"
+        },
+        "better": "Bu Mac'te {{language}} için yalnızca temel ses yüklü. Gelişmiş ve premium sesler çok daha doğal ve ücretsiz: Sistem Ayarları > Erişilebilirlik > Seslendirilen İçerik > Sistem sesi > Sesleri Yönet bölümünden indirin.",
+        "missing": "{{language}} için yüklü bir Mac sesi yok. Bu bölümleri ana ses kendi telaffuzuyla okur.",
+        "open": "Seslendirilen İçerik'i aç"
+      }
     }
   },
   "footer": {

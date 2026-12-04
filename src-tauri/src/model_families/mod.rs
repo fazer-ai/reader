@@ -5,6 +5,7 @@
 //! [`EngineType`] variant, and list it in [`FAMILIES`]. Download, playback,
 //! history and the Models UI work unchanged.
 
+pub mod apple_system;
 pub mod fazer_hosted;
 pub(crate) mod kokoro;
 pub mod openai_compatible;
@@ -164,6 +165,7 @@ pub static FAMILIES: &[&dyn ModelFamily] = &[
     &kokoro::Kokoro,
     &openai_compatible::OpenAiCompatible,
     &fazer_hosted::FazerHosted,
+    &apple_system::AppleSystem,
 ];
 
 pub fn family_for(engine_type: &EngineType) -> &'static dyn ModelFamily {
@@ -198,6 +200,7 @@ mod tests {
             EngineType::Kokoro,
             EngineType::OpenAiCompatible,
             EngineType::FazerAiHosted,
+            EngineType::AppleSystem,
         ] {
             assert_eq!(family_for(&engine_type).engine_type(), engine_type);
         }

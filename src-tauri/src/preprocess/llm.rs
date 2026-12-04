@@ -886,7 +886,7 @@ mod tests {
 
     fn cache_dir(name: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!(
-            "parrot-llm-cache-{name}-{}-{:?}",
+            "reader-llm-cache-{name}-{}-{:?}",
             std::process::id(),
             Instant::now()
         ));

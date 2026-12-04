@@ -428,7 +428,7 @@ impl RecordingHistory {
         // Unique per history: reads run in parallel.
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let dir = std::env::temp_dir().join(format!(
-            "parrot-read-tests-history-{}-{}",
+            "reader-read-tests-history-{}-{}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::SeqCst)
         ));
@@ -822,7 +822,7 @@ fn a_read_never_continues_into_another_selected_model() {
 #[test]
 fn a_continuation_uses_the_local_preprocessing_cache() {
     let dir = std::env::temp_dir().join(format!(
-        "parrot-read-tests-cache-{}-{}",
+        "reader-read-tests-cache-{}-{}",
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)

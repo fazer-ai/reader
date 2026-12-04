@@ -1191,7 +1191,7 @@ mod tests {
 
     #[test]
     fn removed_config_disables_loaded_engine() {
-        let dir = std::env::temp_dir().join(format!("parrot-oai-rm-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("reader-oai-rm-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join(CONFIG_FILE);
         std::fs::write(

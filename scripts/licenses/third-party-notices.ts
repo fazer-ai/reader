@@ -238,7 +238,7 @@ export function generate(target: string): string {
     throw new Error(`cargo metadata failed: ${metadataRun.stderr.toString()}`);
   }
   const metadata: Metadata = JSON.parse(metadataRun.stdout.toString());
-  const crates = shippedCrates(metadata, "parrot");
+  const crates = shippedCrates(metadata, "fazer-ai-reader");
 
   const unlicensed = crates.filter(
     (c) =>

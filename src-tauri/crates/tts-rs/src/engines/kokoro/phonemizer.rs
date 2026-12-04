@@ -569,7 +569,7 @@ mod tests {
     #[test]
     fn passes_long_espeak_data_paths_relative_to_their_parent() {
         let long = std::path::PathBuf::from(format!(
-            "/private/var/folders/{}/AppTranslocation/Parrot.app/Contents/Resources/resources/espeak-ng-data",
+            "/private/var/folders/{}/AppTranslocation/fazer.ai reader.app/Contents/Resources/resources/espeak-ng-data",
             "x".repeat(120)
         ));
         let (dir, arg) = espeak_data_path_arg(&long);
@@ -839,7 +839,7 @@ mod tests {
     }
 
     const MULTI_SEGMENT_SEGMENTS: [&str; 5] = [
-        "Parrot multi paragraph test",
+        "reader multi paragraph test",
         "The first paragraph is short",
         "but it has commas",
         "and a question",

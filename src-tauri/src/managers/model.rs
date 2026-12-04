@@ -1026,7 +1026,7 @@ mod openai_compatible_tests {
 
     #[test]
     fn remote_model_appears_only_with_config() {
-        let dir = std::env::temp_dir().join(format!("parrot-oai-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("reader-oai-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(dir.join(OPENAI_COMPATIBLE_DIR)).unwrap();
         assert!(openai_compatible_model(&dir).is_none());
@@ -1318,7 +1318,7 @@ mod huggingface_tests {
 
     #[test]
     fn cached_models_keep_only_downloaded_kokoro() {
-        let dir = std::env::temp_dir().join(format!("parrot-hf-cache-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("reader-hf-cache-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         let mut added = models_from_hf_repo(
             "me/kokoro",
@@ -1360,7 +1360,7 @@ mod huggingface_tests {
     /// listed follows the build and the account, not this file.
     #[test]
     fn the_cache_never_brings_back_the_fazer_ai_voice() {
-        let dir = std::env::temp_dir().join(format!("parrot-hf-hosted-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("reader-hf-hosted-{}", std::process::id()));
         fs::create_dir_all(dir.join(crate::hosted::MODEL_ID)).unwrap();
         let mut hosted = hosted_entry();
         hosted.is_downloaded = false;

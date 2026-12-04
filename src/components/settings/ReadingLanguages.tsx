@@ -133,6 +133,18 @@ export const ReadingLanguages: React.FC = () => {
     voicesOf(lang).length > 0 &&
     voicesOf(lang).every((v) => macVoiceParts(v)?.quality === "default");
 
+  // The saved voice as one of the listed options: a Mac voice by its
+  // identifier (its name follows the system language), and a voice the list
+  // lacks (one of another model) as Automatic, which is what reads.
+  const shownVoice = (lang: Lang, saved: string | null | undefined) => {
+    if (!saved) return AUTO;
+    const key = (voice: string) => {
+      const parts = voice.split(":");
+      return voice.startsWith("apple:") && parts.length >= 4 ? parts[3] : voice;
+    };
+    return voicesOf(lang).find((v) => key(v) === key(saved)) ?? AUTO;
+  };
+
   const openMacVoiceSettings = () => {
     void commands.openMacVoiceSettings();
   };
@@ -170,7 +182,7 @@ export const ReadingLanguages: React.FC = () => {
           <Dropdown
             id="primary-voice"
             options={voiceOptions(primary)}
-            selectedValue={getSetting("primary_voice") ?? AUTO}
+            selectedValue={shownVoice(primary, getSetting("primary_voice"))}
             onSelect={(value) =>
               void updateSetting("primary_voice", value === AUTO ? null : value)
             }
@@ -210,7 +222,7 @@ export const ReadingLanguages: React.FC = () => {
           <Dropdown
             id="secondary-voice"
             options={voiceOptions(secondary)}
-            selectedValue={getSetting("secondary_voice") ?? AUTO}
+            selectedValue={shownVoice(secondary, getSetting("secondary_voice"))}
             onSelect={(value) =>
               void updateSetting(
                 "secondary_voice",
@@ -241,31 +253,32 @@ export const ReadingLanguages: React.FC = () => {
       {isMac &&
         [primary, secondary]
           .filter(
-            (lang): lang is Lang =>
-              lang !== null && (onlyBasicMacVoices(lang) || withoutVoice(lang)),
+            (lang): lang is Lang => lang !== null && onlyBasicMacVoices(lang),
           )
-          .slice(0, 1)
           .map((lang) => (
-            <div
-              key={`mac-${lang}`}
-              className="px-4 py-2 flex flex-col items-start gap-2"
-            >
-              {onlyBasicMacVoices(lang) && (
-                <Alert variant="info" contained={true}>
-                  {t("settings.languages.macVoices.better", {
-                    language: name(lang),
-                  })}
-                </Alert>
-              )}
-              <Button
-                variant="secondary"
-                size="sm"
-                onClick={openMacVoiceSettings}
-              >
-                {t("settings.languages.macVoices.open")}
-              </Button>
+            <div key={`mac-${lang}`} className="px-4 py-2">
+              <Alert variant="info" contained={true}>
+                {t("settings.languages.macVoices.better", {
+                  language: name(lang),
+                })}
+              </Alert>
             </div>
           ))}
+      {isMac &&
+        [primary, secondary].some(
+          (lang) =>
+            lang !== null && (onlyBasicMacVoices(lang) || withoutVoice(lang)),
+        ) && (
+          <div className="px-4 py-2">
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={openMacVoiceSettings}
+            >
+              {t("settings.languages.macVoices.open")}
+            </Button>
+          </div>
+        )}
       {model && !isKokoro && (
         <p className="px-4 py-2 text-xs text-mid-gray">
           {t("settings.languages.serverVoice")}

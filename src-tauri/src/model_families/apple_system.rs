@@ -255,6 +255,24 @@ pub fn model_entry() -> ModelInfo {
     }
 }
 
+/// The Mac voices installed now, best first, as the engine lists them.
+/// `None` off macOS.
+pub fn installed_voice_ids() -> Option<Vec<String>> {
+    #[cfg(target_os = "macos")]
+    {
+        Some(
+            offered_voices(&macos::system_voices())
+                .iter()
+                .map(AppleVoice::id)
+                .collect(),
+        )
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        None
+    }
+}
+
 /// Whether this build lists the Mac voices.
 pub fn offered_here() -> bool {
     cfg!(target_os = "macos")
@@ -294,6 +312,8 @@ pub mod macos {
 
     use block2::RcBlock;
     use objc2::rc::Retained;
+    use objc2::runtime::NSObjectProtocol;
+    use objc2::sel;
     use objc2_avf_audio::{
         AVAudioBuffer, AVAudioPCMBuffer, AVSpeechBoundary, AVSpeechSynthesisVoice,
         AVSpeechSynthesisVoiceTraits, AVSpeechSynthesizer, AVSpeechUtterance,
@@ -318,7 +338,14 @@ pub mod macos {
             AVSpeechSynthesisVoice::speechVoices()
                 .iter()
                 .map(|voice| {
-                    let traits = voice.voiceTraits();
+                    // voiceTraits came with macOS 14. On 13 the novelty voices
+                    // are the MacinTalk ones, which `offered` leaves out by
+                    // identifier, and Personal Voice does not exist.
+                    let traits = if voice.respondsToSelector(sel!(voiceTraits)) {
+                        voice.voiceTraits()
+                    } else {
+                        AVSpeechSynthesisVoiceTraits::None
+                    };
                     SystemVoice {
                         identifier: voice.identifier().to_string(),
                         name: voice.name().to_string(),
@@ -572,6 +599,9 @@ pub mod macos {
             on_audio: &mut AudioSink<'_>,
             control: &StreamControl<'_>,
         ) -> Result<(), String> {
+            // The system's voices change while the app runs: a voice
+            // downloaded after the load is one a read can choose.
+            self.voices = offered_voices(&system_voices());
             let identifier = self.resolve(voice)?;
             speak(text, &identifier, speed, on_audio, control)
         }

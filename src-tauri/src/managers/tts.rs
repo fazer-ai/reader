@@ -3248,7 +3248,27 @@ pub type TtsEngine = Box<dyn SpeechEngine>;
 
 fn collect_available_voices(slot: &EngineSlot<TtsEngine>) -> Vec<String> {
     // Voices are captured at load time, so this works mid-synthesis too.
-    let mut voices = slot.voices();
+    available_voices(
+        slot.loaded().map(|(_, id)| id).as_deref(),
+        slot.voices(),
+        crate::model_families::apple_system::installed_voice_ids,
+    )
+}
+
+/// The voices of the loaded model, sorted. The Mac voices are the
+/// system's, which change while the app runs (a voice downloaded in System
+/// Settings): they are read now, in the engine's order, best first.
+fn available_voices(
+    model_id: Option<&str>,
+    mut voices: Vec<String>,
+    mac_voices_now: impl FnOnce() -> Option<Vec<String>>,
+) -> Vec<String> {
+    if model_id == Some(crate::model_families::apple_system::MODEL_ID) {
+        if let Some(now) = mac_voices_now() {
+            return now;
+        }
+        return voices;
+    }
     voices.sort_unstable();
     voices.dedup();
     voices.retain(|voice| !voice.trim().is_empty());
@@ -5076,7 +5096,10 @@ mod tests {
         ChunkJoiner, EngineTake, BUFFERED_CHUNK_LIMITS, CROSSFADE_SAMPLES,
         FIRST_CHUNK_TARGET_CHARS, STREAMING_CHUNK_LIMITS,
     };
-    use super::{end_start_cue, enqueue_if_current, toggle_pause_locked, ActiveSink, Enqueue};
+    use super::{
+        available_voices, end_start_cue, enqueue_if_current, toggle_pause_locked, ActiveSink,
+        Enqueue,
+    };
     use super::{model_state_snapshot, record_model_state, ModelStateEvent};
     use super::{HistorySpool, HistoryStore, HistoryWriter, SegmentQueue};
     use crate::managers::continuation::PlaybackQueue;
@@ -6123,6 +6146,36 @@ Finally, the third paragraph closes the test. If you can hear this sentence, pla
         let voices =
             LanguageVoices::resolve(&choice(Lang::PtBr, None, None, None), kokoro, &canora);
         assert_eq!(voices.for_language(Lang::PtBr), ("pf_beatriz", None));
+    }
+
+    /// The Mac voices keep the engine's order (best first) and are read
+    /// from the system each time, so a voice installed after the load
+    /// shows up; the other models' voices come sorted from the load.
+    #[test]
+    fn the_mac_voices_are_read_now_and_kept_best_first() {
+        let premium = "apple:pt-BR:premium:com.apple.voice.premium.pt-BR.Luciana:Luciana";
+        let basic = "apple:pt-BR:default:com.apple.voice.compact.pt-BR.Luciana:Luciana";
+        let at_load = vec![basic.to_string()];
+        let now = || Some(vec![premium.to_string(), basic.to_string()]);
+        assert_eq!(
+            available_voices(Some("apple-voices"), at_load.clone(), now),
+            [premium, basic]
+        );
+        assert_eq!(
+            available_voices(Some("apple-voices"), at_load.clone(), || None),
+            [basic]
+        );
+        let kokoro = vec![
+            "pm_alex".to_string(),
+            "af_heart".to_string(),
+            " ".to_string(),
+        ];
+        assert_eq!(
+            available_voices(Some("kokoro"), kokoro, || panic!(
+                "only the Mac voices are re-read"
+            )),
+            ["af_heart", "pm_alex"]
+        );
     }
 
     /// The Mac voices read each language with a voice of it: the chosen

@@ -230,6 +230,51 @@ test.describe("Reading languages", () => {
     ).toBeVisible();
   });
 
+  test("each language with only the basic Mac voice gets its notice, and a saved voice shows under its new name", async ({
+    page,
+  }) => {
+    const mac = { ...kokoro, id: "apple-voices", engine_type: "AppleSystem" };
+    const luciana =
+      "apple:pt-BR:default:com.apple.voice.compact.pt-BR.Luciana:Luciana";
+    await mockTauri(page, {
+      get_available_models: [mac],
+      get_current_model: { model_id: "apple-voices", revision: 1 },
+      get_voices_by_language: voicesByLanguage.map((entry) =>
+        entry.language === "pt-BR"
+          ? { ...entry, voices: [luciana] }
+          : entry.language === "en-US"
+            ? {
+                ...entry,
+                voices: [
+                  "apple:en-US:default:com.apple.voice.compact.en-US.Samantha:Samantha",
+                ],
+              }
+            : { ...entry, voices: [] },
+      ),
+      get_app_settings: {
+        ...(await import("./tauri-mock")).defaultSettings,
+        primary_voice:
+          "apple:pt-BR:default:com.apple.voice.compact.pt-BR.Luciana:Luciana (Brasil)",
+        secondary_voice: "af_heart",
+      },
+    });
+    await page.goto("/");
+    await page.getByText("General", { exact: true }).first().click();
+    await expect(
+      page.getByText(/Only the basic Brazilian Portuguese voice/),
+    ).toBeVisible();
+    await expect(
+      page.getByText(/Only the basic American English voice/),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: "Open Spoken Content" }),
+    ).toHaveCount(1);
+    await expect(page.locator("#primary-voice")).toHaveText(
+      /Luciana \(Basic\)/,
+    );
+    await expect(page.locator("#secondary-voice")).toHaveText(/Automatic/);
+  });
+
   test("the pronunciation page names no language in its titles", async ({
     page,
   }) => {

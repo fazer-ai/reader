@@ -146,8 +146,13 @@ impl Lang {
         }
     }
 
-    /// The language of a Kokoro voice, from its name (`pf_dora` is pt-BR).
+    /// The language of a voice: a Kokoro voice from its name (`pf_dora`
+    /// is pt-BR), a Mac voice from its id (see
+    /// [`crate::model_families::apple_system`]).
     pub fn of_voice(voice: &str) -> Option<Lang> {
+        if let Some(lang) = crate::model_families::apple_system::lang_of_voice(voice) {
+            return Some(lang);
+        }
         let mut chars = voice.chars();
         let (letter, gender, sep) = (chars.next()?, chars.next()?, chars.next()?);
         if !matches!(gender, 'f' | 'm') || sep != '_' {
@@ -214,7 +219,7 @@ impl ReadLanguages {
     }
 }
 
-/// Kokoro voices grouped by language, for every language the app reads,
+/// Voices grouped by language, for every language the app reads,
 /// in [`Lang::ALL`] order (a voice the app cannot place is left out).
 pub fn group_voices(voices: &[String]) -> Vec<(Lang, Vec<String>)> {
     Lang::ALL

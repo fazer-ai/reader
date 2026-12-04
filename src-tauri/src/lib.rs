@@ -27,6 +27,12 @@ mod tray_i18n;
 mod updates;
 mod utils;
 
+/// The Mac voices engine, for tests/mac_voices.rs, which runs the main
+/// run loop a cargo unit test cannot.
+#[cfg(target_os = "macos")]
+#[doc(hidden)]
+pub use model_families::apple_system::macos::{probe as mac_voice_probe, Probe as MacVoiceProbe};
+
 use cli::CliArgs;
 use tauri_specta::{collect_commands, Builder};
 
@@ -369,6 +375,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
         commands::models::get_tts_model_status,
         commands::models::is_model_loading,
         commands::models::has_any_models_available,
+        commands::models::open_mac_voice_settings,
         commands::models::has_any_models_or_downloads,
         commands::models::add_huggingface_model,
         commands::preprocess::get_llm_preprocess_settings,

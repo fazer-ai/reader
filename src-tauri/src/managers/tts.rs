@@ -3603,15 +3603,17 @@ fn preferred_voices(lang: Lang) -> &'static [&'static str] {
     }
 }
 
-/// A Kokoro voice of `lang` among `available`: `chosen` when it is one,
-/// else the preferred one, else the first.
+/// A voice of `lang` among `available` (Kokoro's or the Mac's): `chosen`
+/// when it is one, else the preferred one, else the first (for the Mac,
+/// listed best first, the best one installed).
 fn kokoro_voice_for(lang: Lang, chosen: Option<&str>, available: &[String]) -> Option<String> {
+    use crate::model_families::apple_system::voice_key;
     let of_lang = |v: &&String| Lang::of_voice(v) == Some(lang);
     if let Some(chosen) = chosen {
         if let Some(voice) = available
             .iter()
             .filter(of_lang)
-            .find(|v| v.eq_ignore_ascii_case(chosen))
+            .find(|v| voice_key(v).eq_ignore_ascii_case(voice_key(chosen)))
         {
             return Some(voice.clone());
         }
@@ -3624,10 +3626,11 @@ fn kokoro_voice_for(lang: Lang, chosen: Option<&str>, available: &[String]) -> O
 }
 
 impl LanguageVoices {
-    /// For Kokoro, each language reads with its chosen voice, or a voice of
-    /// that language. A language the model has no voice for is read by the
-    /// main voice with that language's pronunciation. Other engines have a
-    /// single voice of their own, which reads every language.
+    /// For Kokoro and the Mac voices, each language reads with its chosen
+    /// voice, or a voice of that language. A language the model has no
+    /// voice for is read by the main voice, with that language's
+    /// pronunciation on Kokoro (a Mac voice reads it in its own). Other
+    /// engines have a single voice of their own, which reads every language.
     fn resolve(
         choice: &crate::settings::LanguageChoice,
         engine: Option<&EngineType>,
@@ -3637,7 +3640,7 @@ impl LanguageVoices {
             .first()
             .cloned()
             .unwrap_or_else(|| "af_heart".to_string());
-        if engine != Some(&EngineType::Kokoro) {
+        if !matches!(engine, Some(EngineType::Kokoro | EngineType::AppleSystem)) {
             return Self {
                 entries: choice
                     .languages
@@ -6120,6 +6123,38 @@ Finally, the third paragraph closes the test. If you can hear this sentence, pla
         let voices =
             LanguageVoices::resolve(&choice(Lang::PtBr, None, None, None), kokoro, &canora);
         assert_eq!(voices.for_language(Lang::PtBr), ("pf_beatriz", None));
+    }
+
+    /// The Mac voices read each language with a voice of it: the chosen
+    /// one (found by its identifier, whatever its name in the system
+    /// language), else the best installed one, listed first.
+    #[test]
+    fn the_mac_voices_read_each_language_with_one_of_its_voices() {
+        let mac = Some(&EngineType::AppleSystem);
+        let premium = "apple:pt-BR:premium:com.apple.voice.premium.pt-BR.Luciana:Luciana";
+        let basic = "apple:pt-BR:default:com.apple.voice.compact.pt-BR.Luciana:Luciana";
+        let samantha = "apple:en-US:default:com.apple.voice.compact.en-US.Samantha:Samantha";
+        let voices: Vec<String> = [premium, basic, samantha].map(String::from).to_vec();
+        let auto = LanguageVoices::resolve(
+            &choice(Lang::PtBr, None, Some(Lang::EnUs), None),
+            mac,
+            &voices,
+        );
+        assert_eq!(auto.for_language(Lang::PtBr), (premium, None));
+        assert_eq!(auto.for_language(Lang::EnUs), (samantha, None));
+        // Chosen under another system language: same identifier, other name.
+        let renamed = "apple:pt-BR:default:com.apple.voice.compact.pt-BR.Luciana:Luciana (Brasil)";
+        let chosen =
+            LanguageVoices::resolve(&choice(Lang::PtBr, Some(renamed), None, None), mac, &voices);
+        assert_eq!(chosen.for_language(Lang::PtBr), (basic, None));
+        // No Spanish voice: the main voice reads it.
+        let spanish = LanguageVoices::resolve(
+            &choice(Lang::PtBr, None, Some(Lang::Es), None),
+            mac,
+            &voices,
+        );
+        assert_eq!(spanish.for_language(Lang::Es).0, premium);
+        assert!(!spanish.uses_companion());
     }
 
     /// A language the model has no voice for is read by the main voice

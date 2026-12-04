@@ -41,6 +41,10 @@
       },
       "canora-portuguese": {
         "description": "Tiếng Bồ Đào Nha Brazil, hai giọng"
+      },
+      "apple-voices": {
+        "name": "Giọng của Mac",
+        "description": "Các giọng đã cài trên máy Mac này, không cần tải"
       }
     },
     "errors": {
@@ -617,7 +621,17 @@
         "male": "nam"
       },
       "noVoice": "{{model}} không có giọng cho {{language}}. Những đoạn đó được một giọng khác của mô hình đọc, với cách phát âm của {{language}}.",
-      "serverVoice": "Giọng của máy chủ đọc cả hai ngôn ngữ. Ngôn ngữ quyết định cách viết số và ngày thành chữ."
+      "serverVoice": "Giọng của máy chủ đọc cả hai ngôn ngữ. Ngôn ngữ quyết định cách viết số và ngày thành chữ.",
+      "macVoices": {
+        "quality": {
+          "premium": "Cao cấp",
+          "enhanced": "Nâng cao",
+          "default": "Cơ bản"
+        },
+        "better": "Máy Mac này chỉ có giọng {{language}} cơ bản. Các giọng nâng cao và cao cấp nghe tự nhiên hơn nhiều và miễn phí: tải trong Cài đặt hệ thống > Trợ năng > Nội dung được đọc > Giọng hệ thống > Quản lý giọng.",
+        "missing": "Chưa cài giọng Mac nào cho {{language}}. Các đoạn đó được giọng chính đọc với cách phát âm của nó.",
+        "open": "Mở Nội dung được đọc"
+      }
     }
   },
   "footer": {

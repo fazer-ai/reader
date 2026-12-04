@@ -15,6 +15,7 @@ const SUPPORTED_ENGINE_TYPES: ModelInfo["engine_type"][] = [
   "Kokoro",
   "OpenAiCompatible",
   "FazerAiHosted",
+  "AppleSystem",
 ];
 
 const isSupportedModel = (model: ModelInfo): boolean => {
@@ -351,7 +352,8 @@ export const ModelsSettings: React.FC = () => {
               onDownload={handleModelDownload}
               onDelete={
                 model.engine_type === "OpenAiCompatible" ||
-                model.engine_type === "FazerAiHosted"
+                model.engine_type === "FazerAiHosted" ||
+                model.engine_type === "AppleSystem"
                   ? undefined
                   : handleModelDelete
               }

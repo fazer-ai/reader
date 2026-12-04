@@ -41,6 +41,10 @@
       },
       "canora-portuguese": {
         "description": "Portugalski brazylijski, dwa głosy"
+      },
+      "apple-voices": {
+        "name": "Głosy Maca",
+        "description": "Głosy zainstalowane na tym Macu, bez pobierania"
       }
     },
     "errors": {
@@ -617,7 +621,17 @@
         "male": "męski"
       },
       "noVoice": "{{model}} nie ma głosu dla języka {{language}}. Te fragmenty czyta inny głos modelu, z wymową języka {{language}}.",
-      "serverVoice": "Głos serwera czyta oba języki. Język decyduje, jak liczby i daty są zapisywane słownie."
+      "serverVoice": "Głos serwera czyta oba języki. Język decyduje, jak liczby i daty są zapisywane słownie.",
+      "macVoices": {
+        "quality": {
+          "premium": "Premium",
+          "enhanced": "Ulepszony",
+          "default": "Podstawowy"
+        },
+        "better": "Na tym Macu jest zainstalowany tylko podstawowy głos dla języka {{language}}. Głosy ulepszone i premium brzmią dużo naturalniej i są bezpłatne: pobierz je w Ustawieniach systemowych > Dostępność > Odczytywana treść > Głos systemowy > Zarządzaj głosami.",
+        "missing": "Nie zainstalowano głosu Maca dla języka {{language}}. Te fragmenty czyta główny głos, z własną wymową.",
+        "open": "Otwórz Odczytywaną treść"
+      }
     }
   },
   "footer": {

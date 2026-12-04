@@ -21,6 +21,8 @@ pub enum EngineType {
     OpenAiCompatible,
     /// The fazer.ai hosted voice, through the signed-in account.
     FazerAiHosted,
+    /// The voices installed on the Mac (macOS only, nothing to download).
+    AppleSystem,
 }
 
 impl EngineType {
@@ -270,6 +272,10 @@ impl ModelManager {
         for model in builtin_models() {
             available_models.insert(model.id.clone(), model);
         }
+        if model_families::apple_system::offered_here() {
+            let mac = model_families::apple_system::model_entry();
+            available_models.insert(mac.id.clone(), mac);
+        }
 
         // Move a key left in an older config to the credential store, retry
         // pending key deletions and finish a half-done removal, under the
@@ -402,7 +408,12 @@ impl ModelManager {
         for model in models.values_mut() {
             // A running job keeps its flag whatever the files say now.
             let running = self.jobs.is_running(&model.id);
-            if model.engine_type == EngineType::FazerAiHosted {
+            if model.engine_type == EngineType::AppleSystem {
+                // The system's voices: always there, never downloaded.
+                model.is_downloaded = true;
+                model.is_downloading = false;
+                model.partial_size = 0;
+            } else if model.engine_type == EngineType::FazerAiHosted {
                 // Ready exactly while a session of this gateway exists.
                 model.is_downloaded = crate::hosted::lists_voice(
                     crate::hosted::installed().is_some_and(|a| a.is_listed()),
@@ -542,6 +553,9 @@ impl ModelManager {
         }
         if model_info.engine_type == EngineType::FazerAiHosted {
             anyhow::bail!("The fazer.ai voice is added by signing in, not downloaded");
+        }
+        if model_info.engine_type == EngineType::AppleSystem {
+            anyhow::bail!("The Mac voices come with the system, not downloaded");
         }
         if model_info.components.is_empty() {
             anyhow::bail!("{model_id} has no files to download");
@@ -873,7 +887,9 @@ fn openai_compatible_entry() -> ModelInfo {
 /// Model ids whose directory holds settings (the remote server's config,
 /// the fazer.ai account), never a download: never deleted.
 pub(crate) fn is_protected_dir(model_id: &str) -> bool {
-    model_id == crate::hosted::MODEL_ID || model_id == OPENAI_COMPATIBLE_DIR
+    model_id == crate::hosted::MODEL_ID
+        || model_id == OPENAI_COMPATIBLE_DIR
+        || model_id == model_families::apple_system::MODEL_ID
 }
 
 fn hosted_entry() -> ModelInfo {
@@ -932,15 +948,20 @@ pub(crate) fn sync_openai_compatible(
 
 /// The model that should be selected given the current selection: the same
 /// one while it is listed, otherwise a downloaded local model (never the
-/// remote engines, so text only leaves the machine after the user picks one),
-/// otherwise nothing.
+/// remote engines, so text only leaves the machine after the user picks one,
+/// and never the Mac voices, which are always there: a new install still
+/// goes through choosing its model), otherwise nothing.
 pub(crate) fn resolve_selection(models: &HashMap<String, ModelInfo>, selected: &str) -> String {
     if !selected.is_empty() && models.contains_key(selected) {
         return selected.to_string();
     }
     models
         .values()
-        .filter(|m| m.is_downloaded && !m.engine_type.is_remote())
+        .filter(|m| {
+            m.is_downloaded
+                && !m.engine_type.is_remote()
+                && m.engine_type != EngineType::AppleSystem
+        })
         // Recommended first, then by id so the pick does not depend on map order.
         .min_by(|a, b| {
             b.is_recommended
@@ -956,7 +977,7 @@ pub(crate) fn resolve_selection(models: &HashMap<String, ModelInfo>, selected: &
 fn cache_excludes(model: &ModelInfo) -> bool {
     matches!(
         model.engine_type,
-        EngineType::FazerAiHosted | EngineType::OpenAiCompatible
+        EngineType::FazerAiHosted | EngineType::OpenAiCompatible | EngineType::AppleSystem
     ) || is_protected_dir(&model.id)
 }
 
@@ -1234,6 +1255,22 @@ mod openai_compatible_tests {
         assert!(is_protected_dir(crate::hosted::MODEL_ID));
         assert!(is_protected_dir(OPENAI_COMPATIBLE_DIR));
         assert!(!is_protected_dir("kokoro"));
+    }
+
+    /// The Mac voices are always there, so they never stand in for a
+    /// choice: a new install still picks its model, and a Mac voices
+    /// selection is kept. Their entry is never deleted or downloaded.
+    #[test]
+    fn the_mac_voices_are_kept_when_chosen_and_never_picked_on_their_own() {
+        let mac = model_families::apple_system::model_entry();
+        let id = mac.id.clone();
+        let models = by_id(vec![mac.clone(), local("kokoro", false, true)]);
+        assert_eq!(resolve_selection(&models, ""), "");
+        assert_eq!(resolve_selection(&models, &id), id);
+        let with_kokoro = by_id(vec![mac.clone(), local("kokoro", true, false)]);
+        assert_eq!(resolve_selection(&with_kokoro, ""), "kokoro");
+        assert!(is_protected_dir(&id));
+        assert!(cache_excludes(&mac));
     }
 
     #[test]

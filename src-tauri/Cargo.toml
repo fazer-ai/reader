@@ -108,6 +108,12 @@ windows = { version = "0.61.3", features = [
 
 [target.'cfg(target_os = "macos")'.dependencies]
 tauri-nspanel = { git = "https://github.com/ahkohd/tauri-nspanel", branch = "v2.1" }
+# The Mac voices (model_families::apple_system), already in the lock
+# through the audio crates.
+objc2 = "0.6.3"
+block2 = "0.6.2"
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString", "NSArray", "NSRunLoop", "NSDate"] }
+objc2-avf-audio = { version = "0.3.2", default-features = false, features = ["std", "block2", "AVAudioBuffer", "AVAudioFormat", "AVAudioTypes", "AVSpeechSynthesis"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 arboard = { version = "3.6.1", default-features = false, features = ["wayland-data-control"] }
@@ -119,6 +125,12 @@ gtk = "0.18"
 tempfile = "3"
 tokio = { version = "1.43.0", features = ["macros", "rt-multi-thread"] }
 minisign-verify = "0.2.4"
+
+# Runs the main run loop, which the Mac voices answer on: a cargo unit test
+# never gets the main thread.
+[[test]]
+name = "mac_voices"
+harness = false
 
 [profile.release]
 lto = true

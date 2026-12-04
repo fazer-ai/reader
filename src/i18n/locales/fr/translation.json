@@ -41,6 +41,10 @@
       },
       "canora-portuguese": {
         "description": "Portugais du Brésil, deux voix"
+      },
+      "apple-voices": {
+        "name": "Voix du Mac",
+        "description": "Les voix installées sur ce Mac, sans téléchargement"
       }
     },
     "errors": {
@@ -617,7 +621,17 @@
         "male": "masculine"
       },
       "noVoice": "{{model}} n'a pas de voix pour {{language}}. Ces passages sont lus par une autre voix du modèle, avec la prononciation de {{language}}.",
-      "serverVoice": "La voix du serveur lit les deux langues. La langue décide comment les nombres et les dates sont écrits en toutes lettres."
+      "serverVoice": "La voix du serveur lit les deux langues. La langue décide comment les nombres et les dates sont écrits en toutes lettres.",
+      "macVoices": {
+        "quality": {
+          "premium": "Premium",
+          "enhanced": "Améliorée",
+          "default": "De base"
+        },
+        "better": "Seule la voix de base en {{language}} est installée sur ce Mac. Les voix améliorées et premium sont bien plus naturelles et gratuites : téléchargez-les dans Réglages Système > Accessibilité > Contenu énoncé > Voix du système > Gérer les voix.",
+        "missing": "Aucune voix du Mac n'est installée pour {{language}}. Ces passages sont lus par la voix principale, avec sa propre prononciation.",
+        "open": "Ouvrir Contenu énoncé"
+      }
     }
   },
   "footer": {

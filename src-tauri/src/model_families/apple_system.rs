@@ -249,7 +249,7 @@ pub fn model_entry() -> ModelInfo {
         accuracy_score: 0.0,
         speed_score: 0.0,
         is_recommended: false,
-        supported_languages: crate::managers::model::kokoro_languages(),
+        supported_languages: installed_languages(),
         is_custom: false,
         components: Vec::new(),
     }
@@ -270,6 +270,48 @@ pub fn installed_voice_ids() -> Option<Vec<String>> {
     #[cfg(not(target_os = "macos"))]
     {
         None
+    }
+}
+
+/// The model card's language tag of a read language, as the other models
+/// write them (see `managers::model::kokoro_languages`).
+fn card_tag(lang: Lang) -> &'static str {
+    match lang {
+        Lang::EnUs => "en",
+        Lang::EnGb => "en-gb",
+        Lang::Es => "es",
+        Lang::Fr => "fr",
+        Lang::Hi => "hi",
+        Lang::It => "it",
+        Lang::Ja => "ja",
+        Lang::PtBr => "pt",
+        Lang::Zh => "zh-Hans",
+    }
+}
+
+/// The languages of `voices`, as the model card lists them, in
+/// [`Lang::ALL`] order.
+pub fn languages_of(voices: &[AppleVoice]) -> Vec<String> {
+    let mut tags: Vec<String> = Vec::new();
+    for voice in voices {
+        let tag = card_tag(voice.lang).to_string();
+        if !tags.contains(&tag) {
+            tags.push(tag);
+        }
+    }
+    tags
+}
+
+/// The languages the Mac has a voice for now: what the model card offers,
+/// so the Models filter agrees with what reads.
+pub fn installed_languages() -> Vec<String> {
+    #[cfg(target_os = "macos")]
+    {
+        languages_of(&offered_voices(&macos::system_voices()))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Vec::new()
     }
 }
 
@@ -757,6 +799,38 @@ mod tests {
             Quality::Premium
         );
         assert!(best_voice_for(&voices, Lang::Ja).is_none());
+    }
+
+    #[test]
+    fn the_card_lists_only_the_languages_with_a_voice() {
+        let voices = offered_voices(&[
+            system(
+                "com.apple.voice.compact.en-US.Samantha",
+                "Samantha",
+                "en-US",
+                Quality::Default,
+            ),
+            system(
+                "com.apple.voice.compact.pt-BR.Luciana",
+                "Luciana",
+                "pt-BR",
+                Quality::Default,
+            ),
+            system(
+                "com.apple.voice.premium.pt-BR.Luciana",
+                "Luciana",
+                "pt-BR",
+                Quality::Premium,
+            ),
+            system(
+                "com.apple.voice.compact.zh-CN.Tingting",
+                "Tingting",
+                "zh-CN",
+                Quality::Default,
+            ),
+        ]);
+        assert_eq!(languages_of(&voices), ["pt", "en", "zh-Hans"]);
+        assert!(languages_of(&[]).is_empty());
     }
 
     #[test]

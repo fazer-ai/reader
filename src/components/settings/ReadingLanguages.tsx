@@ -61,6 +61,15 @@ export const ReadingLanguages: React.FC = () => {
     void loadVoices();
   }, [loadVoices, currentModel, primary, secondary]);
 
+  // A Mac voice downloaded in System Settings shows up when the window
+  // comes back to the front.
+  useEffect(() => {
+    if (!isMac) return;
+    const onFocus = () => void loadVoices();
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, [isMac, loadVoices]);
+
   useEffect(() => {
     const unlisten = listen("companion-model-changed", () => {
       void loadVoices();

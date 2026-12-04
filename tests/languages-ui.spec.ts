@@ -275,6 +275,27 @@ test.describe("Reading languages", () => {
     await expect(page.locator("#secondary-voice")).toHaveText(/Automatic/);
   });
 
+  test("the Mac voices are read again when the window comes back to the front", async ({
+    page,
+  }) => {
+    const mac = { ...kokoro, id: "apple-voices", engine_type: "AppleSystem" };
+    await mockTauri(page, {
+      get_available_models: [mac],
+      get_current_model: { model_id: "apple-voices", revision: 1 },
+      get_voices_by_language: voicesByLanguage,
+    });
+    await page.goto("/");
+    await page.getByText("General", { exact: true }).first().click();
+    const reads = async () =>
+      (await invokeCalls(page)).filter(
+        (c) => c.cmd === "get_voices_by_language",
+      ).length;
+    await expect.poll(reads).toBeGreaterThan(0);
+    const before = await reads();
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await expect.poll(reads).toBeGreaterThan(before);
+  });
+
   test("the pronunciation page names no language in its titles", async ({
     page,
   }) => {

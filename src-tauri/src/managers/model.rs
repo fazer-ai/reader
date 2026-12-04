@@ -334,7 +334,12 @@ impl ModelManager {
     }
 
     pub fn get_available_models(&self) -> Vec<ModelInfo> {
-        let models = self.available_models.lock().unwrap();
+        let mut models = self.available_models.lock().unwrap();
+        // The Mac voices change while the app runs (a voice downloaded in
+        // System Settings): their languages are read again for each list.
+        if let Some(mac) = models.get_mut(model_families::apple_system::MODEL_ID) {
+            mac.supported_languages = model_families::apple_system::installed_languages();
+        }
         models.values().cloned().collect()
     }
 
@@ -409,8 +414,10 @@ impl ModelManager {
             // A running job keeps its flag whatever the files say now.
             let running = self.jobs.is_running(&model.id);
             if model.engine_type == EngineType::AppleSystem {
-                // The system's voices: always there, never downloaded.
+                // The system's voices: always there, never downloaded, in
+                // the languages the Mac has a voice for now.
                 model.is_downloaded = true;
+                model.supported_languages = model_families::apple_system::installed_languages();
                 model.is_downloading = false;
                 model.partial_size = 0;
             } else if model.engine_type == EngineType::FazerAiHosted {

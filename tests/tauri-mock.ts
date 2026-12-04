@@ -67,7 +67,7 @@ export async function mockTauri(
         has_any_models_available: true,
         get_current_model: { model_id: settings.selected_model, revision: 0 },
         "plugin:app|version": "0.0.0-test",
-        "plugin:app|name": "Parrot",
+        "plugin:app|name": "fazer.ai reader",
         ...overrides,
       };
       const listLike = /(devices|models|entries|voices|languages|list)$/;

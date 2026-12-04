@@ -1,10 +1,10 @@
-# Contributing to Parrot
+# Contributing to fazer.ai reader
 
-Thank you for your interest in contributing to Parrot! This guide will help you get started with contributing to this open source text-to-speech application.
+Thank you for your interest in contributing to fazer.ai reader! This guide will help you get started with contributing to this open source text-to-speech application.
 
 ## 📖 Philosophy
 
-Parrot aims to be the most forkable text-to-speech app. The goal is to create both a useful tool and a foundation for others to build upon—a well-patterned, simple codebase that serves the community. We prioritize:
+fazer.ai reader aims to be the most forkable text-to-speech app. The goal is to create both a useful tool and a foundation for others to build upon—a well-patterned, simple codebase that serves the community. We prioritize:
 
 - **Simplicity**: Clear, maintainable code over clever solutions
 - **Extensibility**: Make it easy for others to fork and customize
@@ -28,14 +28,14 @@ Before you begin, ensure you have the following installed:
 2. **Clone your fork**:
 
    ```bash
-   git clone git@github.com:YOUR_USERNAME/parrot.git
-   cd parrot
+   git clone git@github.com:YOUR_USERNAME/reader.git
+   cd reader
    ```
 
 3. **Add upstream remote**:
 
    ```bash
-   git remote add upstream git@github.com:rishiskhare/parrot.git
+   git remote add upstream git@github.com:fazer-ai/reader.git
    ```
 
 4. **Install dependencies**:
@@ -51,13 +51,13 @@ Before you begin, ensure you have the following installed:
    CMAKE_POLICY_VERSION_MINIMUM=3.5 bun run tauri dev
    ```
 
-No model download is required for development. On first launch, Parrot prompts you to download the TTS model (~115 MB) in the app.
+No model download is required for development. On first launch, fazer.ai reader prompts you to download the TTS model (~115 MB) in the app.
 
 For detailed platform-specific setup instructions, see [BUILD.md](BUILD.md).
 
 ### Understanding the Codebase
 
-Parrot follows a clean architecture pattern:
+fazer.ai reader follows a clean architecture pattern:
 
 **Backend (Rust - `src-tauri/src/`):**
 
@@ -83,7 +83,7 @@ For more details, see the Architecture section in [README.md](README.md).
 
 ### Before Submitting a Bug Report
 
-1. **Search existing issues** at [github.com/rishiskhare/parrot/issues](https://github.com/rishiskhare/parrot/issues)
+1. **Search existing issues** at [github.com/fazer-ai/reader/issues](https://github.com/fazer-ai/reader/issues)
 2. **Try the latest release** to see if the issue has been fixed
 3. **Enable debug mode** (`Cmd/Ctrl+Shift+D`) to gather diagnostic information
 
@@ -115,7 +115,7 @@ Feature ideas belong in GitHub Issues. Use the [Feature Request template](.githu
 
 ### Before Suggesting a Feature
 
-1. **Search existing issues** at [github.com/rishiskhare/parrot/issues](https://github.com/rishiskhare/parrot/issues) (open and closed)
+1. **Search existing issues** at [github.com/fazer-ai/reader/issues](https://github.com/fazer-ai/reader/issues) (open and closed)
 
 ### Submitting a Feature Request
 
@@ -124,7 +124,7 @@ Feature ideas belong in GitHub Issues. Use the [Feature Request template](.githu
    - The problem you're trying to solve
    - Your proposed solution
    - Any alternatives you've considered
-   - How it fits with Parrot's philosophy
+   - How it fits with fazer.ai reader's philosophy
 
 ## 🔧 Making Code Contributions
 
@@ -133,18 +133,18 @@ Feature ideas belong in GitHub Issues. Use the [Feature Request template](.githu
 **This is critical:** Before writing any code, please do the following:
 
 1. **Search existing issues and PRs** - Check both open AND closed issues and pull requests. Someone may have already addressed this, or there may be a reason it was closed.
-   - [Open issues](https://github.com/rishiskhare/parrot/issues)
-   - [Closed issues](https://github.com/rishiskhare/parrot/issues?q=is%3Aissue+is%3Aclosed)
-   - [Open PRs](https://github.com/rishiskhare/parrot/pulls)
-   - [Closed PRs](https://github.com/rishiskhare/parrot/pulls?q=is%3Apr+is%3Aclosed)
+   - [Open issues](https://github.com/fazer-ai/reader/issues)
+   - [Closed issues](https://github.com/fazer-ai/reader/issues?q=is%3Aissue+is%3Aclosed)
+   - [Open PRs](https://github.com/fazer-ai/reader/pulls)
+   - [Closed PRs](https://github.com/fazer-ai/reader/pulls?q=is%3Apr+is%3Aclosed)
 
 2. **If something was previously closed** - If you want to revisit a closed issue or PR, you need to:
    - Provide a strong argument for why it should be reconsidered
    - Link to the original issue or PR in your description
 
-3. **Get community feedback for features** - PRs that build on an existing issue are **much more likely to be merged**. Open or link an issue first. This helps keep Parrot focused without becoming bloated.
+3. **Get community feedback for features** - PRs that build on an existing issue are **much more likely to be merged**. Open or link an issue first. This helps keep fazer.ai reader focused without becoming bloated.
 
-Community feedback is essential to keeping Parrot the best it can be for everyone. It helps prioritize what matters most and prevents feature creep.
+Community feedback is essential to keeping fazer.ai reader the best it can be for everyone. It helps prioritize what matters most and prevents feature creep.
 
 ### Development Workflow
 
@@ -199,7 +199,7 @@ Community feedback is essential to keeping Parrot the best it can be for everyon
    ```
 
 7. **Create a Pull Request**:
-   - Go to the [Parrot repository](https://github.com/rishiskhare/parrot)
+   - Go to the [fazer.ai reader repository](https://github.com/fazer-ai/reader)
    - Click "New Pull Request"
    - Select your fork and branch
    - Fill out the PR template completely, including:
@@ -292,15 +292,15 @@ Look for issues labeled `good first issue` or `help wanted` if you're new to the
 
 ## 📞 Getting Help
 
-- **Issues**: File bugs and questions at [GitHub Issues](https://github.com/rishiskhare/parrot/issues)
+- **Issues**: File bugs and questions at [GitHub Issues](https://github.com/fazer-ai/reader/issues)
 
 ## 📜 License
 
-By contributing to Parrot, you agree that your contributions will be licensed under the MIT License. See [LICENSE](LICENSE) for details.
+By contributing to fazer.ai reader, you agree that your contributions will be licensed under the MIT License. See [LICENSE](LICENSE) for details.
 
 ---
 
-**Thank you for contributing to Parrot!** Your efforts help make private, on-device text-to-speech more accessible and extensible for everyone.
+**Thank you for contributing to fazer.ai reader!** Your efforts help make private, on-device text-to-speech more accessible and extensible for everyone.
 
 ## Adding a TTS model family
 

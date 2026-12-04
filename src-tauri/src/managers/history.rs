@@ -722,7 +722,7 @@ mod tests {
             "INSERT INTO transcription_history (file_name, timestamp, saved, title, transcription_text)
              VALUES (?1, ?2, ?3, ?4, ?5)",
             params![
-                format!("parrot-{}.wav", timestamp),
+                format!("reader-{}.wav", timestamp),
                 timestamp,
                 false,
                 format!("Recording {}", timestamp),
@@ -734,7 +734,7 @@ mod tests {
 
     fn spool_dir(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
-            "parrot-spool-{name}-{}-{}",
+            "reader-spool-{name}-{}-{}",
             std::process::id(),
             Utc::now().timestamp_nanos_opt().unwrap_or_default()
         ));

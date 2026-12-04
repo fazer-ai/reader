@@ -619,8 +619,8 @@ fn main() {
             "I don’t know, it’s fine. We’ll see."
         );
         assert_eq!(
-            normalize_text_for_tts("Parrot's voice isn't 'quoted' here."),
-            "Parrot’s voice isn’t ‘quoted’ here."
+            normalize_text_for_tts("Kokoro's voice isn't 'quoted' here."),
+            "Kokoro’s voice isn’t ‘quoted’ here."
         );
         assert_eq!(normalize_text_for_tts("rock 'n' roll"), "rock ‘n’ roll.");
     }
@@ -631,7 +631,7 @@ fn main() {
         let readme = fs::read_to_string(manifest_dir.join("../README.md")).expect("read README");
         let spoken = normalize_text_for_tts(&readme);
 
-        assert!(spoken.contains("Parrot"));
+        assert!(spoken.contains("fazer.ai reader"));
         assert!(!spoken.contains("```"));
         assert!(!spoken.contains("## "));
         assert!(!spoken.contains("**"));

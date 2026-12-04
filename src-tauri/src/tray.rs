@@ -185,7 +185,7 @@ mod tests {
     fn build_entry(transcription: &str) -> HistoryEntry {
         HistoryEntry {
             id: 1,
-            file_name: "parrot-1.wav".to_string(),
+            file_name: "reader-1.wav".to_string(),
             timestamp: 0,
             saved: false,
             title: "Recording".to_string(),

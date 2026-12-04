@@ -1,6 +1,6 @@
-# Contributing Translations to Parrot
+# Contributing Translations to fazer.ai reader
 
-Thank you for helping translate Parrot! This guide explains how to add or improve translations.
+Thank you for helping translate fazer.ai reader! This guide explains how to add or improve translations.
 
 ## Quick Start
 
@@ -120,7 +120,7 @@ Found a typo or better translation?
 
 ### Don't:
 
-- Translate brand names (Parrot, Kokoro)
+- Translate brand names (fazer.ai reader, Kokoro)
 - Change or remove `{{variables}}`
 - Modify JSON keys
 - Add extra spaces or formatting
@@ -173,4 +173,4 @@ Some languages have complex plural rules. For now, use a general form that works
 
 ---
 
-Thank you for making Parrot accessible to more people around the world!
+Thank you for making fazer.ai reader accessible to more people around the world!

@@ -1,7 +1,7 @@
 //! Pronunciation dictionary: plain text substitutions applied right before
 //! synthesis.
 //!
-//! None of the engines Parrot drives (Kokoro locally, the OpenAI-compatible
+//! None of the engines the reader drives (Kokoro locally, the OpenAI-compatible
 //! remote engine) accepts a lexicon, so the dictionary rewrites the text
 //! itself: the user writes a term and how it should sound.
 

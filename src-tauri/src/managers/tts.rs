@@ -5460,7 +5460,7 @@ mod tests {
 
     #[test]
     fn chunking_preserves_every_word_and_punctuation_mark_in_order() {
-        let text = "Hello, world! This is Parrot; it reads text aloud. Does it pause? \
+        let text = "Hello, world! This is the reader; it reads text aloud. Does it pause? \
                     Yes: at commas, periods, and colons. "
             .repeat(12);
         for shorten_first_chunk in [true, false] {
@@ -6684,7 +6684,7 @@ Finally, the third paragraph closes the test. If you can hear this sentence, pla
     impl FakeHistory {
         fn new(name: &str) -> Arc<Self> {
             let dir = std::env::temp_dir().join(format!(
-                "parrot-history-worker-{name}-{}",
+                "reader-history-worker-{name}-{}",
                 std::process::id()
             ));
             let _ = std::fs::remove_dir_all(&dir);

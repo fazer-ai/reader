@@ -11,6 +11,12 @@ const filesUnder = (dir: string): string[] =>
     return statSync(path).isDirectory() ? filesUnder(path) : [path];
   });
 
+const readText = (path: string): string => {
+  const bytes = readFileSync(join(root, path));
+  // Binary files (icons, fonts, the eSpeak NG dictionaries) are skipped.
+  return bytes.includes(0) ? "" : bytes.toString("utf8");
+};
+
 describe("brand", () => {
   test("About links point at the fazer.ai reader repository", () => {
     expect(SOURCE_CODE_URL).toBe("https://github.com/fazer-ai/reader");
@@ -55,6 +61,42 @@ describe("brand", () => {
       expect(json.settings.about.licenses.description).toContain("GPL-3.0");
     }
     expect(leaks).toEqual([]);
+  });
+
+  test("the name Parrot is left only where it credits or guards against it", () => {
+    // The tracked files, from git, so build output and node_modules stay out.
+    const tracked = Bun.spawnSync(["git", "ls-files", "-z"], { cwd: root })
+      .stdout.toString()
+      .split("\0")
+      .filter(Boolean);
+    // Credits (MIT attribution), the language corpus built from them, and
+    // the tests that make sure Parrot's name, feed and key do not come back.
+    const allowed = new Set([
+      "README.md",
+      "RELEASING.md",
+      // Parrot's own history, from before the fork.
+      "CHANGELOG.md",
+      // The acknowledgments section reads the `parrot` translation keys.
+      "src/components/settings/about/AboutSettings.tsx",
+      "tests/unit/thirdPartyNotices.test.ts",
+      // The leak guard's own exceptions, kept by a person, not by this repo.
+      ".guarda-permitir",
+      "src-tauri/src/language/corpus/en.txt",
+      "src-tauri/src/language/corpus/pt.txt",
+      "src-tauri/src/updates.rs",
+      "src-tauri/src/actions.rs",
+      "scripts/licenses/third-party-notices.ts",
+      "scripts/release/verify-bundle.ts",
+      "tests/unit/appVersion.test.ts",
+      "tests/unit/brand.test.ts",
+      "tests/unit/brandAssets.test.ts",
+    ]);
+    const offenders = tracked
+      .filter((path) => !allowed.has(path))
+      .filter((path) => !path.startsWith("src/i18n/locales/"))
+      .filter((path) => !path.startsWith("src-tauri/resources/espeak-ng-data/"))
+      .filter((path) => /parrot/i.test(path) || /parrot/i.test(readText(path)));
+    expect(offenders).toEqual([]);
   });
 
   test("the licenses row is written in each language", () => {

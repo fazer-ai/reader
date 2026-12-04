@@ -52,6 +52,35 @@ test.describe("Models page", () => {
     const calls = await invokeCalls(page);
     expect(calls.map((c) => c.cmd)).not.toContain("refresh_model_catalog");
   });
+
+  test("lists the Mac voices with the models it has, never to delete", async ({
+    page,
+  }) => {
+    await mockTauri(page, {
+      get_available_models: [
+        ...models,
+        model({
+          id: "apple-voices",
+          name: "Mac voices",
+          size_mb: 0,
+          is_downloaded: true,
+          is_directory: false,
+          engine_type: "AppleSystem",
+          accuracy_score: 0,
+          speed_score: 0,
+        }),
+      ],
+      get_current_model: { model_id: "apple-voices", revision: 1 },
+    });
+    await openModels(page);
+    const card = page
+      .getByRole("button")
+      .filter({ hasText: "The voices installed on this Mac, no download" });
+    await expect(card).toBeVisible();
+    await expect(card.getByText("Mac voices")).toBeVisible();
+    await expect(card.getByRole("button")).toHaveCount(0);
+    await expect(page.getByText("Available models")).toHaveCount(0);
+  });
 });
 
 /**
